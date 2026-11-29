@@ -1,0 +1,1885 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Brain,
+  CalendarPlus,
+  Check,
+  CheckCircle2,
+  Clapperboard,
+  CloudSnow,
+  Copy,
+  Flame,
+  Footprints,
+  Moon,
+  Pause,
+  Play,
+  Plus,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+  Sun,
+  Timer,
+  Zap,
+  MessageSquarePlus,
+  RotateCcw,
+} from 'lucide-react';
+import type {
+  ActionCategory,
+  AutoDifficultyResult,
+  MoodState,
+  PlayerState,
+  Quest,
+  RelapseCategory,
+  StatKey,
+  StrengthExerciseType,
+} from '../../types/rpg';
+import { RELAPSE_CATEGORY_META } from '../../data/initialState';
+import {
+  calculateActionScore,
+  calculateFocusAutoC,
+  calculateStrengthAutoC,
+  calculateWalkingAutoC,
+  CROSS_INFLUENCE,
+  getAntiFarmMultiplier,
+  getExerciseBaseline,
+  getMoraleMultiplier,
+  getRelapseMultiplier,
+  getSleepMultiplier,
+  getStreakMultiplier,
+  MIN_PROOF_LENGTH,
+  STAT_META,
+  validateProofText,
+} from '../../utils/engine';
+import { buildPsychologistGuidance, buildYoutubeProducerIdeas } from '../../utils/advisors';
+import {
+  DAILY_PILLARS,
+  DAILY_SYNC_EVENT,
+  downloadPillarsIcs,
+  getLocalDateKey,
+  getPillarMicroAction,
+  getTomorrowLocalDateKey,
+  loadCustomPillarTasks,
+  loadDailyPillars,
+  loadMainStep,
+  type MainStepState,
+} from '../../utils/pillarsCalendar';
+import { soundEngine } from '../../utils/sound';
+
+export interface QuestExecutionPayload {
+  quest: Quest;
+  autoResult: AutoDifficultyResult;
+  proofText: string;
+  walkingMinutesAdded?: number;
+  strengthExercise?: StrengthExerciseType;
+  strengthReps?: number;
+}
+
+interface DaySeasonTabProps {
+  state: PlayerState;
+  onCompleteQuest: (payload: QuestExecutionPayload, coords: { x: number; y: number }) => void;
+  onLogWalkingSession: (minutes: number, proofText: string, coords: { x: number; y: number }) => void;
+  onCompleteMeditation: (durationMinutes: number, proofText: string, coords: { x: number; y: number }) => void;
+  onGenerateQuest: () => void;
+  onAddCustomQuest: (title: string, category: ActionCategory, baseXp: number) => void;
+  onAddThought: (mood: MoodState, text: string, coords: { x: number; y: number }) => void;
+  onToggleBlackoutMode: () => void;
+  onAdvanceDay: () => void;
+  onLogRelapse: (payload: {
+    category: RelapseCategory;
+    whatHappened: string;
+    whatLost: string;
+    recoveryQuest: string;
+  }) => void;
+  onResolveRecoveryQuest: (recoveryProof: string, coords: { x: number; y: number }) => void;
+  onLogCleanDay: (cleanDayProof: string, coords: { x: number; y: number }) => void;
+  onCloseDayEveningReview?: (payload: {
+    movedForward: string;
+    triggerFatigue: string;
+    tomorrowMainStep: string;
+    coords: { x: number; y: number };
+  }) => void;
+}
+
+const MOOD_OPTIONS: { id: MoodState; label: string; effect: string }[] = [
+  { id: 'elevated', label: 'Подъём', effect: 'Мораль +15%' },
+  { id: 'focused', label: 'Фокус', effect: 'Ясная голова' },
+  { id: 'tired', label: 'Усталость', effect: 'Нужен сон' },
+  { id: 'overloaded', label: 'Перегруз', effect: 'Сброс напряжения' },
+];
+
+interface QuestFactDraft {
+  minutesInput: string;
+  repsInput: string;
+  exercise: StrengthExerciseType;
+  isRecord: boolean;
+  proofText: string;
+}
+
+function getDefaultDraftForQuest(quest: Quest): QuestFactDraft {
+  if (quest.category === 'strength_workout') {
+    const isPullups = quest.title.toLowerCase().includes('подтяг');
+    const isSquats = quest.title.toLowerCase().includes('присед');
+    const exercise: StrengthExerciseType = isPullups
+      ? 'pullups'
+      : isSquats
+        ? 'squats'
+        : 'pushups';
+    return {
+      minutesInput: '',
+      repsInput: '',
+      exercise,
+      isRecord: false,
+      proofText: '',
+    };
+  }
+  return {
+    minutesInput: '',
+    repsInput: '',
+    exercise: 'pushups',
+    isRecord: false,
+    proofText: '',
+  };
+}
+
+export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
+  state,
+  onCompleteQuest,
+  onLogWalkingSession,
+  onCompleteMeditation,
+  onGenerateQuest,
+  onAddCustomQuest,
+  onAddThought,
+  onToggleBlackoutMode,
+  onAdvanceDay,
+  onLogRelapse,
+  onResolveRecoveryQuest,
+  onLogCleanDay,
+  onCloseDayEveningReview,
+}) => {
+  const [showCustomForm, setShowCustomForm] = useState(false);
+  const [customTitle, setCustomTitle] = useState('');
+  const [customCategory, setCustomCategory] = useState<ActionCategory>('strength_workout');
+  const [customBaseXp, setCustomBaseXp] = useState(45);
+  const [icsExportedFile, setIcsExportedFile] = useState<string | null>(null);
+
+  // Live snapshot of 4 Pillars & Main Step for 30-sec Shorts Hook + Evening Review
+  const [todayLocalKey, setTodayLocalKey] = useState<string>(() => getLocalDateKey());
+  const [tomorrowLocalKey, setTomorrowLocalKey] = useState<string>(() => getTomorrowLocalDateKey());
+  const [todayPillarsMap, setTodayPillarsMap] = useState<Record<string, boolean>>(() =>
+    loadDailyPillars(getLocalDateKey())
+  );
+  const [customPillarTasks, setCustomPillarTasks] = useState<Record<string, string>>(() =>
+    loadCustomPillarTasks()
+  );
+  const [todayMainStep, setTodayMainStep] = useState<MainStepState>(() =>
+    loadMainStep(getLocalDateKey())
+  );
+  const [tomorrowMainStepSaved, setTomorrowMainStepSaved] = useState<MainStepState>(() =>
+    loadMainStep(getTomorrowLocalDateKey())
+  );
+  const [hookCopied, setHookCopied] = useState(false);
+
+  // Evening Review (18:30-23:00) inputs
+  const [eveningMoved, setEveningMoved] = useState('');
+  const [eveningTrigger, setEveningTrigger] = useState('');
+  const [eveningTomorrowStep, setEveningTomorrowStep] = useState('');
+  const [eveningClosedSummary, setEveningClosedSummary] = useState<{
+    moved: string;
+    trigger: string;
+    tomorrowStep: string;
+    tomorrowDateKey: string;
+  } | null>(() => {
+    try {
+      const raw = localStorage.getItem(`rpg_os_evening_review_${getLocalDateKey()}`);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as {
+        moved?: string;
+        trigger?: string;
+        tomorrowStep?: string;
+        tomorrowDateKey?: string;
+      };
+      if (parsed && typeof parsed.moved === 'string' && typeof parsed.tomorrowStep === 'string') {
+        return {
+          moved: parsed.moved,
+          trigger: typeof parsed.trigger === 'string' ? parsed.trigger : '',
+          tomorrowStep: parsed.tomorrowStep,
+          tomorrowDateKey:
+            typeof parsed.tomorrowDateKey === 'string'
+              ? parsed.tomorrowDateKey
+              : getTomorrowLocalDateKey(),
+        };
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+    return null;
+  });
+
+  // DEC-8 Walking input (starts empty — no 1-click fake defaults)
+  const [walkInputMinutes, setWalkInputMinutes] = useState('');
+  const [walkProofText, setWalkProofText] = useState('');
+
+  // Per-quest factual inputs & proof texts
+  const [questDrafts, setQuestDrafts] = useState<Record<string, QuestFactDraft>>({});
+
+  // Anti-relapse & Focus Shield state
+  const [antiRelapseTab, setAntiRelapseTab] = useState<'recovery' | 'relapse'>('recovery');
+  const [relapseCategory, setRelapseCategory] = useState<RelapseCategory>('distractions');
+  const [relapseWhatHappened, setRelapseWhatHappened] = useState('');
+  const [relapseWhatLost, setRelapseWhatLost] = useState('');
+  const [relapseRecoveryQuest, setRelapseRecoveryQuest] = useState('');
+  const [recoveryProofInput, setRecoveryProofInput] = useState('');
+  const [cleanDayProofInput, setCleanDayProofInput] = useState('');
+
+  // Interactive Meditation Timer state (5, 10, 20 min) + post-session proof claim
+  const [medDurationMin, setMedDurationMin] = useState<5 | 10 | 20>(10);
+  const [medSecondsLeft, setMedSecondsLeft] = useState<number>(10 * 60);
+  const [medRunning, setMedRunning] = useState<boolean>(false);
+  const [medPendingClaimMinutes, setMedPendingClaimMinutes] = useState<number | null>(null);
+  const [medClaimProof, setMedClaimProof] = useState('');
+  const [medJustCompleted, setMedJustCompleted] = useState<string | null>(null);
+  const medContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const [selectedMood, setSelectedMood] = useState<MoodState>('elevated');
+  const [thoughtText, setThoughtText] = useState('');
+
+  useEffect(() => {
+    if (!medRunning) return;
+    const interval = window.setInterval(() => {
+      setMedSecondsLeft((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(interval);
+  }, [medRunning]);
+
+  useEffect(() => {
+    const syncDailySnapshots = () => {
+      const tKey = getLocalDateKey();
+      const tmKey = getTomorrowLocalDateKey();
+      setTodayLocalKey(tKey);
+      setTomorrowLocalKey(tmKey);
+      setTodayPillarsMap(loadDailyPillars(tKey));
+      setCustomPillarTasks(loadCustomPillarTasks());
+      setTodayMainStep(loadMainStep(tKey));
+      setTomorrowMainStepSaved(loadMainStep(tmKey));
+    };
+
+    syncDailySnapshots();
+    window.addEventListener(DAILY_SYNC_EVENT, syncDailySnapshots);
+    window.addEventListener('storage', syncDailySnapshots);
+    window.addEventListener('focus', syncDailySnapshots);
+    return () => {
+      window.removeEventListener(DAILY_SYNC_EVENT, syncDailySnapshots);
+      window.removeEventListener('storage', syncDailySnapshots);
+      window.removeEventListener('focus', syncDailySnapshots);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!medRunning || medSecondsLeft > 0) return;
+    setMedRunning(false);
+    setMedSecondsLeft(medDurationMin * 60);
+    setMedPendingClaimMinutes(medDurationMin);
+    setMedJustCompleted(null);
+  }, [medRunning, medSecondsLeft, medDurationMin]);
+
+  const handleSelectMedDuration = (mins: 5 | 10 | 20) => {
+    setMedRunning(false);
+    setMedDurationMin(mins);
+    setMedSecondsLeft(mins * 60);
+    setMedJustCompleted(null);
+  };
+
+  const handleResetMedTimer = () => {
+    setMedRunning(false);
+    setMedSecondsLeft(medDurationMin * 60);
+    setMedJustCompleted(null);
+  };
+
+  const medTotalSeconds = medDurationMin * 60;
+  const medElapsedSeconds = medTotalSeconds - medSecondsLeft;
+  const medProgress = medTotalSeconds > 0 ? Math.min(1, Math.max(0, medElapsedSeconds / medTotalSeconds)) : 0;
+  const medRingRadius = 62;
+  const medRingCircumference = 2 * Math.PI * medRingRadius;
+  const medRingDashOffset = medRingCircumference * (1 - medProgress);
+  const medDisplayMins = String(Math.floor(medSecondsLeft / 60)).padStart(2, '0');
+  const medDisplaySecs = String(medSecondsLeft % 60).padStart(2, '0');
+  const medAutoC = calculateFocusAutoC(medPendingClaimMinutes ?? medDurationMin);
+  const medBaseXp = (medPendingClaimMinutes ?? medDurationMin) >= 20 ? 60 : (medPendingClaimMinutes ?? medDurationMin) >= 10 ? 40 : 25;
+  const medScorePreview = calculateActionScore(state, medBaseXp, 'meditation_thoughts', medAutoC.c);
+  const medProofCheck = validateProofText(medClaimProof, MIN_PROOF_LENGTH);
+  const medBreathPhase =
+    medPendingClaimMinutes !== null
+      ? 'Ожидает вывод'
+      : !medRunning
+        ? 'Готов к сессии'
+        : medElapsedSeconds % 12 < 4
+          ? 'Спокойный вдох (4с)'
+          : medElapsedSeconds % 12 < 6
+            ? 'Лёгкая пауза (2с)'
+            : 'Плавный выдох (6с)';
+
+  const sleepInfo = getSleepMultiplier(state.owner.sleepHours);
+  const moraleMult = getMoraleMultiplier(state.moraleBoostActive);
+  const streakMult = getStreakMultiplier(state.streakDays);
+  const relapseInfo = getRelapseMultiplier(state.relapseControl);
+
+  const activeRelapse = state.relapseControl.history.find(
+    (r) => r.id === state.relapseControl.activeRelapseId && !r.resolved
+  );
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const cleanDayAlreadyLoggedToday = state.relapseControl.lastCleanDayDate === todayIso;
+  const psychGuidance = buildPsychologistGuidance(state, selectedMood);
+  const youtubeProducer = buildYoutubeProducerIdeas(state);
+
+  const getDraft = (quest: Quest): QuestFactDraft =>
+    questDrafts[quest.id] ?? getDefaultDraftForQuest(quest);
+
+  const updateDraft = (quest: Quest, patch: Partial<QuestFactDraft>) => {
+    setQuestDrafts((prev) => ({
+      ...prev,
+      [quest.id]: { ...getDraft(quest), ...patch },
+    }));
+  };
+
+  const evaluateQuestAutoC = (quest: Quest): { autoC: AutoDifficultyResult; numericValue: number } => {
+    const draft = getDraft(quest);
+    if (quest.category === 'road_3km') {
+      const mins = Math.max(0, Math.round(Number(draft.minutesInput) || 0));
+      if (mins <= 0) {
+        return { autoC: calculateWalkingAutoC(0), numericValue: 0 };
+      }
+      const totalToday = state.todayWalkingMinutes + mins;
+      return { autoC: calculateWalkingAutoC(totalToday), numericValue: mins };
+    }
+    if (quest.category === 'strength_workout') {
+      const reps = Math.max(0, Math.round(Number(draft.repsInput) || 0));
+      return {
+        autoC: calculateStrengthAutoC(reps, state.benchmarks, draft.exercise, draft.isRecord),
+        numericValue: reps,
+      };
+    }
+    const mins = Math.max(0, Math.round(Number(draft.minutesInput) || 0));
+    return { autoC: calculateFocusAutoC(mins), numericValue: mins };
+  };
+
+  // Walking DEC-8 validation
+  const walkingParsedMinutes = Math.max(0, Math.round(Number(walkInputMinutes) || 0));
+  const walkingTotalToday = state.todayWalkingMinutes;
+  const walkingPreviewTotal = walkingTotalToday + walkingParsedMinutes;
+  const walkingAutoPreview =
+    walkingParsedMinutes > 0 ? calculateWalkingAutoC(walkingPreviewTotal) : calculateWalkingAutoC(0);
+  const walkingProofCheck = validateProofText(walkProofText, MIN_PROOF_LENGTH);
+  const canLogWalking = walkingParsedMinutes > 0 && walkingProofCheck.valid;
+  const walkingMissingHint =
+    walkingParsedMinutes <= 0
+      ? 'Введите минуты ходьбы (> 0)'
+      : !walkingProofCheck.valid
+        ? walkingProofCheck.reason
+        : null;
+
+  // Thought logger validation
+  const thoughtCheck = validateProofText(thoughtText, MIN_PROOF_LENGTH);
+
+  // Relapse form validation
+  const relapseHappenedCheck = validateProofText(relapseWhatHappened, MIN_PROOF_LENGTH);
+  const relapseLostCheck = validateProofText(relapseWhatLost, 6);
+  const relapseQuestCheck = validateProofText(relapseRecoveryQuest, MIN_PROOF_LENGTH);
+  const canSubmitRelapse =
+    relapseHappenedCheck.valid && relapseLostCheck.valid && relapseQuestCheck.valid;
+
+  const relapseMissingHint = !relapseHappenedCheck.valid
+    ? `Поле «Что произошло»: ${relapseHappenedCheck.reason}`
+    : !relapseLostCheck.valid
+      ? 'Укажите, что потеряно (время, деньги или энергия — мин. 6 симв.)'
+      : !relapseQuestCheck.valid
+        ? `Поле «Квест возврата»: ${relapseQuestCheck.reason}`
+        : null;
+
+  // Recovery / Clean Day validation
+  const recoveryProofCheck = validateProofText(recoveryProofInput, MIN_PROOF_LENGTH);
+  const cleanDayProofCheck = validateProofText(cleanDayProofInput, MIN_PROOF_LENGTH);
+
+  const handleCreateCustom = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = customTitle.trim();
+    if (!trimmed) return;
+    onAddCustomQuest(trimmed, customCategory, customBaseXp);
+    setCustomTitle('');
+    setShowCustomForm(false);
+  };
+
+  const handleLogThought = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!thoughtCheck.valid) return;
+    const x = window.innerWidth / 2;
+    const y = window.innerHeight * 0.4;
+    onAddThought(selectedMood, thoughtCheck.trimmed, { x, y });
+    setThoughtText('');
+  };
+
+  const handleSubmitRelapse = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canSubmitRelapse) return;
+    onLogRelapse({
+      category: relapseCategory,
+      whatHappened: relapseHappenedCheck.trimmed,
+      whatLost: relapseLostCheck.trimmed,
+      recoveryQuest: relapseQuestCheck.trimmed,
+    });
+    setRelapseWhatHappened('');
+    setRelapseWhatLost('');
+    setRelapseRecoveryQuest('');
+    setAntiRelapseTab('recovery');
+  };
+
+  const handleClaimMeditation = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (medPendingClaimMinutes === null || !medProofCheck.valid) return;
+    const rect = medContainerRef.current?.getBoundingClientRect();
+    const coords = rect
+      ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
+      : { x: window.innerWidth / 2, y: window.innerHeight * 0.4 };
+    onCompleteMeditation(medPendingClaimMinutes, medProofCheck.trimmed, coords);
+    setMedJustCompleted(`Медитация ${medPendingClaimMinutes} мин подтверждена фактом и занесена в Хронику.`);
+    setMedPendingClaimMinutes(null);
+    setMedClaimProof('');
+  };
+
+  const handleSyncPillarsCalendar = () => {
+    soundEngine.playClick();
+    const filename = downloadPillarsIcs();
+    setIcsExportedFile(filename);
+    window.setTimeout(() => {
+      setIcsExportedFile((prev) => (prev === filename ? null : prev));
+    }, 6000);
+  };
+
+  // Auto-assembled 30-sec YouTube / Shorts Frame Hook
+  const closedPillarsList = DAILY_PILLARS.filter((p) => Boolean(todayPillarsMap[p.id]));
+  const openPillarsList = DAILY_PILLARS.filter((p) => !todayPillarsMap[p.id]);
+  const closedPillarsSummary =
+    closedPillarsList.length > 0
+      ? closedPillarsList
+          .map((p) => `${p.title} (${getPillarMicroAction(p, customPillarTasks)})`)
+          .join('; ')
+      : 'пока 0 столпов отмечено — собираю первый шаг';
+
+  const frame1Fact = [
+    `Сегодня (${todayLocalKey}): закрыто ${closedPillarsList.length}/${DAILY_PILLARS.length} столпов (${closedPillarsSummary}).`,
+    `Главный шаг дня: ${todayMainStep.completed ? 'ВЫПОЛНЕН' : 'в работе'} — «${todayMainStep.text}».`,
+    `Чистых дней подряд: ${state.relapseControl.cleanDaysStreak}, ходьба: ${state.todayWalkingMinutes} мин.`,
+    eveningMoved.trim()
+      ? `Сдвиг: ${eveningMoved.trim()}.`
+      : eveningClosedSummary?.moved
+        ? `Сдвиг: ${eveningClosedSummary.moved}.`
+        : null,
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const frictionParts: string[] = [];
+  if (eveningTrigger.trim()) {
+    frictionParts.push(eveningTrigger.trim());
+  } else if (eveningClosedSummary?.trigger) {
+    frictionParts.push(eveningClosedSummary.trigger);
+  }
+  if (state.owner.blackoutMode) {
+    frictionParts.push('активен режим блэкаута (свет/сеть нестабильны, работаю по Плану Б)');
+  }
+  if (sleepInfo.isDebuff) {
+    frictionParts.push(`недосып (${state.owner.sleepHours.toFixed(1)} ч, множитель ${sleepInfo.multiplier}×)`);
+  }
+  if (relapseInfo.isDebuff && activeRelapse) {
+    frictionParts.push(`активен откат (${activeRelapse.categoryLabel}), держу фокус на квесте возврата`);
+  }
+  if (openPillarsList.length > 0) {
+    frictionParts.push(
+      `осталось дожать столпы: ${openPillarsList.map((p) => p.title).join(', ')}`
+    );
+  }
+  const frame2Honest =
+    frictionParts.length > 0
+      ? `Без прикрас: ${frictionParts.join('; ')}.`
+      : 'Без прикрас: день прошёл ровно, главное — не расслабиться вечером и лечь до 23:00.';
+
+  const nextStepForFrame =
+    eveningTomorrowStep.trim() ||
+    eveningClosedSummary?.tomorrowStep ||
+    tomorrowMainStepSaved.text;
+  const frame3Next = `На завтра (${tomorrowLocalKey}) главный шаг: «${nextStepForFrame}».`;
+
+  const fullFrameHookText = [
+    `Кадр 1 (Факт): ${frame1Fact}`,
+    `Кадр 2 (Честно): ${frame2Honest}`,
+    `Кадр 3 (Следующий шаг): ${frame3Next}`,
+  ].join('\n\n');
+
+  const handleCopyFrameHook = async () => {
+    soundEngine.playClick();
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(fullFrameHookText);
+      } else {
+        throw new Error('Clipboard unavailable');
+      }
+    } catch {
+      const textarea = document.createElement('textarea');
+      textarea.value = fullFrameHookText;
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      document.execCommand('copy');
+      document.body.removeChild(textarea);
+    }
+    setHookCopied(true);
+    window.setTimeout(() => setHookCopied(false), 2000);
+  };
+
+  const canCloseEveningReview =
+    eveningMoved.trim().length >= 3 && eveningTomorrowStep.trim().length >= 3;
+
+  const handleSubmitEveningReview = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!canCloseEveningReview) return;
+
+    const moved = eveningMoved.trim();
+    const trigger = eveningTrigger.trim();
+    const tomorrowStep = eveningTomorrowStep.trim();
+    const tKey = getLocalDateKey();
+    const tmKey = getTomorrowLocalDateKey();
+
+    const submitBtn = e.currentTarget.querySelector<HTMLButtonElement>('button[type="submit"]');
+    const rect = submitBtn?.getBoundingClientRect();
+    const coords = rect
+      ? { x: rect.left + rect.width / 2, y: rect.top }
+      : { x: window.innerWidth / 2, y: window.innerHeight * 0.5 };
+
+    onCloseDayEveningReview?.({
+      movedForward: moved,
+      triggerFatigue: trigger,
+      tomorrowMainStep: tomorrowStep,
+      coords,
+    });
+
+    const summary = {
+      moved,
+      trigger,
+      tomorrowStep,
+      tomorrowDateKey: tmKey,
+    };
+    setEveningClosedSummary(summary);
+    setTomorrowMainStepSaved({ text: tomorrowStep, completed: false });
+    try {
+      localStorage.setItem(`rpg_os_evening_review_${tKey}`, JSON.stringify(summary));
+    } catch {
+      // Ignore storage quota/privacy mode failures
+    }
+    setEveningMoved('');
+    setEveningTrigger('');
+    setEveningTomorrowStep('');
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* Transparent Formula + Honest Point A Context Card */}
+      <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="font-display text-2xl font-bold text-[#f5d77f]">День и Сезон</h2>
+            <p className="text-xs text-slate-400">
+              Proof-of-Action (прогресс только по факту и выводу) · Старт {state.owner.startDate}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleSyncPillarsCalendar}
+              className={`rounded-lg px-3 min-h-[40px] text-xs flex items-center gap-1.5 transition-all ${
+                icsExportedFile
+                  ? 'bg-emerald-500/20 border border-emerald-400 text-emerald-200 font-semibold'
+                  : 'btn-3d-gold'
+              }`}
+              title="Экспортировать 4 Столпа (07:30, 10:00, 12:00, 15:00) в файл .ics для импорта в Google Календарь"
+            >
+              {icsExportedFile ? (
+                <>
+                  <Check className="w-3.5 h-3.5 shrink-0" />
+                  <span>Экспорт .ics готов</span>
+                </>
+              ) : (
+                <>
+                  <CalendarPlus className="w-3.5 h-3.5 shrink-0" />
+                  <span>Синхронизация</span>
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={onAdvanceDay}
+              className="btn-3d-navy rounded-lg px-3 min-h-[40px] text-xs text-slate-200 flex items-center gap-1.5"
+              title="Сбросить дневную анти-накрутку и ходьбу DEC-8, перейти к новому дню"
+            >
+              <RotateCcw className="w-3.5 h-3.5 text-[#d4af37]" />
+              <span>Новый день (+1 серия)</span>
+            </button>
+          </div>
+        </div>
+
+        {icsExportedFile && (
+          <div className="rounded-lg bg-emerald-950/45 border border-emerald-500/45 px-3 py-2 text-[11px] text-emerald-200 leading-relaxed">
+            Файл <span className="font-mono text-emerald-100">{icsExportedFile}</span> скачан (4 Столпа с ежедневным повтором и напоминанием за 5 мин). Импорт: Google Календарь → Настройки → Импорт и экспорт.
+          </div>
+        )}
+
+        {/* Honest Personal Reality Context Strip */}
+        <div className="rounded-lg bg-[#060a14]/75 border border-slate-800 px-3.5 py-2.5 text-xs text-slate-300 leading-relaxed space-y-1">
+          <div className="text-[#f5d77f] font-semibold">Контекст Точки А и приоритеты дня</div>
+          <p>{state.personalProfile.pointASummary}</p>
+          <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-400 pt-0.5">
+            {state.personalProfile.priorities.slice(0, 3).map((pr, idx) => (
+              <span key={idx}>
+                {idx + 1}. {pr}
+              </span>
+            ))}
+          </div>
+        </div>
+
+        {/* Read-only Transparent 7-Factor Score Formula Strip */}
+        <div className="rounded-lg bg-[#060a14]/85 border border-[#d4af37]/30 p-3.5 space-y-3">
+          <div className="flex items-center gap-2 text-xs font-semibold text-[#f5d77f]">
+            <ShieldCheck className="w-4 h-4 shrink-0" />
+            <span>Причинно-следственная математика (7 факторов, без пустых кликов)</span>
+          </div>
+
+          <div className="rounded-md bg-[#0f172a]/85 border border-slate-800 px-3 py-2.5 font-mono text-xs text-slate-100 tabular-nums leading-relaxed space-y-1">
+            <div>
+              Последний факт:{' '}
+              <strong className="text-white">{state.lastAutoDifficulty.factSummary}</strong> → Авто-C:{' '}
+              <strong className="text-[#f5d77f]">
+                {state.lastAutoDifficulty.c.toFixed(1)}× ({state.lastAutoDifficulty.tierLabel})
+              </strong>
+            </div>
+            <div className="text-[11px] text-slate-300">
+              Сон:{' '}
+              <strong className={sleepInfo.isDebuff ? 'text-rose-400' : 'text-emerald-400'}>
+                {sleepInfo.multiplier.toFixed(2)}×
+              </strong>{' '}
+              · Мораль: <strong className="text-[#f5d77f]">{moraleMult.toFixed(2)}×</strong> · Серия:{' '}
+              <strong className="text-emerald-300">{streakMult.toFixed(2)}×</strong> · Срыв:{' '}
+              <strong className={relapseInfo.isDebuff ? 'text-rose-400' : 'text-emerald-300'}>
+                {relapseInfo.multiplier.toFixed(2)}×
+              </strong>
+            </div>
+            {state.lastAutoDifficulty.formulaText && (
+              <div className="text-[11px] text-slate-400 pt-0.5 border-t border-slate-800/80">
+                {state.lastAutoDifficulty.formulaText}
+              </div>
+            )}
+          </div>
+
+          {/* Rules legend */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-[11px] text-slate-400 leading-relaxed pt-0.5">
+            <div>
+              <span className="text-slate-200 font-semibold">Ходьба (DEC-8 сумма/день):</span>{' '}
+              &lt;20м = 0.8× · 20–49м = 1.0× · 50–89м = 1.5× · 90+м = 2.0×
+            </div>
+            <div>
+              <span className="text-slate-200 font-semibold">Фокус / Учёба / English:</span>{' '}
+              &lt;20м = 0.8× · 20–44м = 1.0× · 45–89м = 1.5× · 90+м = 2.0×
+            </div>
+            <div>
+              <span className="text-slate-200 font-semibold">Силовые (от личной базы):</span>{' '}
+              &lt;70% = 0.8× · 70–105% = 1.0× · 106–135% = 1.5× · &gt;135% / рекорд = 2.0×
+            </div>
+          </div>
+        </div>
+
+        {/* DEC-8 Daily Walking Accumulator Bar (Proof-of-Action required) */}
+        <div className="rounded-lg bg-[#060a14]/75 border border-emerald-500/25 p-3.5 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-semibold text-emerald-300 flex items-center gap-1.5">
+              <Footprints className="w-4 h-4 shrink-0" />
+              <span>Сумматор ходьбы за день (DEC-8)</span>
+            </div>
+            <div className="text-xs font-mono text-slate-300 tabular-nums">
+              Сегодня: <strong className="text-white">{walkingTotalToday} мин</strong>
+              {walkingParsedMinutes > 0 && (
+                <>
+                  {' '}→ <strong className="text-emerald-300">{walkingPreviewTotal} мин</strong> (Авто-C{' '}
+                  <strong className="text-[#f5d77f]">{walkingAutoPreview.c.toFixed(1)}×</strong>)
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+            <div className="flex items-center gap-1.5 shrink-0">
+              <input
+                type="number"
+                min={1}
+                max={300}
+                value={walkInputMinutes}
+                onChange={(e) => setWalkInputMinutes(e.target.value)}
+                placeholder="мин"
+                className="w-20 min-h-[40px] rounded-lg bg-[#0f172a] border border-slate-700 px-2.5 text-sm font-mono text-slate-100 text-center placeholder:text-slate-500"
+                aria-label="Фактические минуты ходьбы"
+              />
+              <span className="text-xs text-slate-400">мин</span>
+            </div>
+            <input
+              type="text"
+              value={walkProofText}
+              onChange={(e) => setWalkProofText(e.target.value)}
+              placeholder="Факт: маршрут, куда дошёл, самочувствие (мин. 12 симв.)"
+              className="flex-1 min-h-[40px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-400"
+              aria-label="Подтверждение факта ходьбы"
+            />
+            <button
+              type="button"
+              disabled={!canLogWalking}
+              onClick={(e) => {
+                if (!canLogWalking) return;
+                const r = e.currentTarget.getBoundingClientRect();
+                onLogWalkingSession(walkingParsedMinutes, walkingProofCheck.trimmed, {
+                  x: r.left + r.width / 2,
+                  y: r.top,
+                });
+                setWalkInputMinutes('');
+                setWalkProofText('');
+              }}
+              className="btn-3d-emerald min-h-[40px] px-3.5 rounded-lg text-xs whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
+            >
+              + Зачесть ходьбу
+            </button>
+          </div>
+          {walkingMissingHint && (
+            <div className="text-[11px] text-amber-300/90">
+              Для зачёта: {walkingMissingHint}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Anti-Relapse & Focus Shield Module */}
+      <div
+        className={`deco-panel rounded-xl p-4 sm:p-5 space-y-4 ${
+          relapseInfo.isDebuff ? 'border-rose-500/60' : ''
+        }`}
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h3 className="font-display text-xl font-bold text-[#f5d77f] flex items-center gap-2">
+              {relapseInfo.isDebuff ? (
+                <ShieldAlert className="w-5 h-5 text-rose-400 shrink-0" />
+              ) : (
+                <ShieldCheck className="w-5 h-5 text-emerald-400 shrink-0" />
+              )}
+              Анти-срыв и контроль фокуса
+            </h3>
+            <p className="text-xs text-slate-400">
+              Честный учёт откатов без стирания накопленного XP и истории · Возврат в строй через факт
+            </p>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#060a14] border border-slate-800 shrink-0">
+            <button
+              type="button"
+              onClick={() => setAntiRelapseTab('recovery')}
+              className={`min-h-[38px] px-3 rounded-md text-xs font-semibold whitespace-nowrap transition-colors ${
+                antiRelapseTab === 'recovery'
+                  ? 'bg-[#d4af37] text-[#060a14]'
+                  : 'text-slate-300 hover:text-[#f5d77f]'
+              }`}
+            >
+              {relapseInfo.isDebuff ? 'Квест возврата' : 'Чистый день'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setAntiRelapseTab('relapse')}
+              className={`min-h-[38px] px-3 rounded-md text-xs font-semibold whitespace-nowrap transition-colors ${
+                antiRelapseTab === 'relapse'
+                  ? 'bg-rose-600 text-white'
+                  : 'text-rose-200 hover:text-rose-100'
+              }`}
+            >
+              Зафиксировать срыв
+            </button>
+          </div>
+        </div>
+
+        {/* Status Summary Bar */}
+        <div
+          className={`rounded-lg border p-3 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
+            relapseInfo.isDebuff
+              ? 'bg-rose-950/45 border-rose-500/50 text-rose-100'
+              : 'bg-emerald-950/35 border-emerald-500/35 text-emerald-100'
+          }`}
+        >
+          <div className="space-y-0.5">
+            <div className="font-semibold flex items-center gap-1.5">
+              {relapseInfo.isDebuff ? (
+                <>
+                  <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                  <span>Активен дебафф срыва: множитель наград {relapseInfo.multiplier.toFixed(2)}×</span>
+                </>
+              ) : (
+                <>
+                  <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>Чистый контур активен: множитель срыва 1.00×</span>
+                </>
+              )}
+            </div>
+            <div className="text-[11px] opacity-90">
+              {relapseInfo.isDebuff && activeRelapse
+                ? `Категория: ${activeRelapse.categoryLabel} · Потери: ${activeRelapse.whatLost}`
+                : 'Прошлый опыт никогда не обнуляется. Закрепляйте чистые дни, чтобы вытеснять отвлечения.'}
+            </div>
+          </div>
+          <div className="font-mono text-xs tabular-nums whitespace-nowrap shrink-0">
+            Чистых дней: <strong>{state.relapseControl.cleanDaysStreak}</strong> · Срывов:{' '}
+            <strong>{state.relapseControl.totalRelapsesCount}</strong>
+          </div>
+        </div>
+
+        {antiRelapseTab === 'relapse' ? (
+          <form onSubmit={handleSubmitRelapse} className="rounded-lg bg-[#060a14]/85 border border-rose-500/35 p-3.5 space-y-3">
+            <div className="text-xs font-semibold text-rose-200">
+              Честная фиксация срыва / отвлечения (XP и история сохраняются, включается штраф 0.75× до возврата)
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="space-y-1">
+                <label className="text-[11px] text-slate-400">Категория срыва</label>
+                <select
+                  value={relapseCategory}
+                  onChange={(e) => setRelapseCategory(e.target.value as RelapseCategory)}
+                  className="w-full min-h-[42px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-xs text-slate-100 focus:outline-none focus:border-rose-400"
+                >
+                  {(Object.keys(RELAPSE_CATEGORY_META) as RelapseCategory[]).map((cat) => (
+                    <option key={cat} value={cat}>
+                      {RELAPSE_CATEGORY_META[cat].label}
+                    </option>
+                  ))}
+                </select>
+                <p className="text-[11px] text-slate-400">{RELAPSE_CATEGORY_META[relapseCategory].hint}</p>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[11px] text-slate-400">Что потеряно (время, деньги, энергия)</label>
+                <input
+                  type="text"
+                  value={relapseWhatLost}
+                  onChange={(e) => setRelapseWhatLost(e.target.value)}
+                  placeholder="Напр.: 2 часа вечера, 300 грн, недосып"
+                  className="w-full min-h-[42px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-rose-400"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-[11px] text-slate-400">Что конкретно произошло и какой был триггер (мин. 12 симв.)</label>
+              <textarea
+                rows={2}
+                value={relapseWhatHappened}
+                onChange={(e) => setRelapseWhatHappened(e.target.value)}
+                placeholder="Честно зафиксируй ситуацию без самооправданий..."
+                className="w-full rounded-lg bg-[#0f172a] border border-slate-700 p-2.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-rose-400 resize-none"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-[11px] text-[#f5d77f] font-semibold">
+                Обязательный Квест возврата (конкретный шаг выхода из отката, мин. 12 симв.)
+              </label>
+              <input
+                type="text"
+                value={relapseRecoveryQuest}
+                onChange={(e) => setRelapseRecoveryQuest(e.target.value)}
+                placeholder="Напр.: Убрать телефон в другую комнату, сделать 30 мин AI-задачи и лечь до 22:50"
+                className="w-full min-h-[42px] rounded-lg bg-[#0f172a] border border-[#d4af37]/45 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#f5d77f]"
+              />
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
+              <div className="text-[11px] text-amber-300/90">
+                {relapseMissingHint ?? 'Готово: срыв запишется в Хронику, XP сохранится, включится штраф 0.75×.'}
+              </div>
+              <button
+                type="submit"
+                disabled={!canSubmitRelapse}
+                className="min-h-[42px] px-4 rounded-lg bg-rose-700 hover:bg-rose-600 text-white text-xs font-bold transition-colors disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+              >
+                Зафиксировать срыв (0.75×)
+              </button>
+            </div>
+          </form>
+        ) : relapseInfo.isDebuff && activeRelapse ? (
+          <div className="rounded-lg bg-[#060a14]/85 border border-[#d4af37]/40 p-3.5 space-y-3">
+            <div className="space-y-1">
+              <div className="text-[11px] text-rose-300 font-semibold">Активный Квест возврата</div>
+              <div className="text-sm font-bold text-slate-100">{activeRelapse.recoveryQuest}</div>
+              <div className="text-xs text-slate-400">
+                Срыв ({activeRelapse.timestamp}): {activeRelapse.whatHappened}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-[11px] text-slate-300">
+                Подтверждение факта возврата (что конкретно выполнено, мин. 12 симв.)
+              </label>
+              <textarea
+                rows={2}
+                value={recoveryProofInput}
+                onChange={(e) => setRecoveryProofInput(e.target.value)}
+                placeholder="Опишите выполненное действие возврата, чтобы снять дебафф 0.75×..."
+                className="w-full rounded-lg bg-[#0f172a] border border-slate-700 p-2.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#f5d77f] resize-none"
+              />
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="text-[11px] text-amber-300/90">
+                {!recoveryProofCheck.valid
+                  ? recoveryProofCheck.reason
+                  : 'Подтверждение заполнено: дебафф 0.75× будет снят, возврат запишется в Хронику.'}
+              </div>
+              <button
+                type="button"
+                disabled={!recoveryProofCheck.valid}
+                onClick={(e) => {
+                  if (!recoveryProofCheck.valid) return;
+                  const r = e.currentTarget.getBoundingClientRect();
+                  onResolveRecoveryQuest(recoveryProofCheck.trimmed, {
+                    x: r.left + r.width / 2,
+                    y: r.top,
+                  });
+                  setRecoveryProofInput('');
+                }}
+                className="btn-3d-emerald min-h-[42px] px-4 rounded-lg text-xs whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed shrink-0"
+              >
+                Закрыть квест возврата (вернуть 1.00×)
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="rounded-lg bg-[#060a14]/80 border border-slate-800 p-3.5 space-y-2.5">
+            <div className="text-xs font-semibold text-emerald-300">
+              Фиксация Чистого дня (вытеснение отвлечений и срывов)
+            </div>
+            {cleanDayAlreadyLoggedToday ? (
+              <p className="text-xs text-emerald-200">
+                Чистый день за сегодня уже зафиксирован в Хронике. Серия чистых дней: {state.relapseControl.cleanDaysStreak}.
+              </p>
+            ) : (
+              <>
+                <input
+                  type="text"
+                  value={cleanDayProofInput}
+                  onChange={(e) => setCleanDayProofInput(e.target.value)}
+                  placeholder="Факт чистого дня: как удержал фокус и чем вытеснил соблазны (мин. 12 симв.)"
+                  className="w-full min-h-[42px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-400"
+                />
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="text-[11px] text-amber-300/90">
+                    {!cleanDayProofCheck.valid
+                      ? cleanDayProofCheck.reason
+                      : 'Готово к фиксации: +1 к чистой серии и запись в Хронику.'}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!cleanDayProofCheck.valid}
+                    onClick={(e) => {
+                      if (!cleanDayProofCheck.valid) return;
+                      const r = e.currentTarget.getBoundingClientRect();
+                      onLogCleanDay(cleanDayProofCheck.trimmed, {
+                        x: r.left + r.width / 2,
+                        y: r.top,
+                      });
+                      setCleanDayProofInput('');
+                    }}
+                    className="btn-3d-emerald min-h-[40px] px-4 rounded-lg text-xs whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed shrink-0"
+                  >
+                    Зафиксировать чистый день
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {state.relapseControl.history.length > 0 && (
+          <div className="space-y-1.5 pt-1 border-t border-slate-800/80">
+            <div className="text-[11px] font-semibold text-slate-400">Последние записи контура анти-срыва</div>
+            {state.relapseControl.history.slice(0, 3).map((rec) => (
+              <div
+                key={rec.id}
+                className="rounded-md bg-[#060a14]/70 border border-slate-800 px-3 py-2 text-[11px] space-y-0.5"
+              >
+                <div className="flex items-center justify-between gap-2 font-mono text-slate-400">
+                  <span>
+                    {rec.timestamp} · {rec.categoryLabel}
+                  </span>
+                  <span className={rec.resolved ? 'text-emerald-300 font-semibold' : 'text-rose-300 font-semibold'}>
+                    {rec.resolved ? 'Возврат закрыт' : 'Дебафф 0.75×'}
+                  </span>
+                </div>
+                <div className="text-slate-200">
+                  <strong>Срыв:</strong> {rec.whatHappened} (потери: {rec.whatLost})
+                </div>
+                <div className="text-slate-300">
+                  <strong>Квест возврата:</strong> {rec.recoveryQuest}
+                  {rec.recoveryProof && (
+                    <span className="text-emerald-300"> · Факт возврата: {rec.recoveryProof}</span>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Embedded Psychologist Module (linked to Anti-Relapse & Mood/Thought state) */}
+      <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-3.5 border-sky-500/35">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="font-display text-xl font-bold text-[#f5d77f] flex items-center gap-2">
+              <Brain className="w-5 h-5 text-sky-300 shrink-0" />
+              Психолог · Опора и разбор состояния
+            </h3>
+            <p className="text-xs text-slate-400">
+              Связан с Анти-срывом и логгером мыслей · Трезвая опора без самобичевания
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {MOOD_OPTIONS.map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => setSelectedMood(m.id)}
+                className={`min-h-[34px] px-2.5 rounded-md text-[11px] font-semibold border transition-colors ${
+                  selectedMood === m.id
+                    ? 'bg-sky-500/20 border-sky-400 text-sky-200'
+                    : 'bg-[#060a14]/75 border-slate-700 text-slate-300 hover:border-slate-500'
+                }`}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div
+          className={`rounded-lg border p-3.5 space-y-2.5 text-xs leading-relaxed ${
+            relapseInfo.isDebuff
+              ? 'bg-rose-950/30 border-rose-500/45'
+              : 'bg-[#060a14]/85 border-sky-500/25'
+          }`}
+        >
+          <div className="text-sm font-bold text-[#f5d77f]">{psychGuidance.modeTitle}</div>
+          <div className="space-y-1.5 text-slate-200">
+            <p>
+              <strong className="text-sky-300">Трезвая опора:</strong> {psychGuidance.realityAnchor}
+            </p>
+            <p>
+              <strong className="text-emerald-300">Шаг под текущее состояние:</strong>{' '}
+              {psychGuidance.actionPrescription}
+            </p>
+            <p className="text-[11px] text-slate-300 pt-1 border-t border-slate-800/80">
+              <strong className="text-[#f5d77f]">Правило без самобичевания:</strong>{' '}
+              {psychGuidance.antiShameRule}
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* Auto-Quests with Strict Proof-of-Action (Zero Empty Clicks) */}
+      <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="font-display text-xl font-bold text-[#f5d77f]">Активные квесты дня</h3>
+            <p className="text-xs text-slate-400">
+              Зачёт открывается только после ввода ненулевого факта (минуты/повторы) и короткого вывода (≥ {MIN_PROOF_LENGTH} симв.)
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onGenerateQuest}
+              className="btn-3d-gold rounded-lg px-3 min-h-[42px] text-xs flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Сгенерировать квест</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowCustomForm((v) => !v)}
+              className="btn-3d-navy rounded-lg px-3 min-h-[42px] text-xs flex items-center gap-1 whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4 text-[#f5d77f]" />
+              <span>Свой</span>
+            </button>
+          </div>
+        </div>
+
+        {showCustomForm && (
+          <form
+            onSubmit={handleCreateCustom}
+            className="rounded-lg bg-[#060a14]/90 border border-[#d4af37]/35 p-3.5 space-y-3"
+          >
+            <input
+              type="text"
+              value={customTitle}
+              onChange={(e) => setCustomTitle(e.target.value)}
+              placeholder="Название квеста (например: Записать Shorts про ИИ)"
+              className="w-full min-h-[42px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
+              required
+            />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <select
+                value={customCategory}
+                onChange={(e) => setCustomCategory(e.target.value as ActionCategory)}
+                className="min-h-[42px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-xs text-slate-100 focus:outline-none focus:border-[#d4af37]"
+              >
+                {(Object.keys(CROSS_INFLUENCE) as ActionCategory[]).map((cat) => (
+                  <option key={cat} value={cat}>
+                    {CROSS_INFLUENCE[cat].label}
+                  </option>
+                ))}
+              </select>
+              <div className="flex items-center gap-2">
+                <label className="text-xs text-slate-400 whitespace-nowrap">База XP:</label>
+                <input
+                  type="number"
+                  min={15}
+                  max={120}
+                  step={5}
+                  value={customBaseXp}
+                  onChange={(e) => setCustomBaseXp(Number(e.target.value) || 40)}
+                  className="w-full min-h-[42px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-sm font-mono text-slate-100 focus:outline-none focus:border-[#d4af37]"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowCustomForm(false)}
+                className="btn-3d-navy rounded-lg px-3.5 min-h-[40px] text-xs"
+              >
+                Отмена
+              </button>
+              <button type="submit" className="btn-3d-gold rounded-lg px-4 min-h-[40px] text-xs">
+                Добавить квест
+              </button>
+            </div>
+          </form>
+        )}
+
+        <div className="divide-y divide-slate-800/80">
+          {state.quests.map((quest) => {
+            const draft = getDraft(quest);
+            const { autoC, numericValue } = evaluateQuestAutoC(quest);
+            const preview = calculateActionScore(state, quest.baseXp, quest.category, autoC.c);
+            const repeatsToday = state.todayCategoryCounts[quest.category] ?? 0;
+            const antiFarm = getAntiFarmMultiplier(repeatsToday);
+            const crossWeights = CROSS_INFLUENCE[quest.category].weights;
+            const isWalking = quest.category === 'road_3km';
+            const isStrength = quest.category === 'strength_workout';
+            const proofCheck = validateProofText(draft.proofText, MIN_PROOF_LENGTH);
+            const currentBase = isStrength
+              ? getExerciseBaseline(state.benchmarks, draft.exercise).base
+              : 0;
+
+            const canComplete = numericValue > 0 && autoC.c > 0 && proofCheck.valid;
+            const missingHint =
+              numericValue <= 0
+                ? isStrength
+                  ? 'Введите количество повторений (> 0)'
+                  : 'Введите фактические минуты (> 0)'
+                : !proofCheck.valid
+                  ? proofCheck.reason
+                  : null;
+
+            return (
+              <div key={quest.id} className="py-4 first:pt-1 last:pb-1 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5">
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-400">
+                      <span className="text-[#f5d77f] font-medium">{quest.tag}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{CROSS_INFLUENCE[quest.category].label}</span>
+                      {repeatsToday > 0 && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-amber-300 font-mono tabular-nums">
+                            Повтор {antiFarm.toFixed(2)}× (#{repeatsToday + 1})
+                          </span>
+                        </>
+                      )}
+                    </div>
+                    <h4 className="text-sm sm:text-base font-semibold text-slate-100 leading-snug">
+                      {quest.title}
+                    </h4>
+                    <p className="text-xs text-slate-400 leading-relaxed">{quest.subtitle}</p>
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-slate-400 font-mono tabular-nums pt-0.5">
+                      {(Object.entries(crossWeights) as [StatKey, number][]).map(([st, w]) => (
+                        <span key={st}>
+                          {STAT_META[st].label} {Math.round(w * 100)}%
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="text-left sm:text-right font-mono tabular-nums shrink-0">
+                    <div className={`text-base font-bold ${preview.finalXp > 0 ? 'text-[#f5d77f]' : 'text-slate-500'}`}>
+                      {preview.finalXp > 0 ? `+${preview.finalXp} XP` : '0 XP'}
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      Выполнено: {quest.completedCount}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Factual Input + Proof-of-Action Input + Execute Button */}
+                <div className="rounded-lg bg-[#060a14]/75 border border-slate-800/90 p-3 flex flex-col gap-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {isStrength ? (
+                      <>
+                        <select
+                          value={draft.exercise}
+                          onChange={(e) => {
+                            const ex = e.target.value as StrengthExerciseType;
+                            updateDraft(quest, {
+                              exercise: ex,
+                              repsInput: '',
+                              isRecord: false,
+                            });
+                          }}
+                          className="min-h-[38px] rounded-md bg-[#0f172a] border border-slate-700 px-2 text-xs text-slate-100"
+                          aria-label="Упражнение для базы"
+                        >
+                          <option value="pushups">Отжимания (база {state.benchmarks.pushups})</option>
+                          <option value="squats">Приседания (база {state.benchmarks.squats60s})</option>
+                          <option value="pullups">Подтягивания (база {state.benchmarks.pullups})</option>
+                        </select>
+
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="number"
+                            min={1}
+                            max={300}
+                            value={draft.repsInput}
+                            onChange={(e) =>
+                              updateDraft(quest, { repsInput: e.target.value, isRecord: false })
+                            }
+                            placeholder="0"
+                            className="w-16 min-h-[38px] rounded-md bg-[#0f172a] border border-slate-700 px-2 text-sm font-mono text-white text-center placeholder:text-slate-500"
+                            aria-label="Фактические повторы"
+                          />
+                          <span className="text-xs text-slate-400">повт.</span>
+                        </div>
+
+                        <label
+                          className={`min-h-[38px] px-2 rounded-md border border-slate-700/80 bg-[#0f172a]/70 flex items-center gap-1.5 text-xs select-none ${
+                            numericValue > currentBase && numericValue > 0
+                              ? 'text-slate-200 cursor-pointer'
+                              : 'text-slate-500 opacity-60 cursor-not-allowed'
+                          }`}
+                          title={
+                            numericValue > currentBase
+                              ? 'Новый личный рекорд'
+                              : `Доступно при повторах выше базы (${currentBase})`
+                          }
+                        >
+                          <input
+                            type="checkbox"
+                            disabled={numericValue <= currentBase || numericValue <= 0}
+                            checked={draft.isRecord && numericValue > currentBase}
+                            onChange={(e) => updateDraft(quest, { isRecord: e.target.checked })}
+                            className="accent-[#d4af37]"
+                          />
+                          <span>Рекорд</span>
+                        </label>
+                      </>
+                    ) : (
+                      <div className="flex items-center gap-2">
+                        <label className="text-xs text-slate-300 whitespace-nowrap">
+                          {isWalking ? 'Ходьба (мин):' : 'Факт (мин):'}
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={360}
+                          value={draft.minutesInput}
+                          onChange={(e) => updateDraft(quest, { minutesInput: e.target.value })}
+                          placeholder="0"
+                          className="w-20 min-h-[38px] rounded-md bg-[#0f172a] border border-slate-700 px-2 text-sm font-mono text-white text-center placeholder:text-slate-500"
+                          aria-label={isWalking ? 'Минуты ходьбы' : 'Фактические минуты'}
+                        />
+                        {isWalking && numericValue > 0 && (
+                          <span className="text-[11px] font-mono text-emerald-300 tabular-nums">
+                            DEC-8: {state.todayWalkingMinutes}+{numericValue} ={' '}
+                            {state.todayWalkingMinutes + numericValue} мин
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Mandatory Proof-of-Action Text Field */}
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                    <input
+                      type="text"
+                      value={draft.proofText}
+                      onChange={(e) => updateDraft(quest, { proofText: e.target.value })}
+                      placeholder="Что конкретно сделано / главный вывод (минимум 12 символов)..."
+                      className="flex-1 min-h-[40px] rounded-md bg-[#0f172a] border border-slate-700 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
+                      aria-label={`Факт выполнения для ${quest.title}`}
+                    />
+
+                    <button
+                      type="button"
+                      disabled={!canComplete}
+                      onClick={(e) => {
+                        if (!canComplete) return;
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        onCompleteQuest(
+                          {
+                            quest,
+                            autoResult: autoC,
+                            proofText: proofCheck.trimmed,
+                            walkingMinutesAdded: isWalking ? numericValue : undefined,
+                            strengthExercise: isStrength ? draft.exercise : undefined,
+                            strengthReps: isStrength ? numericValue : undefined,
+                          },
+                          {
+                            x: rect.left + rect.width / 2,
+                            y: rect.top,
+                          }
+                        );
+                        // Reset draft to empty to prevent duplicate empty clicks
+                        setQuestDrafts((prev) => ({
+                          ...prev,
+                          [quest.id]: getDefaultDraftForQuest(quest),
+                        }));
+                      }}
+                      className={`min-h-[40px] px-4 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed ${
+                        quest.completedToday ? 'btn-3d-navy text-emerald-300' : 'btn-3d-gold'
+                      }`}
+                    >
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      <span>{quest.completedToday ? 'Ещё подход' : 'Зачесть факт'}</span>
+                    </button>
+                  </div>
+
+                  {missingHint && (
+                    <div className="text-[11px] text-amber-300/90">
+                      Для зачёта: {missingHint}
+                    </div>
+                  )}
+
+                  {/* Transparent Read-Only Breakdown Line */}
+                  <div className="text-[11px] font-mono text-slate-300 tabular-nums border-t border-slate-800/80 pt-2 leading-relaxed">
+                    {preview.finalXp > 0 ? (
+                      <>
+                        Факт: <strong className="text-white">{autoC.factSummary}</strong> →{' '}
+                        <span className="text-slate-300">{preview.formulaText}</span>
+                      </>
+                    ) : (
+                      <span className="text-slate-400">
+                        Ожидает ненулевой ввод факта · Активные множители: Сон {sleepInfo.multiplier.toFixed(2)}× · Мораль{' '}
+                        {moraleMult.toFixed(2)}× · Серия {streakMult.toFixed(2)}× · Повтор {antiFarm.toFixed(2)}× · Срыв{' '}
+                        {relapseInfo.multiplier.toFixed(2)}×
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Interactive Meditation Timer (5, 10, 20 min) with Post-Session Proof-of-Action */}
+      <div ref={medContainerRef} className="deco-panel rounded-xl p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="font-display text-xl font-bold text-[#f5d77f] flex items-center gap-2">
+              <Timer className="w-5 h-5 text-[#d4af37]" />
+              Таймер медитации
+            </h3>
+            <p className="text-xs text-slate-400">
+              После завершения таймера зафиксируйте короткое наблюдение — сработает полный 7-факторный расчёт
+            </p>
+          </div>
+
+          <div className="flex items-center gap-1.5" role="group" aria-label="Длительность медитации">
+            {([5, 10, 20] as const).map((mins) => (
+              <button
+                key={mins}
+                type="button"
+                onClick={() => handleSelectMedDuration(mins)}
+                className={`min-h-[38px] px-3 rounded-lg text-xs font-mono font-bold tabular-nums border transition-colors ${
+                  medDurationMin === mins
+                    ? 'bg-[#d4af37] text-[#060a14] border-[#f5d77f]'
+                    : 'bg-[#060a14]/80 text-slate-300 border-slate-700 hover:border-[#d4af37]/60'
+                }`}
+              >
+                {mins} мин
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 items-center">
+          {/* Circular Fill Progress Ring */}
+          <div className="sm:col-span-5 flex flex-col items-center justify-center py-1">
+            <div className="relative w-40 h-40 flex items-center justify-center">
+              <svg viewBox="0 0 156 156" className="w-full h-full -rotate-90" aria-hidden="true">
+                <circle
+                  cx="78"
+                  cy="78"
+                  r={medRingRadius + 8}
+                  fill="none"
+                  stroke="rgba(212,175,55,0.16)"
+                  strokeWidth="1"
+                  strokeDasharray="3 5"
+                />
+                <circle
+                  cx="78"
+                  cy="78"
+                  r={medRingRadius}
+                  fill="rgba(6,10,20,0.72)"
+                  stroke="rgba(148,163,184,0.18)"
+                  strokeWidth="7"
+                />
+                <circle
+                  cx="78"
+                  cy="78"
+                  r={medRingRadius}
+                  fill="none"
+                  stroke={medRunning ? '#f5d77f' : '#d4af37'}
+                  strokeWidth="7"
+                  strokeLinecap="round"
+                  strokeDasharray={medRingCircumference}
+                  strokeDashoffset={medRingDashOffset}
+                  style={{ transition: 'stroke-dashoffset 0.45s linear' }}
+                />
+              </svg>
+
+              <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
+                <span className="font-mono text-2xl sm:text-3xl font-bold text-white tabular-nums tracking-tight">
+                  {medDisplayMins}:{medDisplaySecs}
+                </span>
+                <span className="text-[11px] font-mono text-[#f5d77f] tabular-nums mt-0.5">
+                  {Math.round(medProgress * 100)}%
+                </span>
+                <span className="text-[10px] text-slate-400 mt-0.5 px-2 leading-tight">
+                  {medBreathPhase}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Controls & 7-Factor Reward Breakdown */}
+          <div className="sm:col-span-7 space-y-3">
+            <div className="rounded-lg bg-[#060a14]/80 border border-slate-800 p-3 space-y-1.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-slate-300 font-medium">Награда при завершении</span>
+                <span className="font-mono text-sm font-bold text-[#f5d77f] tabular-nums">
+                  +{medScorePreview.finalXp} XP
+                </span>
+              </div>
+              <div className="text-[11px] font-mono text-slate-300 tabular-nums leading-relaxed">
+                {medScorePreview.formulaText}
+              </div>
+              <div className="text-[11px] text-slate-400 font-mono tabular-nums">
+                Фокус 45% · Устойчивость 35% · Интеллект 20% · +6 Mana
+              </div>
+            </div>
+
+            {medPendingClaimMinutes !== null ? (
+              <form
+                onSubmit={handleClaimMeditation}
+                className="rounded-lg bg-emerald-950/40 border border-emerald-500/45 p-3 space-y-2"
+              >
+                <div className="text-xs font-semibold text-emerald-200">
+                  Сессия {medPendingClaimMinutes} мин завершена! Подтвердите состояние/вывод для зачёта XP:
+                </div>
+                <input
+                  type="text"
+                  value={medClaimProof}
+                  onChange={(e) => setMedClaimProof(e.target.value)}
+                  placeholder="Напр.: Дыхание выровнял, ушла тревога, готов к блоку работы (мин. 12 симв.)"
+                  className="w-full min-h-[40px] rounded-md bg-[#060a14] border border-emerald-500/40 px-3 text-xs text-slate-100 placeholder:text-slate-500"
+                />
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-amber-300">
+                    {!medProofCheck.valid ? medProofCheck.reason : 'Готово к зачёту'}
+                  </span>
+                  <button
+                    type="submit"
+                    disabled={!medProofCheck.valid}
+                    className="btn-3d-emerald min-h-[38px] px-3.5 rounded-lg text-xs disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
+                  >
+                    Зачесть медитацию
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMedJustCompleted(null);
+                    setMedRunning((r) => !r);
+                  }}
+                  className={`flex-1 min-h-[44px] rounded-lg px-4 text-xs sm:text-sm font-bold flex items-center justify-center gap-2 ${
+                    medRunning ? 'btn-3d-navy text-[#f5d77f]' : 'btn-3d-gold'
+                  }`}
+                >
+                  {medRunning ? (
+                    <>
+                      <Pause className="w-4 h-4" />
+                      <span>Пауза</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play className="w-4 h-4" />
+                      <span>{medElapsedSeconds > 0 ? 'Продолжить' : 'Начать медитацию'}</span>
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleResetMedTimer}
+                  className="btn-3d-navy min-h-[44px] px-3.5 rounded-lg text-xs text-slate-300 flex items-center justify-center gap-1.5"
+                  title="Сбросить таймер"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  <span>Сброс</span>
+                </button>
+              </div>
+            )}
+
+            {medJustCompleted && (
+              <div className="rounded-lg bg-emerald-950/55 border border-emerald-500/45 px-3 py-2 text-xs text-emerald-200 flex items-center gap-1.5">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>{medJustCompleted}</span>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Bottom 2-column split: Thought/State Logger + Seasonal Calendar */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+        {/* Thought & State Logger */}
+        <div className="deco-panel rounded-xl p-4 sm:p-5 flex flex-col gap-3.5">
+          <div>
+            <h3 className="font-display text-xl font-bold text-[#f5d77f] flex items-center gap-2">
+              <MessageSquarePlus className="w-5 h-5 text-[#d4af37]" />
+              Логгер мыслей и состояний
+            </h3>
+            <p className="text-xs text-slate-400">
+              Качает Фокус 45% · Устойчивость 35% · Интеллект 20% (мин. {MIN_PROOF_LENGTH} символов)
+            </p>
+          </div>
+
+          <form onSubmit={handleLogThought} className="space-y-3">
+            <div className="grid grid-cols-2 gap-1.5">
+              {MOOD_OPTIONS.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setSelectedMood(m.id)}
+                  className={`min-h-[40px] rounded-lg px-2.5 text-left border transition-colors ${
+                    selectedMood === m.id
+                      ? 'bg-[#d4af37]/20 border-[#f5d77f] text-[#f5d77f]'
+                      : 'bg-[#060a14]/70 border-slate-700/80 text-slate-300 hover:border-slate-500'
+                  }`}
+                >
+                  <div className="text-xs font-semibold">{m.label}</div>
+                  <div className="text-[10px] text-slate-400">{m.effect}</div>
+                </button>
+              ))}
+            </div>
+
+            <textarea
+              rows={3}
+              value={thoughtText}
+              onChange={(e) => setThoughtText(e.target.value)}
+              placeholder="Зафиксируй реальную мысль, инсайт или состояние (мин. 12 симв.)..."
+              className="w-full rounded-lg bg-[#060a14]/90 border border-slate-700 p-3 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37] resize-none"
+            />
+
+            {!thoughtCheck.valid && (
+              <div className="text-[11px] text-amber-300/90">
+                Для зачёта: {thoughtCheck.reason}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={!thoughtCheck.valid}
+              className="btn-3d-gold w-full min-h-[44px] rounded-lg text-xs sm:text-sm flex items-center justify-center gap-2 disabled:opacity-45 disabled:cursor-not-allowed"
+            >
+              <Sparkles className="w-4 h-4" />
+              <span>Записать состояние (+XP)</span>
+            </button>
+          </form>
+
+          <div className="space-y-2.5 max-h-48 overflow-y-auto pr-1">
+            {state.thoughts.slice(0, 5).map((th) => (
+              <div
+                key={th.id}
+                className="rounded-lg bg-[#060a14]/70 border border-slate-800 px-3 py-2.5 text-xs space-y-1"
+              >
+                <div className="flex items-center justify-between text-[11px] text-slate-400 font-mono">
+                  <span>{th.timestamp}</span>
+                  <span className="text-[#f5d77f]">+{th.xpEarned} XP</span>
+                </div>
+                <p className="text-slate-200 leading-relaxed">{th.text}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Seasonal Calendar & Blackout Reminders */}
+        <div className="deco-panel rounded-xl p-4 sm:p-5 flex flex-col gap-3.5">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <h3 className="font-display text-xl font-bold text-[#f5d77f] flex items-center gap-2">
+                <CloudSnow className="w-5 h-5 text-sky-300" />
+                Сезонный календарь
+              </h3>
+              <p className="text-xs text-slate-400">Зимний режим · Возможные отключения света</p>
+            </div>
+            <button
+              type="button"
+              onClick={onToggleBlackoutMode}
+              className={`min-h-[38px] px-2.5 rounded-lg text-[11px] font-semibold border flex items-center gap-1.5 whitespace-nowrap ${
+                state.owner.blackoutMode
+                  ? 'bg-amber-500/15 border-amber-400/60 text-amber-200'
+                  : 'bg-[#060a14]/70 border-slate-700 text-slate-400'
+              }`}
+            >
+              <Zap className="w-3.5 h-3.5" />
+              <span>{state.owner.blackoutMode ? 'Режим света: ВКЛ' : 'Режим света: ВЫКЛ'}</span>
+            </button>
+          </div>
+
+          <div className="rounded-lg bg-[#060a14]/80 border border-sky-500/25 p-3 space-y-2 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="text-slate-300 flex items-center gap-1.5">
+                <Sun className="w-4 h-4 text-amber-300" />
+                Световой день (конец ноября / зима)
+              </span>
+              <span className="font-mono font-bold text-amber-200 tabular-nums">~8 ч 35 мин</span>
+            </div>
+            <p className="text-slate-400 leading-relaxed">
+              Пик энергии — с 08:00 до 15:30. Съёмку для «Усатый.ЖиФ» на iPhone SE и маршрут 3 км на площадку лучше ставить на светлое окно до 15:00.
+            </p>
+          </div>
+
+          <div className="space-y-2 text-xs">
+            <div className="font-semibold text-slate-200 flex items-center gap-1.5">
+              <Flame className="w-4 h-4 text-[#d4af37]" />
+              Офлайн-протокол и ограничения старта:
+            </div>
+            <ul className="space-y-1.5 text-slate-300 leading-relaxed">
+              {state.personalProfile.constraints.map((c, idx) => (
+                <li key={idx} className="flex items-start gap-2">
+                  <span className="text-[#d4af37] font-mono">0{idx + 1}.</span>
+                  <span>{c}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          <div className="mt-auto pt-2 border-t border-slate-800/80 grid grid-cols-3 gap-2 text-center font-mono text-[11px] tabular-nums">
+            <div className="rounded bg-[#060a14]/75 p-2 border border-slate-800">
+              <div className="text-[#f5d77f] font-bold">24.11</div>
+              <div className="text-slate-400 font-sans">Старт YouTube</div>
+            </div>
+            <div className="rounded bg-[#060a14]/75 p-2 border border-slate-800">
+              <div className="text-sky-300 font-bold">01.12</div>
+              <div className="text-slate-400 font-sans">Зимний цикл</div>
+            </div>
+            <div className="rounded bg-[#060a14]/75 p-2 border border-slate-800">
+              <div className="text-emerald-300 font-bold">01.02.27</div>
+              <div className="text-slate-400 font-sans">1000 подп.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Compact YouTube Producer «Усатый.ЖиФ» + 30-sec Frame Hook + 18:30 Evening Review */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        {/* 30-sec Frame Hook for YouTube / Shorts */}
+        <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-3 border-[#d4af37]/40 flex flex-col">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h3 className="font-display text-lg sm:text-xl font-bold text-[#f5d77f] flex items-center gap-2">
+                <Clapperboard className="w-5 h-5 text-rose-400 shrink-0" />
+                <span>Крючок для кадра (30 сек)</span>
+              </h3>
+              <p className="text-xs text-slate-400">
+                Автосборка для YouTube / Shorts из сегодняшних столпов, Главного шага и чистых дней
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleCopyFrameHook}
+              className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all ${
+                hookCopied
+                  ? 'bg-emerald-500/20 border border-emerald-400 text-emerald-200'
+                  : 'btn-3d-gold'
+              }`}
+            >
+              {hookCopied ? (
+                <>
+                  <Check className="w-3.5 h-3.5 shrink-0" />
+                  <span>Скопировано</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5 shrink-0" />
+                  <span>Скопировать текст для кадра</span>
+                </>
+              )}
+            </button>
+          </div>
+
+          <div className="space-y-2 text-xs leading-relaxed flex-1">
+            <div className="rounded-lg bg-[#060a14]/85 border border-emerald-500/30 p-3 space-y-1">
+              <div className="text-[10px] font-mono font-bold uppercase tracking-wider text-emerald-300">
+                Кадр 1 · Факт
+              </div>
+              <p className="text-slate-100">{frame1Fact}</p>
+            </div>
+
+            <div className="rounded-lg bg-[#060a14]/85 border border-amber-500/30 p-3 space-y-1">
+              <div className="text-[10px] font-mono font-bold uppercase tracking-wider text-amber-300">
+                Кадр 2 · Честно
+              </div>
+              <p className="text-slate-200">{frame2Honest}</p>
+            </div>
+
+            <div className="rounded-lg bg-[#060a14]/85 border border-[#d4af37]/35 p-3 space-y-1">
+              <div className="text-[10px] font-mono font-bold uppercase tracking-wider text-[#f5d77f]">
+                Кадр 3 · Следующий шаг
+              </div>
+              <p className="text-slate-100">{frame3Next}</p>
+            </div>
+          </div>
+        </div>
+
+        {/* Evening Review (18:30–23:00) */}
+        <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-3 border-sky-500/35 flex flex-col">
+          <div>
+            <h3 className="font-display text-lg sm:text-xl font-bold text-[#f5d77f] flex items-center gap-2">
+              <Moon className="w-5 h-5 text-sky-300 shrink-0" />
+              <span>Вечерний разбор (18:30–23:00)</span>
+            </h3>
+            <p className="text-xs text-slate-400">
+              Закрывает день в Хронике (+30 XP) и сразу ставит Главный шаг на завтра ({tomorrowLocalKey})
+            </p>
+          </div>
+
+          <form onSubmit={handleSubmitEveningReview} className="space-y-2.5 flex-1 flex flex-col">
+            <div className="space-y-1">
+              <label className="text-[11px] font-medium text-slate-300">
+                1. Что реально сдвинулось сегодня
+              </label>
+              <input
+                type="text"
+                value={eveningMoved}
+                onChange={(e) => setEveningMoved(e.target.value)}
+                placeholder="Напр.: Отправил 3 отклика, закрыл тренировку и поправил код"
+                className="w-full min-h-[38px] rounded-lg bg-[#060a14]/90 border border-slate-700 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-[11px] font-medium text-slate-300">
+                2. Где был триггер / усталость
+              </label>
+              <input
+                type="text"
+                value={eveningTrigger}
+                onChange={(e) => setEveningTrigger(e.target.value)}
+                placeholder="Напр.: Выключили свет в 14:00, просел по энергии после обеда"
+                className="w-full min-h-[38px] rounded-lg bg-[#060a14]/90 border border-slate-700 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-[11px] font-semibold text-[#f5d77f]">
+                3. Главный шаг на завтра (автоматически подставится в Главный шаг дня)
+              </label>
+              <input
+                type="text"
+                value={eveningTomorrowStep}
+                onChange={(e) => setEveningTomorrowStep(e.target.value)}
+                placeholder="Напр.: Собрать 1 AI мини-демо и отправить 5 текстовых откликов"
+                className="w-full min-h-[38px] rounded-lg bg-[#060a14]/90 border border-[#d4af37]/50 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#f5d77f]"
+              />
+            </div>
+
+            {!canCloseEveningReview && (
+              <div className="text-[11px] text-amber-300/90">
+                Заполните 1-е и 3-е поле (от 3 символов), чтобы закрыть день и задать шаг на завтра.
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={!canCloseEveningReview}
+              className="btn-3d-gold w-full min-h-[42px] rounded-lg text-xs sm:text-sm font-bold flex items-center justify-center gap-2 mt-auto disabled:opacity-45 disabled:cursor-not-allowed"
+            >
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>Закрыть день (+30 XP)</span>
+            </button>
+          </form>
+
+          {eveningClosedSummary && (
+            <div className="rounded-lg bg-emerald-950/40 border border-emerald-500/45 px-3 py-2 text-[11px] text-emerald-200 space-y-0.5 leading-snug">
+              <div className="font-semibold text-emerald-300">
+                Вечерний разбор зафиксирован · Шаг на {eveningClosedSummary.tomorrowDateKey} сохранён:
+              </div>
+              <div>«{eveningClosedSummary.tomorrowStep}»</div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Compact YouTube Producer «Усатый.ЖиФ» Daily Angle Card */}
+      <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-3 border-[#d4af37]/35">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="font-display text-lg sm:text-xl font-bold text-[#f5d77f] flex items-center gap-2">
+              <Clapperboard className="w-5 h-5 text-rose-400 shrink-0" />
+              Продюсер «{state.youtube.channelName}» · Что снять сегодня
+            </h3>
+            <p className="text-xs text-slate-400">{youtubeProducer.headline}</p>
+          </div>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {youtubeProducer.ideas.slice(0, 2).map((idea, idx) => (
+            <div
+              key={idx}
+              className="rounded-lg bg-[#060a14]/80 border border-slate-800 p-3 space-y-1.5 text-xs"
+            >
+              <div className="text-[11px] font-mono font-semibold text-rose-300">{idea.format}</div>
+              <div className="font-semibold text-slate-100 leading-snug">{idea.hook}</div>
+              <p className="text-slate-400 leading-relaxed">{idea.angle}</p>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+};

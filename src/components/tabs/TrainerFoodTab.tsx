@@ -1,0 +1,1596 @@
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  Apple,
+  Camera,
+  CheckCircle2,
+  ClipboardCheck,
+  Dumbbell,
+  Edit3,
+  Flame,
+  ImagePlus,
+  Loader2,
+  Minus,
+  Moon,
+  Plus,
+  Scale,
+  Sparkles,
+  Trash2,
+  Utensils,
+} from 'lucide-react';
+import {
+  Area,
+  CartesianGrid,
+  ComposedChart,
+  Line,
+  ReferenceLine,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import type {
+  FoodEntry,
+  PlayerState,
+  WorkoutExercisePlan,
+  WorkoutFeeling,
+  WorkoutProgramDay,
+} from '../../types/rpg';
+import { FOOD_PRESETS } from '../../data/initialState';
+import {
+  calculateActionScore,
+  calculateFocusAutoC,
+  calculateNutritionTargets,
+  calculateWalkingAutoC,
+  getSleepMultiplier,
+  MIN_PROOF_LENGTH,
+  validateProofText,
+} from '../../utils/engine';
+import { analyzeNutritionDay, buildCoachRecommendation } from '../../utils/advisors';
+import { compressImageFile } from '../../utils/imageCompress';
+
+type BenchmarkField = 'pullups' | 'pushups' | 'squats60s';
+
+export interface StructuredWorkoutPayload {
+  programDay: WorkoutProgramDay;
+  actualMinutes: number;
+  actualSummary: string;
+  missedDetails: string;
+  feeling: WorkoutFeeling;
+  proofText: string;
+}
+
+interface TrainerFoodTabProps {
+  state: PlayerState;
+  onSetSleepHours: (hours: number) => void;
+  onSetWeightKg: (weight: number) => void;
+  onRecordWeightMeasurement: (
+    weightKg: number,
+    caloriesToday: number,
+    note: string,
+    photoDataUrl: string | undefined,
+    coords: { x: number; y: number }
+  ) => void;
+  onDeleteWeightPhoto: (measurementId: string) => void;
+  onUpdateBenchmark: (
+    field: BenchmarkField,
+    delta: number,
+    proofText: string,
+    coords: { x: number; y: number }
+  ) => void;
+  onUpdateWorkoutProgram: (program: WorkoutProgramDay[]) => void;
+  onLogStructuredWorkout: (
+    payload: StructuredWorkoutPayload,
+    coords: { x: number; y: number }
+  ) => void;
+  onAddFood: (entry: Omit<FoodEntry, 'id' | 'timestamp'>, coords: { x: number; y: number }) => void;
+  onRemoveFood: (id: string) => void;
+  onClearTodayFood: () => void;
+  onPlayScanSound: () => void;
+  onPlayErrorSound: () => void;
+}
+
+const FEELING_OPTIONS: { id: WorkoutFeeling; label: string; hint: string }[] = [
+  { id: 'easy', label: 'Лёгкая', hint: 'Есть запас' },
+  { id: 'solid', label: 'Рабочая', hint: 'В точку' },
+  { id: 'hard', label: 'Тяжёлая', hint: 'На пределе' },
+  { id: 'exhausted', label: 'Выжат', hint: 'Нужен разгруз' },
+];
+
+interface WeightChartPoint {
+  date: string;
+  weightKg: number | null;
+  projectedKg: number | null;
+  calories?: number;
+  note?: string;
+}
+
+interface WorkoutFormDraft {
+  minutes: string;
+  actualSummary: string;
+  missedDetails: string;
+  feeling: WorkoutFeeling;
+  proofText: string;
+}
+
+const DEFAULT_WORKOUT_DRAFT: WorkoutFormDraft = {
+  minutes: '',
+  actualSummary: '',
+  missedDetails: '',
+  feeling: 'solid',
+  proofText: '',
+};
+
+export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
+  state,
+  onSetSleepHours,
+  onSetWeightKg,
+  onRecordWeightMeasurement,
+  onDeleteWeightPhoto,
+  onUpdateBenchmark,
+  onUpdateWorkoutProgram,
+  onLogStructuredWorkout,
+  onAddFood,
+  onRemoveFood,
+  onClearTodayFood,
+  onPlayScanSound,
+  onPlayErrorSound,
+}) => {
+  const [isScanningFood, setIsScanningFood] = useState(false);
+  const [foodError, setFoodError] = useState<string | null>(null);
+  const [lastScannedNote, setLastScannedNote] = useState<string | null>(null);
+  const foodInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Weight & progress photo states
+  const [weightNote, setWeightNote] = useState('');
+  const [pendingWeightPhoto, setPendingWeightPhoto] = useState<string | undefined>(undefined);
+  const [isProcessingWeightPhoto, setIsProcessingWeightPhoto] = useState(false);
+  const [previewProgressPhotoId, setPreviewProgressPhotoId] = useState<string | null>(null);
+  const weightPhotoInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Benchmark Proof-of-Action states
+  const [activeBenchmarkField, setActiveBenchmarkField] = useState<BenchmarkField | null>(null);
+  const [benchmarkProof, setBenchmarkProof] = useState('');
+
+  // Personal Trainer Program Editor & Structured Logger
+  const [editingDayId, setEditingDayId] = useState<string | null>(null);
+  const [dayDraftExercises, setDayDraftExercises] = useState<WorkoutExercisePlan[]>([]);
+  const [newExName, setNewExName] = useState('');
+  const [newExSets, setNewExSets] = useState('');
+  const [newExReps, setNewExReps] = useState('');
+  const [newExEquip, setNewExEquip] = useState('');
+
+  const [workoutDrafts, setWorkoutDrafts] = useState<Record<string, WorkoutFormDraft>>({});
+
+  const targets = calculateNutritionTargets(
+    state.owner.weightKg,
+    state.owner.heightCm,
+    state.owner.age
+  );
+  const sleepInfo = getSleepMultiplier(state.owner.sleepHours);
+
+  const totals = state.foodLog.reduce(
+    (acc, item) => ({
+      calories: acc.calories + item.calories,
+      protein: acc.protein + item.protein,
+      fat: acc.fat + item.fat,
+      carbs: acc.carbs + item.carbs,
+    }),
+    { calories: 0, protein: 0, fat: 0, carbs: 0 }
+  );
+
+  // Embedded Nutritionist live analysis
+  const nutritionAdvice = useMemo(
+    () => analyzeNutritionDay(state, targets, totals),
+    [state, targets, totals]
+  );
+
+  // Maintenance TDEE (~1.45 * BMR) vs logged foodLog calories -> projected 7-day body mass change
+  const maintenanceKcal = Math.round(targets.bmr * 1.45);
+  const effectiveTodayKcal = totals.calories > 0 ? totals.calories : maintenanceKcal;
+  const dailyCalBalance = totals.calories > 0 ? totals.calories - maintenanceKcal : 0;
+  const weeklyProjectedDeltaKg = Number(((dailyCalBalance * 7) / 7700).toFixed(2));
+  const projected7dWeight = Number((state.owner.weightKg + weeklyProjectedDeltaKg).toFixed(2));
+
+  const weightChartData: WeightChartPoint[] = useMemo(() => {
+    const history =
+      state.weightHistory.length > 0
+        ? state.weightHistory
+        : [
+            {
+              id: 'wh_base',
+              date: '23.11',
+              weightKg: state.owner.weightKg,
+              caloriesLogged: totals.calories,
+              note: 'Точка А',
+            },
+          ];
+
+    const points: WeightChartPoint[] = history.map((m, idx) => {
+      const isLast = idx === history.length - 1;
+      return {
+        date: m.date,
+        weightKg: m.weightKg,
+        projectedKg: isLast ? m.weightKg : null,
+        calories: isLast && totals.calories > 0 ? totals.calories : m.caloriesLogged,
+        note: m.note,
+      };
+    });
+
+    const lastRecorded = points[points.length - 1];
+    if (
+      lastRecorded &&
+      Math.abs((lastRecorded.weightKg ?? state.owner.weightKg) - state.owner.weightKg) >= 0.05
+    ) {
+      lastRecorded.projectedKg = null;
+      points.push({
+        date: 'Сейчас',
+        weightKg: state.owner.weightKg,
+        projectedKg: state.owner.weightKg,
+        calories: effectiveTodayKcal,
+        note: 'Текущий вес (не сохранён в историю)',
+      });
+    }
+
+    points.push({
+      date: '+7д (КБЖУ)',
+      weightKg: null,
+      projectedKg: projected7dWeight,
+      calories: effectiveTodayKcal,
+      note:
+        totals.calories > 0
+          ? `Прогноз по foodLog (${totals.calories} ккал/день, баланс ${dailyCalBalance >= 0 ? '+' : ''}${dailyCalBalance} ккал)`
+          : 'Добавьте приёмы пищи в foodLog для прогноза массы',
+    });
+
+    return points;
+  }, [
+    state.weightHistory,
+    state.owner.weightKg,
+    totals.calories,
+    effectiveTodayKcal,
+    dailyCalBalance,
+    projected7dWeight,
+  ]);
+
+  const yBounds = useMemo(() => {
+    const vals = weightChartData
+      .flatMap((p) => [p.weightKg, p.projectedKg])
+      .filter((v): v is number => typeof v === 'number');
+    const minVal = Math.min(...vals, 74.5);
+    const maxVal = Math.max(...vals, 76.5);
+    return [Number((minVal - 0.6).toFixed(1)), Number((maxVal + 0.8).toFixed(1))];
+  }, [weightChartData]);
+
+  const savedProgressPhotos = useMemo(
+    () => [...state.weightHistory].filter((m) => Boolean(m.photoDataUrl)).reverse(),
+    [state.weightHistory]
+  );
+
+  const calPct = Math.min(100, Math.round((totals.calories / targets.bulkCalories) * 100));
+  const proPct = Math.min(100, Math.round((totals.protein / targets.proteinGrams) * 100));
+  const pullupPct = Math.min(
+    100,
+    Math.round((state.benchmarks.pullups / state.benchmarks.pullupsGoal) * 100)
+  );
+
+  const weightNoteCheck = validateProofText(weightNote);
+  const benchmarkProofCheck = validateProofText(benchmarkProof);
+
+  const benchmarkLabels: Record<BenchmarkField, string> = {
+    pullups: 'Подтягивания (чистые)',
+    pushups: 'Отжимания (макс)',
+    squats60s: 'Приседания за 60 сек',
+  };
+
+  const getWorkoutDraft = (dayId: string): WorkoutFormDraft =>
+    workoutDrafts[dayId] ?? DEFAULT_WORKOUT_DRAFT;
+
+  const updateWorkoutDraft = (dayId: string, patch: Partial<WorkoutFormDraft>) => {
+    setWorkoutDrafts((prev) => ({
+      ...prev,
+      [dayId]: { ...(prev[dayId] ?? DEFAULT_WORKOUT_DRAFT), ...patch },
+    }));
+  };
+
+  const openProgramEditor = (day: WorkoutProgramDay) => {
+    setEditingDayId(day.id);
+    setDayDraftExercises(day.exercises.map((e) => ({ ...e })));
+    setNewExName('');
+    setNewExSets('');
+    setNewExReps('');
+    setNewExEquip('');
+  };
+
+  const handleSaveProgramDay = (dayId: string) => {
+    const cleaned = dayDraftExercises.filter((e) => e.name.trim().length > 0);
+    if (cleaned.length === 0) return;
+    onUpdateWorkoutProgram(
+      state.workoutProgram.map((d) => (d.id === dayId ? { ...d, exercises: cleaned } : d))
+    );
+    setEditingDayId(null);
+  };
+
+  const handleWeightPhotoSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setIsProcessingWeightPhoto(true);
+    try {
+      const compressed = await compressImageFile(file, 900, 0.8);
+      setPendingWeightPhoto(compressed.dataUrl);
+    } catch {
+      onPlayErrorSound();
+    } finally {
+      setIsProcessingWeightPhoto(false);
+    }
+  };
+
+  const handleFoodPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    e.target.value = '';
+
+    setIsScanningFood(true);
+    setFoodError(null);
+    setLastScannedNote(null);
+    onPlayScanSound();
+
+    try {
+      const compressed = await compressImageFile(file, 1024, 0.82);
+
+      const response = await fetch('/api/vision/food', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          imageBase64: compressed.base64,
+          mimeType: compressed.mimeType,
+        }),
+      });
+
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data?.error || 'Не удалось распознать КБЖУ через Gemini Vision API.');
+      }
+
+      const entry: Omit<FoodEntry, 'id' | 'timestamp'> = {
+        name: String(data.name || 'Распознанное блюдо'),
+        grams: Math.max(10, Math.round(Number(data.grams) || 200)),
+        calories: Math.max(0, Math.round(Number(data.calories) || 0)),
+        protein: Math.max(0, Math.round(Number(data.protein) || 0)),
+        fat: Math.max(0, Math.round(Number(data.fat) || 0)),
+        carbs: Math.max(0, Math.round(Number(data.carbs) || 0)),
+        coachNote: typeof data.coachNote === 'string' ? data.coachNote : undefined,
+        photoDataUrl: compressed.dataUrl,
+      };
+
+      if (entry.coachNote) {
+        setLastScannedNote(
+          `${entry.name} (${entry.calories} ккал, Б:${entry.protein}г): ${entry.coachNote}`
+        );
+      }
+
+      onAddFood(entry, {
+        x: window.innerWidth / 2,
+        y: window.innerHeight * 0.35,
+      });
+    } catch (err) {
+      onPlayErrorSound();
+      setFoodError(err instanceof Error ? err.message : 'Ошибка анализа фото еды.');
+    } finally {
+      setIsScanningFood(false);
+    }
+  };
+
+  const latestWorkout = state.workoutHistory[0] ?? null;
+
+  return (
+    <div className="space-y-5">
+      {/* Sleep Slider + BMR / Lean Bulk Header */}
+      <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="font-display text-2xl font-bold text-[#f5d77f]">Тренер и Еда</h2>
+            <p className="text-xs text-slate-400">
+              Формула Миффлина — Сан-Жеора · Рост {state.owner.heightCm} см · Возраст {state.owner.age} лет · Данные синхронизированы с блоком «Реальная форма и замеры»
+            </p>
+          </div>
+          <div className="flex items-center gap-2 bg-[#060a14]/80 border border-[#d4af37]/30 rounded-lg px-2.5 py-1.5">
+            <span className="text-xs text-slate-400">Вес (кг):</span>
+            <button
+              type="button"
+              onClick={() => onSetWeightKg(Number((state.owner.weightKg - 0.2).toFixed(1)))}
+              className="w-8 h-8 rounded bg-slate-800 text-slate-200 flex items-center justify-center hover:bg-slate-700"
+              aria-label="Уменьшить вес"
+            >
+              <Minus className="w-3.5 h-3.5" />
+            </button>
+            <span className="font-mono text-sm font-bold text-[#f5d77f] tabular-nums w-11 text-center">
+              {state.owner.weightKg.toFixed(1)}
+            </span>
+            <button
+              type="button"
+              onClick={() => onSetWeightKg(Number((state.owner.weightKg + 0.2).toFixed(1)))}
+              className="w-8 h-8 rounded bg-slate-800 text-slate-200 flex items-center justify-center hover:bg-slate-700"
+              aria-label="Увеличить вес"
+            >
+              <Plus className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {/* BMR & Bulk KPI Strip */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 font-mono tabular-nums">
+          <div className="rounded-lg bg-[#060a14]/80 border border-slate-800 p-3">
+            <div className="text-[11px] font-sans text-slate-400">BMR (база покоя)</div>
+            <div className="text-lg font-bold text-slate-100">{targets.bmr} ккал</div>
+          </div>
+          <div className="rounded-lg bg-[#060a14]/80 border border-[#d4af37]/35 p-3">
+            <div className="text-[11px] font-sans text-slate-400">Цель (сухая масса)</div>
+            <div className="text-lg font-bold text-[#f5d77f]">~{targets.bulkCalories} ккал</div>
+          </div>
+          <div className="rounded-lg bg-[#060a14]/80 border border-emerald-500/35 p-3">
+            <div className="text-[11px] font-sans text-slate-400">Цель белка</div>
+            <div className="text-lg font-bold text-emerald-300">{targets.proteinGrams} г</div>
+          </div>
+          <div className="rounded-lg bg-[#060a14]/80 border border-slate-800 p-3">
+            <div className="text-[11px] font-sans text-slate-400">Ж / У ориентир</div>
+            <div className="text-sm font-bold text-sky-300 pt-1">
+              {targets.fatGrams}г / {targets.carbsGrams}г
+            </div>
+          </div>
+        </div>
+
+        {/* Sleep Slider */}
+        <div className="rounded-lg bg-[#060a14]/80 border border-[#d4af37]/25 p-3.5 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label
+              htmlFor="sleep-slider"
+              className="text-xs sm:text-sm font-semibold text-slate-100 flex items-center gap-1.5"
+            >
+              <Moon className="w-4 h-4 text-sky-300" />
+              Слайдер сна (влияет на 7-слойный движок и Нутрициолога)
+            </label>
+            <div className="font-mono text-xs sm:text-sm tabular-nums">
+              <span className="font-bold text-white">{state.owner.sleepHours.toFixed(1)} ч</span>{' '}
+              <span
+                className={
+                  sleepInfo.isDebuff ? 'text-rose-400 font-bold' : 'text-emerald-300 font-bold'
+                }
+              >
+                ({sleepInfo.multiplier}×)
+              </span>
+            </div>
+          </div>
+          <input
+            id="sleep-slider"
+            type="range"
+            min={4.0}
+            max={9.5}
+            step={0.5}
+            value={state.owner.sleepHours}
+            onChange={(e) => onSetSleepHours(Number(e.target.value))}
+            className="deco-slider w-full"
+          />
+          <div className="flex flex-wrap items-center justify-between text-[11px] text-slate-400 gap-1">
+            <span>{sleepInfo.label}</span>
+            <span className="font-mono tabular-nums">Текущее окно: {state.owner.sleepWindow}</span>
+          </div>
+        </div>
+      </div>
+
+      {/* Recharts Weight Progress Chart + Optional Progress Photo Upload & Gallery */}
+      <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-4">
+        <div className="space-y-3">
+          <div>
+            <h3 className="font-display text-xl font-bold text-[#f5d77f] flex items-center gap-2">
+              <Scale className="w-5 h-5 text-[#d4af37]" />
+              Замеры веса, фото прогресса и прогноз КБЖУ
+            </h3>
+            <p className="text-xs text-slate-400">
+              К каждому замеру можно прикрепить реальное фото прогресса — оно сразу появится в центральном блоке «Реальная форма и замеры»
+            </p>
+          </div>
+
+          {/* Proof-gated weight measurement + optional progress photo */}
+          <div className="rounded-lg bg-[#060a14]/80 border border-slate-800 p-3 space-y-2.5">
+            <input
+              ref={weightPhotoInputRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              onChange={handleWeightPhotoSelected}
+              className="hidden"
+            />
+
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                value={weightNote}
+                onChange={(e) => setWeightNote(e.target.value)}
+                placeholder={`Условия замера: натощак, время, самочувствие (мин. ${MIN_PROOF_LENGTH} симв.)`}
+                className="flex-1 min-h-[42px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
+                aria-label="Условия замера веса"
+              />
+              <button
+                type="button"
+                disabled={isProcessingWeightPhoto}
+                onClick={() => weightPhotoInputRef.current?.click()}
+                className="btn-3d-navy min-h-[42px] px-3 rounded-lg text-xs text-slate-200 flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                {isProcessingWeightPhoto ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <ImagePlus className="w-4 h-4 text-[#d4af37]" />
+                )}
+                <span>{pendingWeightPhoto ? 'Фото готово' : '+ Фото прогресса'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={!weightNoteCheck.valid}
+                onClick={(e) => {
+                  if (!weightNoteCheck.valid) return;
+                  const r = e.currentTarget.getBoundingClientRect();
+                  onRecordWeightMeasurement(
+                    state.owner.weightKg,
+                    totals.calories,
+                    weightNoteCheck.trimmed,
+                    pendingWeightPhoto,
+                    {
+                      x: r.left + r.width / 2,
+                      y: r.top,
+                    }
+                  );
+                  setWeightNote('');
+                  setPendingWeightPhoto(undefined);
+                }}
+                className="btn-3d-gold min-h-[42px] px-4 rounded-lg text-xs whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                Зафиксировать ({state.owner.weightKg.toFixed(1)} кг)
+              </button>
+            </div>
+
+            {pendingWeightPhoto && (
+              <div className="flex items-center gap-2.5 rounded-md bg-[#0f172a]/85 border border-emerald-500/40 px-2.5 py-2">
+                <img
+                  src={pendingWeightPhoto}
+                  alt="Предпросмотр фото прогресса"
+                  className="w-12 h-12 rounded object-cover border border-emerald-400/50"
+                />
+                <div className="text-xs text-emerald-200 flex-1">
+                  Фото прогресса прикреплено к этому замеру.
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPendingWeightPhoto(undefined)}
+                  className="text-xs text-slate-400 hover:text-rose-300"
+                >
+                  Убрать
+                </button>
+              </div>
+            )}
+
+            {!weightNoteCheck.valid && (
+              <div className="text-[11px] text-amber-300/90 flex items-center gap-1">
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                <span>{weightNoteCheck.reason} — укажите контекст взвешивания</span>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Summary Metrics Strip */}
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-mono tabular-nums text-slate-300">
+          <span>
+            Замеров: <strong className="text-white">{state.weightHistory.length}</strong>
+          </span>
+          <span className="text-slate-600">·</span>
+          <span>
+            Поддержка TDEE: <strong className="text-slate-200">{maintenanceKcal} ккал</strong>
+          </span>
+          <span className="text-slate-600">·</span>
+          <span>
+            Баланс foodLog:{' '}
+            <strong
+              className={
+                totals.calories === 0
+                  ? 'text-slate-400'
+                  : dailyCalBalance >= 0
+                    ? 'text-emerald-300'
+                    : 'text-rose-300'
+              }
+            >
+              {totals.calories === 0
+                ? 'нет записей'
+                : `${dailyCalBalance >= 0 ? '+' : ''}${dailyCalBalance} ккал`}
+            </strong>
+          </span>
+          <span className="text-slate-600">·</span>
+          <span>
+            Прогноз +7д:{' '}
+            <strong className="text-emerald-300">
+              {projected7dWeight.toFixed(2)} кг ({weeklyProjectedDeltaKg >= 0 ? '+' : ''}
+              {weeklyProjectedDeltaKg.toFixed(2)} кг)
+            </strong>
+          </span>
+        </div>
+
+        {/* Responsive Recharts Container */}
+        <div className="w-full h-56 sm:h-64 rounded-lg bg-[#050811] border border-[#d4af37]/25 p-2 sm:p-3">
+          <ResponsiveContainer width="100%" height="100%">
+            <ComposedChart
+              data={weightChartData}
+              margin={{ top: 10, right: 16, left: -12, bottom: 2 }}
+            >
+              <defs>
+                <linearGradient id="weightGoldFill" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="5%" stopColor="#d4af37" stopOpacity={0.38} />
+                  <stop offset="95%" stopColor="#d4af37" stopOpacity={0.02} />
+                </linearGradient>
+              </defs>
+              <CartesianGrid
+                strokeDasharray="3 4"
+                stroke="rgba(148,163,184,0.14)"
+                vertical={false}
+              />
+              <XAxis
+                dataKey="date"
+                stroke="#94a3b8"
+                tick={{ fill: '#94a3b8', fontSize: 11, fontFamily: 'JetBrains Mono, monospace' }}
+                tickLine={false}
+                axisLine={{ stroke: 'rgba(212,175,55,0.25)' }}
+              />
+              <YAxis
+                domain={yBounds}
+                stroke="#94a3b8"
+                tick={{ fill: '#94a3b8', fontSize: 11, fontFamily: 'JetBrains Mono, monospace' }}
+                tickLine={false}
+                axisLine={false}
+                tickFormatter={(v: number) => `${v.toFixed(1)}`}
+              />
+              <Tooltip
+                contentStyle={{
+                  backgroundColor: '#060a14',
+                  borderColor: 'rgba(212,175,55,0.55)',
+                  borderRadius: '8px',
+                  fontSize: '12px',
+                  fontFamily: 'JetBrains Mono, monospace',
+                  color: '#f1f5f9',
+                }}
+                formatter={(value: unknown, name: unknown) => {
+                  if (typeof value !== 'number') return ['—', String(name)];
+                  const label = name === 'weightKg' ? 'Факт. вес' : 'Прогноз (foodLog)';
+                  return [`${value.toFixed(2)} кг`, label];
+                }}
+                labelFormatter={(label, payload) => {
+                  const pt = payload?.[0]?.payload as WeightChartPoint | undefined;
+                  const kcalText = pt?.calories ? ` · ${pt.calories} ккал` : '';
+                  const noteText = pt?.note ? ` — ${pt.note}` : '';
+                  return `${label}${kcalText}${noteText}`;
+                }}
+              />
+              <ReferenceLine y={75.3} stroke="rgba(148,163,184,0.35)" strokeDasharray="2 4" />
+              <Area
+                type="monotone"
+                dataKey="weightKg"
+                name="weightKg"
+                stroke="#f5d77f"
+                strokeWidth={2.5}
+                fill="url(#weightGoldFill)"
+                connectNulls={false}
+                dot={{ r: 4, fill: '#f5d77f', stroke: '#060a14', strokeWidth: 2 }}
+                activeDot={{ r: 6, fill: '#f5d77f', stroke: '#ffffff', strokeWidth: 1.5 }}
+              />
+              <Line
+                type="monotone"
+                dataKey="projectedKg"
+                name="projectedKg"
+                stroke="#34d399"
+                strokeWidth={2.5}
+                strokeDasharray="6 4"
+                connectNulls
+                dot={{ r: 4, fill: '#34d399', stroke: '#060a14', strokeWidth: 2 }}
+              />
+            </ComposedChart>
+          </ResponsiveContainer>
+        </div>
+
+        {/* Saved Progress Photos Gallery */}
+        {savedProgressPhotos.length > 0 && (
+          <div className="space-y-2 pt-1">
+            <div className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+              <Camera className="w-3.5 h-3.5 text-emerald-400" />
+              <span>Сохранённые фото прогресса ({savedProgressPhotos.length})</span>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              {savedProgressPhotos.map((m) => (
+                <div
+                  key={m.id}
+                  className="rounded-lg bg-[#060a14]/85 border border-slate-800 overflow-hidden flex flex-col"
+                >
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPreviewProgressPhotoId((cur) => (cur === m.id ? null : m.id))
+                    }
+                    className="relative aspect-[3/4] w-full overflow-hidden bg-slate-950"
+                  >
+                    <img
+                      src={m.photoDataUrl}
+                      alt={`Замер ${m.date}`}
+                      className="w-full h-full object-cover"
+                    />
+                  </button>
+                  <div className="p-2 flex items-center justify-between gap-1 text-[11px] font-mono">
+                    <span className="text-[#f5d77f] truncate">
+                      {m.date} · {m.weightKg.toFixed(1)}кг
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onDeleteWeightPhoto(m.id)}
+                      className="text-slate-400 hover:text-rose-300"
+                      aria-label={`Удалить фото замера ${m.date}`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {previewProgressPhotoId && (() => {
+              const target = savedProgressPhotos.find((m) => m.id === previewProgressPhotoId);
+              if (!target?.photoDataUrl) return null;
+              return (
+                <div className="rounded-lg bg-[#060a14] border border-emerald-400/50 p-3 flex flex-col sm:flex-row gap-3 items-start">
+                  <img
+                    src={target.photoDataUrl}
+                    alt={`Увеличенное фото ${target.date}`}
+                    className="w-full sm:w-44 rounded-lg object-cover border border-slate-700"
+                  />
+                  <div className="space-y-1 text-xs flex-1">
+                    <div className="font-mono font-bold text-emerald-300">
+                      {target.date} · {target.weightKg.toFixed(1)} кг
+                      {target.caloriesLogged ? ` · ${target.caloriesLogged} ккал` : ''}
+                    </div>
+                    <p className="text-slate-300 leading-relaxed">{target.note}</p>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewProgressPhotoId(null)}
+                      className="text-slate-400 hover:text-white underline pt-1"
+                    >
+                      Скрыть просмотр
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+        )}
+      </div>
+
+      {/* Embedded «Личный тренер» Module (Benchmarks + Editable Program + Plan vs Fact + Next-Session Recommendation) */}
+      <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h3 className="font-display text-2xl font-bold text-[#f5d77f] flex items-center gap-2">
+              <Dumbbell className="w-5 h-5 text-[#d4af37]" />
+              Личный тренер · Программа, факт и недоделки
+            </h3>
+            <p className="text-xs text-slate-400">
+              Прогрессия 0 → 5 чистых подтягиваний (турник/резинки/негативы) + отжимания/приседания/маршрут 3 км · План можно редактировать под себя
+            </p>
+          </div>
+        </div>
+
+        {/* Latest Coach Recommendation Banner */}
+        {latestWorkout ? (
+          <div className="rounded-lg bg-emerald-950/30 border border-emerald-500/40 p-3.5 space-y-1.5">
+            <div className="text-xs font-semibold text-emerald-300 flex items-center gap-1.5">
+              <ClipboardCheck className="w-4 h-4 shrink-0" />
+              <span>Рекомендация тренера после последней сессии ({latestWorkout.timestamp})</span>
+            </div>
+            <p className="text-xs sm:text-sm text-slate-100 leading-relaxed">
+              {latestWorkout.coachRecommendation}
+            </p>
+            {latestWorkout.missedDetails && (
+              <div className="text-[11px] text-amber-300">
+                Зафиксированная недоделка: {latestWorkout.missedDetails}
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="rounded-lg bg-[#060a14]/80 border border-[#d4af37]/30 p-3 text-xs text-slate-300 leading-relaxed">
+            <span className="text-[#f5d77f] font-semibold">Ориентир тренера на старт: </span>
+            при 0 подтягиваний главный рычаг — 4×4 медленных негативных спуска (5 сек) + подтягивания с резинкой №5. Заполните «План vs Факт» ниже, чтобы получить персональную правку на следующую тренировку.
+          </div>
+        )}
+
+        {/* Benchmarks 3-card row */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          {/* Pullups 0/5 */}
+          <div className="rounded-lg bg-[#060a14]/85 border border-[#d4af37]/40 p-3 space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-semibold text-[#f5d77f]">Подтягивания</span>
+              <span className="font-mono font-bold text-white tabular-nums">
+                {state.benchmarks.pullups} / {state.benchmarks.pullupsGoal}
+              </span>
+            </div>
+            <div className="h-2 rounded-sm bg-slate-900 border border-slate-700 overflow-hidden">
+              <div
+                className="h-full bg-gradient-to-r from-[#b38b22] to-[#f5d77f] transition-all"
+                style={{ width: `${pullupPct}%` }}
+              />
+            </div>
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <button
+                type="button"
+                onClick={(e) => {
+                  const r = e.currentTarget.getBoundingClientRect();
+                  onUpdateBenchmark('pullups', -1, '', { x: r.left, y: r.top });
+                }}
+                className="btn-3d-navy min-h-[40px] flex-1 rounded-md flex items-center justify-center"
+                aria-label="Уменьшить подтягивания"
+              >
+                <Minus className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveBenchmarkField((prev) => (prev === 'pullups' ? null : 'pullups'));
+                  setBenchmarkProof('');
+                }}
+                className="btn-3d-gold min-h-[40px] flex-1 rounded-md flex items-center justify-center text-xs"
+              >
+                +1 рекорд
+              </button>
+            </div>
+          </div>
+
+          {/* Pushups */}
+          <div className="rounded-lg bg-[#060a14]/85 border border-slate-800 p-3 space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-semibold text-slate-200">Отжимания (макс)</span>
+              <span className="font-mono font-bold text-emerald-300 tabular-nums">
+                {state.benchmarks.pushups}
+              </span>
+            </div>
+            <div className="text-[11px] text-slate-400">Старт Точки А: 8 раз</div>
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <button
+                type="button"
+                onClick={(e) => {
+                  const r = e.currentTarget.getBoundingClientRect();
+                  onUpdateBenchmark('pushups', -1, '', { x: r.left, y: r.top });
+                }}
+                className="btn-3d-navy min-h-[40px] flex-1 rounded-md flex items-center justify-center"
+                aria-label="Уменьшить отжимания"
+              >
+                <Minus className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveBenchmarkField((prev) => (prev === 'pushups' ? null : 'pushups'));
+                  setBenchmarkProof('');
+                }}
+                className="btn-3d-navy min-h-[40px] flex-1 rounded-md text-[#f5d77f] text-xs font-semibold"
+              >
+                +1 рекорд
+              </button>
+            </div>
+          </div>
+
+          {/* Squats 60s */}
+          <div className="rounded-lg bg-[#060a14]/85 border border-slate-800 p-3 space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-semibold text-slate-200">Приседания / 60с</span>
+              <span className="font-mono font-bold text-sky-300 tabular-nums">
+                {state.benchmarks.squats60s}
+              </span>
+            </div>
+            <div className="text-[11px] text-slate-400">Старт Точки А: 25 за 60 сек</div>
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <button
+                type="button"
+                onClick={(e) => {
+                  const r = e.currentTarget.getBoundingClientRect();
+                  onUpdateBenchmark('squats60s', -1, '', { x: r.left, y: r.top });
+                }}
+                className="btn-3d-navy min-h-[40px] flex-1 rounded-md flex items-center justify-center"
+                aria-label="Уменьшить приседания"
+              >
+                <Minus className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveBenchmarkField((prev) => (prev === 'squats60s' ? null : 'squats60s'));
+                  setBenchmarkProof('');
+                }}
+                className="btn-3d-navy min-h-[40px] flex-1 rounded-md text-[#f5d77f] text-xs font-semibold"
+              >
+                +1 рекорд
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Inline Proof Confirmation for Benchmark +1 */}
+        {activeBenchmarkField && (
+          <div className="rounded-lg bg-[#060a14]/90 border border-[#d4af37]/45 p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-[#f5d77f]">
+                Подтверждение нового рекорда: {benchmarkLabels[activeBenchmarkField]} (→{' '}
+                {state.benchmarks[activeBenchmarkField] + 1})
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveBenchmarkField(null);
+                  setBenchmarkProof('');
+                }}
+                className="text-xs text-slate-400 hover:text-slate-200"
+              >
+                Отмена
+              </button>
+            </div>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                value={benchmarkProof}
+                onChange={(e) => setBenchmarkProof(e.target.value)}
+                placeholder={`Опишите технику и подход (напр.: чистый хват, подбородок выше перекладины, мин. ${MIN_PROOF_LENGTH} симв.)`}
+                className="flex-1 min-h-[42px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
+              />
+              <button
+                type="button"
+                disabled={!benchmarkProofCheck.valid}
+                onClick={(e) => {
+                  if (!benchmarkProofCheck.valid) return;
+                  const r = e.currentTarget.getBoundingClientRect();
+                  onUpdateBenchmark(activeBenchmarkField, 1, benchmarkProofCheck.trimmed, {
+                    x: r.left + r.width / 2,
+                    y: r.top,
+                  });
+                  setBenchmarkProof('');
+                  setActiveBenchmarkField(null);
+                }}
+                className="btn-3d-gold min-h-[42px] px-4 rounded-lg text-xs whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                Подтвердить +1 (+XP)
+              </button>
+            </div>
+            {!benchmarkProofCheck.valid && (
+              <div className="text-[11px] text-amber-300/90 flex items-center gap-1">
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                <span>{benchmarkProofCheck.reason}</span>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Editable Program Days + Plan vs Fact Workout Logger */}
+        <div className="space-y-4">
+          {state.workoutProgram.map((day) => {
+            const isEditing = editingDayId === day.id;
+            const draft = getWorkoutDraft(day.id);
+            const parsedMin =
+              draft.minutes.trim() === '' ? 0 : Math.max(0, Math.round(Number(draft.minutes) || 0));
+            const proofCheck = validateProofText(draft.proofText);
+            const actualSummaryValid = draft.actualSummary.trim().length >= 4;
+
+            const autoRes =
+              day.category === 'road_3km'
+                ? parsedMin > 0
+                  ? calculateWalkingAutoC(state.todayWalkingMinutes + parsedMin)
+                  : calculateWalkingAutoC(0)
+                : calculateFocusAutoC(parsedMin);
+            const scorePreview = calculateActionScore(state, day.baseXp, day.category, autoRes.c);
+            const canSubmit = parsedMin > 0 && actualSummaryValid && proofCheck.valid;
+
+            const coachPreview =
+              parsedMin > 0
+                ? buildCoachRecommendation({
+                    programDay: day,
+                    actualMinutes: parsedMin,
+                    missedDetails: draft.missedDetails,
+                    feeling: draft.feeling,
+                    sleepHours: state.owner.sleepHours,
+                    relapseDebuff: state.relapseControl.debuffActive,
+                    pullupsBenchmark: state.benchmarks.pullups,
+                  })
+                : null;
+
+            const missing: string[] = [];
+            if (parsedMin <= 0) missing.push('минуты (> 0)');
+            if (!actualSummaryValid) missing.push('факт подходов/повторов');
+            if (!proofCheck.valid) missing.push(`ощущения/факт (ещё ${proofCheck.remaining} симв.)`);
+
+            return (
+              <div
+                key={day.id}
+                className="rounded-xl bg-[#060a14]/80 border border-slate-800 p-3.5 sm:p-4 space-y-3"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="text-[11px] text-[#f5d77f] font-medium">{day.gear}</div>
+                    <h4 className="text-sm sm:text-base font-bold text-slate-100">{day.title}</h4>
+                  </div>
+
+                  {!isEditing ? (
+                    <button
+                      type="button"
+                      onClick={() => openProgramEditor(day)}
+                      className="btn-3d-navy min-h-[36px] px-2.5 rounded-md text-[11px] text-slate-200 flex items-center gap-1 whitespace-nowrap"
+                    >
+                      <Edit3 className="w-3.5 h-3.5 text-[#d4af37]" />
+                      <span>Редактировать план</span>
+                    </button>
+                  ) : (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setEditingDayId(null)}
+                        className="btn-3d-navy min-h-[36px] px-2.5 rounded-md text-[11px] text-slate-300"
+                      >
+                        Отмена
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSaveProgramDay(day.id)}
+                        className="btn-3d-gold min-h-[36px] px-3 rounded-md text-[11px]"
+                      >
+                        Сохранить план
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* Plan Exercise List OR Inline Editor */}
+                {!isEditing ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                    {day.exercises.map((ex) => (
+                      <div
+                        key={ex.id}
+                        className="rounded-md bg-[#0f172a]/70 border border-slate-800/90 px-2.5 py-2 space-y-0.5"
+                      >
+                        <div className="font-semibold text-slate-100">{ex.name}</div>
+                        <div className="font-mono text-[11px] text-[#f5d77f] tabular-nums">
+                          {ex.targetSets} × {ex.targetReps} ·{' '}
+                          <span className="font-sans text-slate-400">{ex.equipment}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="space-y-2 rounded-lg bg-[#0f172a]/80 border border-[#d4af37]/35 p-3">
+                    {dayDraftExercises.map((ex, idx) => (
+                      <div
+                        key={ex.id}
+                        className="grid grid-cols-1 sm:grid-cols-12 gap-1.5 items-center"
+                      >
+                        <input
+                          type="text"
+                          value={ex.name}
+                          onChange={(e) =>
+                            setDayDraftExercises((prev) =>
+                              prev.map((x, i) => (i === idx ? { ...x, name: e.target.value } : x))
+                            )
+                          }
+                          placeholder="Упражнение"
+                          className="sm:col-span-5 min-h-[36px] rounded bg-[#060a14] border border-slate-700 px-2 text-xs text-slate-100"
+                        />
+                        <input
+                          type="text"
+                          value={ex.targetSets}
+                          onChange={(e) =>
+                            setDayDraftExercises((prev) =>
+                              prev.map((x, i) =>
+                                i === idx ? { ...x, targetSets: e.target.value } : x
+                              )
+                            )
+                          }
+                          placeholder="Подх."
+                          className="sm:col-span-2 min-h-[36px] rounded bg-[#060a14] border border-slate-700 px-2 text-xs font-mono text-slate-100"
+                        />
+                        <input
+                          type="text"
+                          value={ex.targetReps}
+                          onChange={(e) =>
+                            setDayDraftExercises((prev) =>
+                              prev.map((x, i) =>
+                                i === idx ? { ...x, targetReps: e.target.value } : x
+                              )
+                            )
+                          }
+                          placeholder="Повт./время"
+                          className="sm:col-span-2 min-h-[36px] rounded bg-[#060a14] border border-slate-700 px-2 text-xs font-mono text-slate-100"
+                        />
+                        <input
+                          type="text"
+                          value={ex.equipment}
+                          onChange={(e) =>
+                            setDayDraftExercises((prev) =>
+                              prev.map((x, i) =>
+                                i === idx ? { ...x, equipment: e.target.value } : x
+                              )
+                            )
+                          }
+                          placeholder="Снаряд"
+                          className="sm:col-span-2 min-h-[36px] rounded bg-[#060a14] border border-slate-700 px-2 text-xs text-slate-300"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDayDraftExercises((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="sm:col-span-1 min-h-[36px] rounded bg-rose-950/50 text-rose-300 flex items-center justify-center"
+                          aria-label="Удалить упражнение"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-1.5 pt-2 border-t border-slate-800">
+                      <input
+                        type="text"
+                        value={newExName}
+                        onChange={(e) => setNewExName(e.target.value)}
+                        placeholder="Новое упражнение"
+                        className="sm:col-span-5 min-h-[36px] rounded bg-[#060a14] border border-slate-700 px-2 text-xs text-slate-100"
+                      />
+                      <input
+                        type="text"
+                        value={newExSets}
+                        onChange={(e) => setNewExSets(e.target.value)}
+                        placeholder="3"
+                        className="sm:col-span-2 min-h-[36px] rounded bg-[#060a14] border border-slate-700 px-2 text-xs font-mono text-slate-100"
+                      />
+                      <input
+                        type="text"
+                        value={newExReps}
+                        onChange={(e) => setNewExReps(e.target.value)}
+                        placeholder="10 повт."
+                        className="sm:col-span-2 min-h-[36px] rounded bg-[#060a14] border border-slate-700 px-2 text-xs font-mono text-slate-100"
+                      />
+                      <input
+                        type="text"
+                        value={newExEquip}
+                        onChange={(e) => setNewExEquip(e.target.value)}
+                        placeholder="Турник/пол"
+                        className="sm:col-span-2 min-h-[36px] rounded bg-[#060a14] border border-slate-700 px-2 text-xs text-slate-300"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!newExName.trim()) return;
+                          setDayDraftExercises((prev) => [
+                            ...prev,
+                            {
+                              id: `ex_${Date.now()}`,
+                              name: newExName.trim(),
+                              targetSets: newExSets.trim() || '3',
+                              targetReps: newExReps.trim() || '10 повт.',
+                              equipment: newExEquip.trim() || 'Свой вес',
+                            },
+                          ]);
+                          setNewExName('');
+                          setNewExSets('');
+                          setNewExReps('');
+                          setNewExEquip('');
+                        }}
+                        className="sm:col-span-1 btn-3d-navy min-h-[36px] rounded text-xs text-[#f5d77f] flex items-center justify-center"
+                        aria-label="Добавить упражнение"
+                      >
+                        <Plus className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Plan vs Fact Execution Form */}
+                <div className="space-y-2.5 pt-2 border-t border-slate-800/80">
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                    <input
+                      type="number"
+                      min={1}
+                      max={300}
+                      inputMode="numeric"
+                      value={draft.minutes}
+                      onChange={(e) => updateWorkoutDraft(day.id, { minutes: e.target.value })}
+                      placeholder="Факт мин"
+                      className="sm:col-span-2 min-h-[40px] rounded-lg bg-[#0f172a] border border-slate-700 px-2.5 text-xs font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
+                    />
+                    <input
+                      type="text"
+                      value={draft.actualSummary}
+                      onChange={(e) =>
+                        updateWorkoutDraft(day.id, { actualSummary: e.target.value })
+                      }
+                      placeholder="Факт: подходы/повторы (напр.: вис 3×30с, негативы 4×3, отж. 3×8)"
+                      className="sm:col-span-5 min-h-[40px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
+                    />
+                    <input
+                      type="text"
+                      value={draft.missedDetails}
+                      onChange={(e) =>
+                        updateWorkoutDraft(day.id, { missedDetails: e.target.value })
+                      }
+                      placeholder="Что не доделал и почему (если всё по плану — пусто)"
+                      className="sm:col-span-5 min-h-[40px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
+                    />
+                  </div>
+
+                  {/* Feeling / Load Selector */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] text-slate-400 mr-1">Ощущения/нагрузка:</span>
+                    {FEELING_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => updateWorkoutDraft(day.id, { feeling: opt.id })}
+                        className={`min-h-[34px] px-2.5 rounded-md border text-[11px] font-medium transition-colors ${
+                          draft.feeling === opt.id
+                            ? 'bg-[#d4af37]/25 border-[#f5d77f] text-[#f5d77f] font-semibold'
+                            : 'bg-[#0f172a] border-slate-700 text-slate-300 hover:border-slate-500'
+                        }`}
+                      >
+                        {opt.label} · {opt.hint}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="text"
+                      value={draft.proofText}
+                      onChange={(e) => updateWorkoutDraft(day.id, { proofText: e.target.value })}
+                      placeholder={`Обязательный факт и самочувствие после сессии (мин. ${MIN_PROOF_LENGTH} симв.)`}
+                      className="flex-1 min-h-[40px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
+                    />
+                    <button
+                      type="button"
+                      disabled={!canSubmit}
+                      onClick={(e) => {
+                        if (!canSubmit) return;
+                        const r = e.currentTarget.getBoundingClientRect();
+                        onLogStructuredWorkout(
+                          {
+                            programDay: day,
+                            actualMinutes: parsedMin,
+                            actualSummary: draft.actualSummary.trim(),
+                            missedDetails: draft.missedDetails.trim(),
+                            feeling: draft.feeling,
+                            proofText: proofCheck.trimmed,
+                          },
+                          { x: r.left + r.width / 2, y: r.top }
+                        );
+                        setWorkoutDrafts((prev) => ({ ...prev, [day.id]: DEFAULT_WORKOUT_DRAFT }));
+                      }}
+                      className="btn-3d-gold min-h-[42px] px-4 rounded-lg text-xs flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>
+                        {canSubmit
+                          ? `Зачесть (+${scorePreview.finalXp} XP)`
+                          : 'Зачесть тренировку'}
+                      </span>
+                    </button>
+                  </div>
+
+                  {parsedMin > 0 && coachPreview && (
+                    <div className="rounded-md bg-[#0f172a]/70 border border-slate-800 px-3 py-2 text-[11px] space-y-0.5">
+                      <div className="font-mono text-slate-300 tabular-nums">
+                        Факт: {autoRes.factSummary} → Авто-C {autoRes.c.toFixed(1)}× ({autoRes.tierLabel}) · +{scorePreview.finalXp} XP
+                      </div>
+                      <div className="text-emerald-300">
+                        Прогноз тренера на следующий раз: {coachPreview.headline}
+                      </div>
+                    </div>
+                  )}
+
+                  {!canSubmit && (
+                    <div className="text-[11px] text-amber-300/90 flex items-center gap-1">
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                      <span>Чтобы зачесть: {missing.join(' · ')}</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Recent Structured Workout History */}
+        {state.workoutHistory.length > 0 && (
+          <div className="space-y-2 pt-2 border-t border-slate-800">
+            <div className="text-xs font-semibold text-slate-300">
+              Журнал тренировок ({state.workoutHistory.length})
+            </div>
+            <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+              {state.workoutHistory.slice(0, 6).map((rec) => (
+                <div
+                  key={rec.id}
+                  className="rounded-lg bg-[#060a14]/80 border border-slate-800 px-3 py-2 text-xs space-y-1"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
+                    <span className="text-slate-400">
+                      {rec.timestamp} · {rec.actualMinutes} мин
+                    </span>
+                    <span className="text-[#f5d77f] font-bold">+{rec.xpEarned} XP</span>
+                  </div>
+                  <div className="font-semibold text-slate-100">{rec.programTitle}</div>
+                  <div className="text-slate-300">Факт: {rec.actualSummary}</div>
+                  {rec.missedDetails && (
+                    <div className="text-amber-300">Недоделка: {rec.missedDetails}</div>
+                  )}
+                  <div className="text-emerald-300 text-[11px]">
+                    Тренер: {rec.coachRecommendation}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Food Diary + Embedded «Нутрициолог» Panel + Quick Presets + Gemini Vision Food Scanner */}
+      <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h3 className="font-display text-xl font-bold text-[#f5d77f] flex items-center gap-2">
+              <Utensils className="w-5 h-5 text-[#d4af37]" />
+              Питание, КБЖУ и Нутрициолог
+            </h3>
+            <p className="text-xs text-slate-400">
+              Быстрые пресеты рациона или распознавание порции по фото с камеры iPhone
+            </p>
+          </div>
+
+          <div>
+            <input
+              ref={foodInputRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              onChange={handleFoodPhoto}
+              className="hidden"
+            />
+            <button
+              type="button"
+              disabled={isScanningFood}
+              onClick={() => foodInputRef.current?.click()}
+              className="btn-3d-gold w-full sm:w-auto min-h-[44px] px-4 rounded-lg text-xs sm:text-sm flex items-center justify-center gap-2 whitespace-nowrap disabled:opacity-60"
+            >
+              {isScanningFood ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Считаем КБЖУ...</span>
+                </>
+              ) : (
+                <>
+                  <Camera className="w-4 h-4" />
+                  <span>+ Фото еды</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+
+        {/* Embedded «Нутрициолог» Advisor Panel */}
+        <div className="rounded-xl bg-[#060a14]/90 border border-emerald-500/35 p-3.5 sm:p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-sm font-bold text-emerald-300 flex items-center gap-2">
+              <Apple className="w-4 h-4 shrink-0" />
+              <span>Нутрициолог · Баланс дня и следующий приём</span>
+            </div>
+            <span
+              className={`text-[11px] font-semibold font-mono ${
+                nutritionAdvice.statusTone === 'emerald'
+                  ? 'text-emerald-300'
+                  : nutritionAdvice.statusTone === 'amber'
+                    ? 'text-amber-300'
+                    : nutritionAdvice.statusTone === 'rose'
+                      ? 'text-rose-300'
+                      : 'text-sky-300'
+              }`}
+            >
+              {nutritionAdvice.statusLabel}
+            </span>
+          </div>
+
+          {/* Remaining to Daily Targets */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono tabular-nums text-xs">
+            <div className="rounded-lg bg-[#0f172a]/85 border border-slate-800 px-2.5 py-2">
+              <div className="text-[10px] font-sans text-slate-400">Остаток калорий</div>
+              <div className="text-sm font-bold text-[#f5d77f]">
+                {nutritionAdvice.remainingCalories} ккал
+              </div>
+            </div>
+            <div className="rounded-lg bg-[#0f172a]/85 border border-slate-800 px-2.5 py-2">
+              <div className="text-[10px] font-sans text-slate-400">Остаток белка</div>
+              <div className="text-sm font-bold text-emerald-300">
+                {nutritionAdvice.remainingProtein} г
+              </div>
+            </div>
+            <div className="rounded-lg bg-[#0f172a]/85 border border-slate-800 px-2.5 py-2">
+              <div className="text-[10px] font-sans text-slate-400">Остаток жиров</div>
+              <div className="text-sm font-bold text-amber-200">
+                {nutritionAdvice.remainingFat} г
+              </div>
+            </div>
+            <div className="rounded-lg bg-[#0f172a]/85 border border-slate-800 px-2.5 py-2">
+              <div className="text-[10px] font-sans text-slate-400">Остаток углеводов</div>
+              <div className="text-sm font-bold text-sky-300">
+                {nutritionAdvice.remainingCarbs} г
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-1.5 text-xs leading-relaxed">
+            <p className="text-slate-200">{nutritionAdvice.summary}</p>
+            <p className={sleepInfo.isDebuff ? 'text-rose-300' : 'text-slate-400'}>
+              {nutritionAdvice.sleepImpactNote}
+            </p>
+            <div className="rounded-lg bg-emerald-950/35 border border-emerald-500/30 px-3 py-2 text-emerald-200 flex items-start gap-2">
+              <Sparkles className="w-4 h-4 shrink-0 mt-0.5 text-emerald-300" />
+              <span>
+                <strong>Ориентир на следующий приём:</strong> {nutritionAdvice.nextMealGuide}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {foodError && (
+          <div className="rounded-lg bg-rose-950/60 border border-rose-500/50 px-3.5 py-2.5 text-xs text-rose-200">
+            <strong>Ошибка распознавания еды:</strong> {foodError}
+          </div>
+        )}
+
+        {lastScannedNote && (
+          <div className="rounded-lg bg-emerald-950/50 border border-emerald-500/45 px-3.5 py-2.5 text-xs text-emerald-200">
+            <strong>Совет тренера (Gemini Vision):</strong> {lastScannedNote}
+          </div>
+        )}
+
+        {/* Daily Progress Bars */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="rounded-lg bg-[#060a14]/80 border border-slate-800 p-3 space-y-1.5">
+            <div className="flex justify-between text-xs">
+              <span className="text-slate-300 flex items-center gap-1">
+                <Flame className="w-3.5 h-3.5 text-[#f5d77f]" />
+                Калории сегодня
+              </span>
+              <span className="font-mono font-bold text-[#f5d77f] tabular-nums">
+                {totals.calories} / {targets.bulkCalories} ккал
+              </span>
+            </div>
+            <div className="h-2.5 rounded-sm bg-slate-900 border border-slate-700 overflow-hidden">
+              <div
+                className="h-full bg-gradient-to-r from-[#b38b22] to-[#f5d77f] transition-all"
+                style={{ width: `${calPct}%` }}
+              />
+            </div>
+          </div>
+
+          <div className="rounded-lg bg-[#060a14]/80 border border-slate-800 p-3 space-y-1.5">
+            <div className="flex justify-between text-xs">
+              <span className="text-slate-300">Белок сегодня</span>
+              <span className="font-mono font-bold text-emerald-300 tabular-nums">
+                {totals.protein} / {targets.proteinGrams} г
+              </span>
+            </div>
+            <div className="h-2.5 rounded-sm bg-slate-900 border border-slate-700 overflow-hidden">
+              <div
+                className="h-full bg-gradient-to-r from-emerald-600 to-emerald-300 transition-all"
+                style={{ width: `${proPct}%` }}
+              />
+            </div>
+            <div className="text-[11px] font-mono text-slate-400 tabular-nums">
+              Жиры: {totals.fat} г · Углеводы: {totals.carbs} г
+            </div>
+          </div>
+        </div>
+
+        {/* Quick Food Presets */}
+        <div className="space-y-2">
+          <div className="text-xs font-semibold text-slate-300">Быстрые пресеты (1 тап):</div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
+            {FOOD_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={(e) => {
+                  const r = e.currentTarget.getBoundingClientRect();
+                  onAddFood(
+                    {
+                      name: preset.name,
+                      grams: preset.grams,
+                      calories: preset.calories,
+                      protein: preset.protein,
+                      fat: preset.fat,
+                      carbs: preset.carbs,
+                      coachNote: preset.note,
+                    },
+                    { x: r.left + r.width / 2, y: r.top }
+                  );
+                }}
+                className="btn-3d-navy min-h-[54px] rounded-lg px-2.5 py-2 text-left flex flex-col justify-between"
+              >
+                <span className="text-xs font-semibold text-slate-100 leading-tight line-clamp-1">
+                  {preset.name.split(' (')[0]}
+                </span>
+                <span className="text-[10px] font-mono text-[#f5d77f] tabular-nums">
+                  {preset.calories} ккал · Б {preset.protein}г
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Today's Food Log */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-slate-300">
+              Съедено сегодня ({state.foodLog.length})
+            </span>
+            {state.foodLog.length > 0 && (
+              <button
+                type="button"
+                onClick={onClearTodayFood}
+                className="text-xs text-slate-400 hover:text-rose-300 underline"
+              >
+                Очистить день
+              </button>
+            )}
+          </div>
+
+          {state.foodLog.length === 0 ? (
+            <div className="rounded-lg bg-[#060a14]/60 border border-slate-800/90 p-4 text-center text-xs text-slate-400">
+              Рацион за сегодня пока пуст. Нажмите на быстрый пресет выше или сфотографируйте еду через «+ Фото еды».
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-800/80 rounded-lg bg-[#060a14]/70 border border-slate-800 px-3">
+              {state.foodLog.map((item) => (
+                <div key={item.id} className="py-2.5 flex items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {item.photoDataUrl && (
+                      <img
+                        src={item.photoDataUrl}
+                        alt={item.name}
+                        referrerPolicy="no-referrer"
+                        className="w-10 h-10 rounded-md object-cover border border-slate-700 shrink-0"
+                      />
+                    )}
+                    <div className="min-w-0">
+                      <div className="text-xs sm:text-sm font-semibold text-slate-100 truncate">
+                        {item.name}{' '}
+                        <span className="text-[11px] font-mono text-slate-400">
+                          ({item.grams}г)
+                        </span>
+                      </div>
+                      <div className="text-[11px] font-mono text-slate-400 tabular-nums">
+                        {item.calories} ккал · Б {item.protein}г · Ж {item.fat}г · У {item.carbs}г ·{' '}
+                        {item.timestamp}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onRemoveFood(item.id)}
+                    className="min-w-[36px] min-h-[36px] rounded-md text-slate-400 hover:text-rose-300 hover:bg-rose-950/40 flex items-center justify-center shrink-0"
+                    aria-label={`Удалить ${item.name}`}
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

@@ -1,0 +1,6 @@
+{
+  "name": "Жадные Игры — RPG OS",
+  "description": "Полноэкранная адаптивная RPG OS для прокачки тела, интеллекта, профессии AI-разработчика, финансов и YouTube-канала «Усатый.ЖиФ» с 7-слойным математическим движком и Gemini Vision.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

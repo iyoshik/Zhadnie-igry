@@ -1,0 +1,368 @@
+export type StatKey =
+  | 'strength'
+  | 'flexibility'
+  | 'endurance'
+  | 'intelligence'
+  | 'focus'
+  | 'discipline'
+  | 'resilience'
+  | 'charisma'
+  | 'mastery';
+
+export type ActionCategory =
+  | 'strength_workout'
+  | 'road_3km'
+  | 'yoga_stretch'
+  | 'meditation_thoughts'
+  | 'english'
+  | 'sales_finance'
+  | 'youtube';
+
+export type TabId =
+  | 'day_season'
+  | 'tree_stats'
+  | 'inventory'
+  | 'profession_books'
+  | 'trainer_food'
+  | 'finance'
+  | 'goals_lore';
+
+export type ItemRarity = 'gray' | 'green' | 'blue' | 'purple' | 'gold';
+
+export type AvatarMode = 'starter' | 'equipped';
+
+export type AvatarViewMode = 'classic_avatar' | 'progress_photo' | 'equipped_photo';
+
+export type MoodState = 'elevated' | 'focused' | 'tired' | 'overloaded';
+
+export type WorkoutFeeling = 'easy' | 'solid' | 'hard' | 'exhausted';
+
+export type RelapseCategory =
+  | 'distractions'
+  | 'gambling'
+  | 'substances'
+  | 'sleep_routine'
+  | 'other';
+
+export interface StatMap {
+  strength: number;
+  flexibility: number;
+  endurance: number;
+  intelligence: number;
+  focus: number;
+  discipline: number;
+  resilience: number;
+  charisma: number;
+  mastery: number;
+}
+
+export interface PersonalBeacon {
+  id: string;
+  horizon: string;
+  title: string;
+  detail: string;
+}
+
+export interface PersonalProfile {
+  pointASummary: string;
+  focusMission: string;
+  constraints: string[];
+  priorities: string[];
+  interests: string[];
+  beacons: PersonalBeacon[];
+}
+
+export interface RelapseRecord {
+  id: string;
+  timestamp: string;
+  isoDate: string;
+  category: RelapseCategory;
+  categoryLabel: string;
+  whatHappened: string;
+  whatLost: string;
+  recoveryQuest: string;
+  resolved: boolean;
+  resolvedAt?: string;
+  recoveryProof?: string;
+}
+
+export interface RelapseControlState {
+  debuffActive: boolean;
+  penaltyMultiplier: number; // 0.75 when active
+  activeRelapseId: string | null;
+  cleanDaysStreak: number;
+  lastCleanDayDate: string | null;
+  totalRelapsesCount: number;
+  history: RelapseRecord[];
+}
+
+export interface Quest {
+  id: string;
+  title: string;
+  subtitle: string;
+  category: ActionCategory;
+  baseXp: number;
+  completedCount: number;
+  completedToday: boolean;
+  isDaily: boolean;
+  tag: string;
+}
+
+export interface ThoughtEntry {
+  id: string;
+  timestamp: string;
+  mood: MoodState;
+  text: string;
+  xpEarned: number;
+}
+
+export interface InventoryItem {
+  id: string;
+  name: string;
+  category: string;
+  rarity: ItemRarity;
+  colorName: string;
+  colorHex: string;
+  description: string;
+  owned: boolean;
+  equipped: boolean;
+  bonuses: Partial<StatMap>;
+  photoDataUrl?: string;
+}
+
+export interface ProfessionSkill {
+  id: string;
+  name: string;
+  level: number;
+  xp: number;
+  maxXp: number;
+  description: string;
+  category: ActionCategory;
+}
+
+export interface BookItem {
+  id: string;
+  title: string;
+  author: string;
+  kind: 'book' | 'article';
+  progress: number; // 0 to 100
+  completed: boolean;
+  bonuses: Partial<StatMap>;
+  takeaway: string;
+}
+
+export interface FoodEntry {
+  id: string;
+  timestamp: string;
+  name: string;
+  grams: number;
+  calories: number;
+  protein: number;
+  fat: number;
+  carbs: number;
+  coachNote?: string;
+  photoDataUrl?: string;
+}
+
+export interface DebtItem {
+  id: string;
+  creditor: string;
+  total: number;
+  remaining: number;
+}
+
+export interface SavingsFund {
+  id: string;
+  name: string;
+  saved: number;
+  target: number;
+  currency: 'UAH' | 'USD';
+}
+
+export interface FinanceQuest {
+  id: string;
+  title: string;
+  description: string;
+  completed: boolean;
+  baseXp: number;
+}
+
+export interface EventLogEntry {
+  id: string;
+  timestamp: string;
+  isoDate?: string;
+  title: string;
+  detail: string;
+  proofText?: string;
+  formula?: string;
+  xpDelta?: number;
+  statDeltas?: Partial<Record<StatKey, number>>;
+  type:
+    | 'quest'
+    | 'pillar_completion'
+    | 'stat'
+    | 'item'
+    | 'food'
+    | 'finance'
+    | 'thought'
+    | 'relapse'
+    | 'recovery'
+    | 'system';
+}
+
+export interface XpParticle {
+  id: string;
+  x: number;
+  y: number;
+  text: string;
+  subtext?: string;
+  tone: 'gold' | 'emerald' | 'sky';
+}
+
+export type StrengthExerciseType = 'pushups' | 'squats' | 'pullups';
+
+export interface AutoDifficultyResult {
+  c: number;
+  tierLabel: string;
+  factSummary: string;
+  isRecord?: boolean;
+}
+
+export interface WeightMeasurement {
+  id: string;
+  date: string;
+  weightKg: number;
+  caloriesLogged?: number;
+  note?: string;
+  photoDataUrl?: string;
+}
+
+export interface WorkoutExercisePlan {
+  id: string;
+  name: string;
+  targetSets: string;
+  targetReps: string;
+  equipment: string;
+  note?: string;
+}
+
+export interface WorkoutProgramDay {
+  id: string;
+  title: string;
+  gear: string;
+  category: ActionCategory;
+  baseXp: number;
+  exercises: WorkoutExercisePlan[];
+}
+
+export interface WorkoutSessionRecord {
+  id: string;
+  timestamp: string;
+  isoDate: string;
+  programId: string;
+  programTitle: string;
+  plannedSummary: string;
+  actualSummary: string;
+  actualMinutes: number;
+  missedDetails: string;
+  feeling: WorkoutFeeling;
+  proofText: string;
+  coachRecommendation: string;
+  xpEarned: number;
+}
+
+export interface ActionOutcomeCard {
+  id: string;
+  timestamp: string;
+  kind: 'quest' | 'workout' | 'relapse' | 'recovery' | 'finance' | 'stat';
+  title: string;
+  factSummary: string;
+  proofText: string;
+  xpDelta: number;
+  multiplierText?: string;
+  statDeltas?: Partial<Record<StatKey, number>>;
+  highlightText?: string;
+  beforeAfter?: { label: string; before: string; after: string }[];
+}
+
+export interface PlayerState {
+  version: number;
+  owner: {
+    name: string;
+    age: number;
+    startDate: string;
+    heightCm: number;
+    weightKg: number;
+    chestCm?: number;
+    waistCm?: number;
+    armCm?: number;
+    sleepHours: number;
+    sleepWindow: string;
+    blackoutMode: boolean;
+  };
+  personalProfile: PersonalProfile;
+  relapseControl: RelapseControlState;
+  avatarMode: AvatarMode;
+  avatarViewMode: AvatarViewMode;
+  activeEquippedItemId?: string | null;
+  recordingMode: boolean;
+  goalPreviewStr75: boolean;
+  soundEnabled: boolean;
+  lastAutoDifficulty: {
+    factSummary: string;
+    c: number;
+    tierLabel: string;
+    category: ActionCategory;
+    formulaText?: string;
+  };
+  todayWalkingMinutes: number;
+  moraleBoostActive: boolean;
+  streakDays: number;
+  totalXp: number;
+  resources: {
+    hp: number;
+    mana: number;
+    spirit: number;
+  };
+  baseStats: StatMap;
+  todayCategoryCounts: Record<ActionCategory, number>;
+  lastActiveDate: string;
+  benchmarks: {
+    pullups: number;
+    pullupsGoal: number;
+    pushups: number;
+    squats60s: number;
+  };
+  weightHistory: WeightMeasurement[];
+  workoutProgram: WorkoutProgramDay[];
+  workoutHistory: WorkoutSessionRecord[];
+  lastOutcomeCard: ActionOutcomeCard | null;
+  quests: Quest[];
+  thoughts: ThoughtEntry[];
+  inventory: InventoryItem[];
+  profession: {
+    title: string;
+    rank: string;
+    skills: ProfessionSkill[];
+  };
+  books: BookItem[];
+  foodLog: FoodEntry[];
+  finance: {
+    cashUah: number;
+    monthlyIncomeUsd: number;
+    monthlyIncomeGoalUsd: number;
+    debts: DebtItem[];
+    funds: SavingsFund[];
+    quests: FinanceQuest[];
+  };
+  youtube: {
+    channelName: string;
+    subscribers: number;
+    subscribersGoal: number;
+    watchHours: number;
+    watchHoursGoal: number;
+    deadline: string;
+  };
+  eventLog: EventLogEntry[];
+  lastSavedAt: string;
+}
