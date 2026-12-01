@@ -60,9 +60,15 @@ export interface StructuredWorkoutPayload {
   proofText: string;
 }
 
+export interface SleepSaveResult {
+  ok: boolean;
+  hours: number;
+  error?: string;
+}
+
 interface TrainerFoodTabProps {
   state: PlayerState;
-  onSetSleepHours: (hours: number, commitToLog?: boolean) => void;
+  onSetSleepHours: (hours: number, commitToLog?: boolean) => SleepSaveResult;
   onSetWeightKg: (weight: number) => void;
   onRecordWeightMeasurement: (
     weightKg: number,
@@ -141,7 +147,10 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
   const [isScanningFood, setIsScanningFood] = useState(false);
   const [foodError, setFoodError] = useState<string | null>(null);
   const [lastScannedNote, setLastScannedNote] = useState<string | null>(null);
-  const [sleepSavedNotice, setSleepSavedNotice] = useState<string | null>(null);
+  const [sleepSavedNotice, setSleepSavedNotice] = useState<{
+    kind: 'ok' | 'err';
+    text: string;
+  } | null>(null);
   const foodCameraInputRef = useRef<HTMLInputElement | null>(null);
   const foodGalleryInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -170,6 +179,10 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
     state.owner.weightKg,
     state.owner.heightCm,
     state.owner.age
+  );
+  const alignedSleepHours = Math.max(
+    4.0,
+    Math.min(12.0, Number((Math.round(state.owner.sleepHours * 2) / 2).toFixed(1)))
   );
   const sleepInfo = getSleepMultiplier(state.owner.sleepHours);
 
@@ -464,7 +477,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                 type="button"
                 onClick={() =>
                   onSetSleepHours(
-                    Math.max(4.0, Number((state.owner.sleepHours - 0.5).toFixed(1))),
+                    Math.max(4.0, Number((alignedSleepHours - 0.5).toFixed(1))),
                     false
                   )
                 }
@@ -474,13 +487,13 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                 <Minus className="w-3 h-3" />
               </button>
               <span className="font-bold text-white min-w-[44px] text-center">
-                {state.owner.sleepHours.toFixed(1)} ч
+                {alignedSleepHours.toFixed(1)} ч
               </span>
               <button
                 type="button"
                 onClick={() =>
                   onSetSleepHours(
-                    Math.min(12.0, Number((state.owner.sleepHours + 0.5).toFixed(1))),
+                    Math.min(12.0, Number((alignedSleepHours + 0.5).toFixed(1))),
                     false
                   )
                 }
@@ -504,7 +517,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
             min={4.0}
             max={12.0}
             step={0.5}
-            value={state.owner.sleepHours}
+            value={alignedSleepHours}
             onChange={(e) => onSetSleepHours(Number(e.target.value), false)}
             className="deco-slider w-full"
           />
@@ -515,24 +528,40 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
             <button
               type="button"
               onClick={() => {
-                const exact = Number(state.owner.sleepHours.toFixed(1));
-                onSetSleepHours(exact, true);
-                setSleepSavedNotice(
-                  `Зафиксировано: ${exact.toFixed(1)} ч (${sleepInfo.multiplier}×) · сохранено в localStorage`
-                );
+                const saveResult = onSetSleepHours(alignedSleepHours, true);
+                const committedMeta = getSleepMultiplier(saveResult.hours);
+                if (saveResult.ok) {
+                  setSleepSavedNotice({
+                    kind: 'ok',
+                    text: `Зафиксировано: ${saveResult.hours.toFixed(1)} ч (${committedMeta.multiplier}×) · сохранено в localStorage`,
+                  });
+                } else {
+                  setSleepSavedNotice({
+                    kind: 'err',
+                    text:
+                      saveResult.error ??
+                      `Сон ${saveResult.hours.toFixed(1)} ч обновлён в текущей сессии, но не удалось записать в localStorage (проверьте квоту или доступ хранилища).`,
+                  });
+                }
                 window.setTimeout(() => {
                   setSleepSavedNotice(null);
-                }, 3000);
+                }, 4000);
               }}
               className="btn-3d-gold min-h-[30px] px-3 rounded-md text-[11px] font-bold flex items-center gap-1 whitespace-nowrap"
             >
               <CheckCircle2 className="w-3.5 h-3.5" />
-              <span>Зафиксировать сон ({state.owner.sleepHours.toFixed(1)} ч)</span>
+              <span>Зафиксировать сон ({alignedSleepHours.toFixed(1)} ч)</span>
             </button>
           </div>
           {sleepSavedNotice && (
-            <div className="rounded-md bg-emerald-950/50 border border-emerald-500/45 px-2.5 py-1.5 text-[11px] text-emerald-200">
-              {sleepSavedNotice}
+            <div
+              className={
+                sleepSavedNotice.kind === 'ok'
+                  ? 'rounded-md bg-emerald-950/50 border border-emerald-500/45 px-2.5 py-1.5 text-[11px] text-emerald-200'
+                  : 'rounded-md bg-rose-950/60 border border-rose-500/50 px-2.5 py-1.5 text-[11px] text-rose-200'
+              }
+            >
+              {sleepSavedNotice.text}
             </div>
           )}
         </div>

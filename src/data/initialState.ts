@@ -1,4 +1,5 @@
 import type { ActionCategory, PlayerState, RelapseCategory, WorkoutProgramDay } from '../types/rpg';
+import { getLocalDateKey } from '../utils/pillarsCalendar';
 
 export const STORAGE_KEY = 'greedy_games_rpg_os_v1';
 
@@ -312,7 +313,7 @@ export const QUEST_GENERATOR_POOL: GeneratedQuestTemplate[] = [
 ];
 
 export function createInitialState(): PlayerState {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = getLocalDateKey();
 
   return {
     version: 2,

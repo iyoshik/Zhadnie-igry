@@ -128,13 +128,58 @@ function getTodayIso(): string {
 }
 
 const STORAGE_RECOVERY_KEY = `${STORAGE_KEY}_recovery`;
+const SLEEP_MIN_HOURS = 4.0;
+const SLEEP_MAX_HOURS = 12.0;
+const SLEEP_STEP_HOURS = 0.5;
+
+function normalizeSleepHours(hours: number): number {
+  const clamped = Math.max(SLEEP_MIN_HOURS, Math.min(SLEEP_MAX_HOURS, hours));
+  return Number((Math.round(clamped / SLEEP_STEP_HOURS) * SLEEP_STEP_HOURS).toFixed(1));
+}
+
+function mirrorDailyKeysToLocalStorage(st: PlayerState): void {
+  const todayKey = getTodayIso();
+
+  if (st.dailyPillarsByDate) {
+    for (const [dk, map] of Object.entries(st.dailyPillarsByDate)) {
+      if (dk === todayKey || dk === VERIFIED_DEC1_DATE_KEY || Object.values(map).some(Boolean)) {
+        saveDailyPillars(dk, map, { silent: true });
+      }
+    }
+  }
+
+  if (st.sleepByDate) {
+    for (const [dk, hours] of Object.entries(st.sleepByDate)) {
+      if (typeof hours === 'number' && Number.isFinite(hours) && hours > 0) {
+        saveDailySleep(dk, hours);
+      }
+    }
+  }
+
+  if (st.mainStepByDate) {
+    for (const [dk, step] of Object.entries(st.mainStepByDate)) {
+      if (step && (dk === todayKey || step.completed || (step.text && step.text.trim().length > 0))) {
+        saveMainStep(dk, step, { silent: true });
+      }
+    }
+  }
+
+  if (st.customPillarTasks && Object.keys(st.customPillarTasks).length > 0) {
+    saveCustomPillarTasks(st.customPillarTasks);
+  }
+}
 
 /**
- * Deep field-level hydration for localStorage and JSON backups.
- * Never wipes existing user data (foodLog, eventLog, XP, books, 4 Pillars) on build updates;
- * adds new fields on top and reconciles 4 Pillars from the chronicle (including 01.12.2026 facts).
+ * Pure deep field-level hydration for localStorage and JSON/Drive backups.
+ * Never mutates localStorage as a side effect; per-day localStorage keys are only read
+ * when hydrateFromLocalStorage is true (local boot), never during cloud/JSON import or merge.
  */
-function mergeWithBaseState(parsed: Partial<PlayerState>, resetDailyIfNewDay: boolean): PlayerState {
+function mergeWithBaseState(
+  parsed: Partial<PlayerState>,
+  resetDailyIfNewDay: boolean,
+  options?: { hydrateFromLocalStorage?: boolean }
+): PlayerState {
+  const hydrateFromLocalStorage = options?.hydrateFromLocalStorage ?? true;
   const base = createInitialState();
   const todayKey = getTodayIso();
 
@@ -215,32 +260,39 @@ function mergeWithBaseState(parsed: Partial<PlayerState>, resetDailyIfNewDay: bo
   const { pillarsByDate, restoredDec1Entry } = reconcilePillarsFromChronicle(
     rawEventLog,
     parsed.dailyPillarsByDate,
-    todayKey
+    todayKey,
+    { includeLocalStorage: hydrateFromLocalStorage }
   );
-
-  // Mirror reconciled pillars back to per-day localStorage keys without wiping anything
-  for (const [dk, map] of Object.entries(pillarsByDate)) {
-    if (dk === todayKey || dk === VERIFIED_DEC1_DATE_KEY || Object.values(map).some(Boolean)) {
-      saveDailyPillars(dk, map, { silent: true });
-    }
-  }
 
   const finalEventLog: EventLogEntry[] = restoredDec1Entry
     ? [restoredDec1Entry, ...rawEventLog].slice(0, 250)
     : [...rawEventLog];
 
-  // Reconcile per-day sleep hours from state + localStorage (never auto-reset to 6.0)
+  // Reconcile per-day sleep hours (read per-day localStorage keys only during local hydration)
   const mergedSleepByDate: Record<string, number> = {
     ...(parsed.sleepByDate ?? {}),
   };
-  const storedTodaySleep = loadDailySleep(todayKey);
-  if (storedTodaySleep !== null && mergedSleepByDate[todayKey] === undefined) {
-    mergedSleepByDate[todayKey] = storedTodaySleep;
+  if (hydrateFromLocalStorage) {
+    const storedTodaySleep = loadDailySleep(todayKey);
+    if (storedTodaySleep !== null && mergedSleepByDate[todayKey] === undefined) {
+      mergedSleepByDate[todayKey] = storedTodaySleep;
+    }
+    const storedDec1Sleep = loadDailySleep(VERIFIED_DEC1_DATE_KEY);
+    if (storedDec1Sleep !== null && mergedSleepByDate[VERIFIED_DEC1_DATE_KEY] === undefined) {
+      mergedSleepByDate[VERIFIED_DEC1_DATE_KEY] = storedDec1Sleep;
+    }
   }
-  const storedDec1Sleep = loadDailySleep(VERIFIED_DEC1_DATE_KEY);
-  if (storedDec1Sleep !== null && mergedSleepByDate[VERIFIED_DEC1_DATE_KEY] === undefined) {
-    mergedSleepByDate[VERIFIED_DEC1_DATE_KEY] = storedDec1Sleep;
-  }
+
+  const hasExplicitManualSleep =
+    typeof parsed.sleepManuallySetAt === 'string' && parsed.sleepManuallySetAt.trim().length > 0;
+  const parsedOwnerSleep =
+    typeof parsed.owner?.sleepHours === 'number' &&
+    Number.isFinite(parsed.owner.sleepHours) &&
+    parsed.owner.sleepHours > 0
+      ? Number(parsed.owner.sleepHours.toFixed(1))
+      : null;
+  const hasNonDefaultOwnerSleep =
+    parsedOwnerSleep !== null && parsedOwnerSleep !== base.owner.sleepHours;
 
   let mergedFoodLog: FoodEntry[] = Array.isArray(parsed.foodLog)
     ? [...parsed.foodLog]
@@ -248,25 +300,25 @@ function mergeWithBaseState(parsed: Partial<PlayerState>, resetDailyIfNewDay: bo
 
   const needsDec1SleepAndFoodSeed = parsed.dec1SleepAndFoodApplied !== true;
   if (needsDec1SleepAndFoodSeed) {
-    // 1. Verified factual sleep for 01.12.2026: 8.0 ч (unless user already saved a custom non-default value)
+    // 1. Verified factual sleep for 01.12.2026: 8.0 ч (never override an explicit user choice)
     if (mergedSleepByDate[VERIFIED_DEC1_DATE_KEY] === undefined) {
-      mergedSleepByDate[VERIFIED_DEC1_DATE_KEY] = 8.0;
+      if (
+        todayKey === VERIFIED_DEC1_DATE_KEY &&
+        parsedOwnerSleep !== null &&
+        (hasExplicitManualSleep || hasNonDefaultOwnerSleep)
+      ) {
+        mergedSleepByDate[VERIFIED_DEC1_DATE_KEY] = parsedOwnerSleep;
+      } else {
+        mergedSleepByDate[VERIFIED_DEC1_DATE_KEY] = 8.0;
+      }
     }
-    if (
-      todayKey !== VERIFIED_DEC1_DATE_KEY &&
-      mergedSleepByDate[todayKey] === undefined &&
-      (typeof parsed.owner?.sleepHours !== 'number' || parsed.owner.sleepHours === 6.0)
-    ) {
-      mergedSleepByDate[todayKey] = 8.0;
-    }
-    saveDailySleep(VERIFIED_DEC1_DATE_KEY, mergedSleepByDate[VERIFIED_DEC1_DATE_KEY]);
 
     const hasDec1SleepLog = finalEventLog.some(
       (ev) =>
         ev.id === 'ev_sleep_2026_12_01_8h' ||
         (ev.isoDate === VERIFIED_DEC1_DATE_KEY && (ev.title ?? '').toLowerCase().includes('сон'))
     );
-    if (!hasDec1SleepLog) {
+    if (!hasDec1SleepLog && mergedSleepByDate[VERIFIED_DEC1_DATE_KEY] === 8.0) {
       finalEventLog.unshift({
         id: 'ev_sleep_2026_12_01_8h',
         timestamp: '01.12.2026, 07:30',
@@ -326,43 +378,40 @@ function mergeWithBaseState(parsed: Partial<PlayerState>, resetDailyIfNewDay: bo
     if (typeof mergedSleepByDate[todayKey] === 'number' && mergedSleepByDate[todayKey] > 0) {
       return Number(mergedSleepByDate[todayKey].toFixed(1));
     }
-    if (
-      typeof parsed.owner?.sleepHours === 'number' &&
-      Number.isFinite(parsed.owner.sleepHours) &&
-      parsed.owner.sleepHours > 0
-    ) {
-      return Number(parsed.owner.sleepHours.toFixed(1));
+    if (parsedOwnerSleep !== null) {
+      return parsedOwnerSleep;
     }
     if (typeof mergedSleepByDate[VERIFIED_DEC1_DATE_KEY] === 'number') {
       return Number(mergedSleepByDate[VERIFIED_DEC1_DATE_KEY].toFixed(1));
     }
     return base.owner.sleepHours;
   })();
-  saveDailySleep(todayKey, resolvedSleepHours);
 
-  const todayMainStepFromStorage = loadMainStep(todayKey);
   const mergedMainStepByDate: Record<string, { text: string; completed: boolean }> = {
     ...(parsed.mainStepByDate ?? {}),
   };
-  if (!mergedMainStepByDate[todayKey]) {
-    mergedMainStepByDate[todayKey] = todayMainStepFromStorage;
-  } else {
-    mergedMainStepByDate[todayKey] = {
-      text: mergedMainStepByDate[todayKey].text || todayMainStepFromStorage.text,
-      completed: Boolean(
-        mergedMainStepByDate[todayKey].completed || todayMainStepFromStorage.completed
-      ),
-    };
+  if (hydrateFromLocalStorage) {
+    const todayMainStepFromStorage = loadMainStep(todayKey);
+    if (!mergedMainStepByDate[todayKey]) {
+      mergedMainStepByDate[todayKey] = todayMainStepFromStorage;
+    } else {
+      mergedMainStepByDate[todayKey] = {
+        text: mergedMainStepByDate[todayKey].text || todayMainStepFromStorage.text,
+        completed: Boolean(
+          mergedMainStepByDate[todayKey].completed || todayMainStepFromStorage.completed
+        ),
+      };
+    }
   }
-  saveMainStep(todayKey, mergedMainStepByDate[todayKey], { silent: true });
 
-  const mergedCustomPillarTasks: Record<string, string> = {
-    ...loadCustomPillarTasks(),
-    ...(parsed.customPillarTasks ?? {}),
-  };
-  if (Object.keys(mergedCustomPillarTasks).length > 0) {
-    saveCustomPillarTasks(mergedCustomPillarTasks);
-  }
+  const mergedCustomPillarTasks: Record<string, string> = hydrateFromLocalStorage
+    ? {
+        ...loadCustomPillarTasks(),
+        ...(parsed.customPillarTasks ?? {}),
+      }
+    : {
+        ...(parsed.customPillarTasks ?? {}),
+      };
 
   const merged: PlayerState = {
     ...base,
@@ -404,9 +453,7 @@ function mergeWithBaseState(parsed: Partial<PlayerState>, resetDailyIfNewDay: bo
     dailyPillarsByDate: pillarsByDate,
     mainStepByDate: mergedMainStepByDate,
     sleepByDate: mergedSleepByDate,
-    sleepManuallySetAt:
-      parsed.sleepManuallySetAt ??
-      (needsDec1SleepAndFoodSeed ? new Date().toISOString() : undefined),
+    sleepManuallySetAt: parsed.sleepManuallySetAt,
     dec1SleepAndFoodApplied: true,
     quickActionLog: Array.isArray(parsed.quickActionLog) ? parsed.quickActionLog.slice(0, 100) : [],
     quickActionStreaks:
@@ -457,15 +504,18 @@ function mergeWithBaseState(parsed: Partial<PlayerState>, resetDailyIfNewDay: bo
 function loadInitialStateSafe(): {
   state: PlayerState;
   warning: string | null;
-  skipInitialOverwrite: boolean;
+  storageWriteBlocked: boolean;
 } {
+  let raw: string | null = null;
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) {
+      const fresh = mergeWithBaseState({}, true, { hydrateFromLocalStorage: true });
+      mirrorDailyKeysToLocalStorage(fresh);
       return {
-        state: mergeWithBaseState({}, true),
+        state: fresh,
         warning: null,
-        skipInitialOverwrite: false,
+        storageWriteBlocked: false,
       };
     }
     const parsed = JSON.parse(raw) as Partial<PlayerState>;
@@ -476,24 +526,33 @@ function loadInitialStateSafe(): {
         // Ignore recovery write error
       }
       return {
-        state: mergeWithBaseState({}, true),
+        state: mergeWithBaseState({}, true, { hydrateFromLocalStorage: true }),
         warning:
-          'Сохранённые данные в localStorage повреждены (сырая копия сохранена в резервный ключ). Восстановите бэкап из Google Drive или JSON, чтобы не потерять прогресс.',
-        skipInitialOverwrite: true,
+          'Сохранённые данные в localStorage повреждены (сырая копия сохранена в резервный ключ). Автоматическая перезапись заблокирована — восстановите бэкап из Google Drive или JSON, чтобы не потерять прогресс.',
+        storageWriteBlocked: true,
       };
     }
     // Even if some fields are missing after a code update, merge deeply on top of base without wiping anything!
+    const hydrated = mergeWithBaseState(parsed, true, { hydrateFromLocalStorage: true });
+    mirrorDailyKeysToLocalStorage(hydrated);
     return {
-      state: mergeWithBaseState(parsed, true),
+      state: hydrated,
       warning: null,
-      skipInitialOverwrite: false,
+      storageWriteBlocked: false,
     };
   } catch {
+    if (typeof raw === 'string' && raw.length > 0) {
+      try {
+        localStorage.setItem(STORAGE_RECOVERY_KEY, raw);
+      } catch {
+        // Ignore recovery write error
+      }
+    }
     return {
-      state: mergeWithBaseState({}, true),
+      state: mergeWithBaseState({}, true, { hydrateFromLocalStorage: true }),
       warning:
-        'Не удалось прочитать localStorage (возможно, ошибка памяти браузера или битый JSON). Автоматическая перезапись заблокирована — восстановите бэкап из Google Drive или JSON.',
-      skipInitialOverwrite: true,
+        'Не удалось прочитать localStorage (битый JSON или ошибка хранилища; сырая копия сохранена в резервный ключ). Автоматическая перезапись заблокирована — восстановите бэкап из Google Drive или JSON.',
+      storageWriteBlocked: true,
     };
   }
 }
@@ -518,7 +577,8 @@ export default function App() {
   } | null>(null);
 
   const hasMountedRef = useRef(false);
-  const skipNextStorageWriteRef = useRef(initialBoot.skipInitialOverwrite);
+  const storageWriteBlockedRef = useRef(initialBoot.storageWriteBlocked);
+  const lastPersistedStateRef = useRef<PlayerState | null>(null);
   const suppressNextAutoSyncRef = useRef(false);
   const autoSyncTimerRef = useRef<number | null>(null);
   const latestStateRef = useRef<PlayerState>(state);
@@ -654,14 +714,18 @@ export default function App() {
     [pushLocalToDriveNow]
   );
 
-  // Autosave to localStorage (protected against overwriting corrupt/existing data on boot failure)
+  // Autosave to localStorage (keeps overwrite lock active after boot read/parse failure until explicit restore)
   // + debounced auto-sync to Google Drive when confirmed in current session
   useEffect(() => {
-    if (skipNextStorageWriteRef.current) {
-      skipNextStorageWriteRef.current = false;
-    } else {
+    if (storageWriteBlockedRef.current) {
+      hasMountedRef.current = true;
+      return;
+    }
+
+    if (lastPersistedStateRef.current !== state) {
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+        lastPersistedStateRef.current = state;
       } catch {
         setStorageWarning(
           'Ошибка записи в localStorage (закончилось место или хранилище заблокировано браузером). Прогресс сохранён в памяти текущей вкладки — скачайте JSON-бэкап прямо сейчас.'
@@ -1135,10 +1199,13 @@ export default function App() {
         lastSavedAt: nowIso,
       };
 
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(nextState));
-      } catch {
-        // Ignore storage quota errors
+      if (!storageWriteBlockedRef.current) {
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(nextState));
+          lastPersistedStateRef.current = nextState;
+        } catch {
+          // Autosave effect handles storage warning on quota failure
+        }
       }
       return nextState;
     });
@@ -2134,10 +2201,13 @@ export default function App() {
         ],
         lastSavedAt: new Date().toISOString(),
       };
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        // Fallback handled by autosave effect warning
+      if (!storageWriteBlockedRef.current) {
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+          lastPersistedStateRef.current = next;
+        } catch {
+          // Fallback handled by autosave effect warning
+        }
       }
       return next;
     });
@@ -2735,9 +2805,11 @@ export default function App() {
         soundEngine.playError();
         return { ok: false, error: 'Файл не похож на бэкап «Жадные Игры — RPG OS».' };
       }
-      const restoredCloud = mergeWithBaseState(parsed, false);
+      const restoredCloud = mergeWithBaseState(parsed, false, { hydrateFromLocalStorage: false });
       const finalState = options?.mergeWithLocal
-        ? mergeWithBaseState(deepMergePlayerStates(latestStateRef.current, restoredCloud), false)
+        ? mergeWithBaseState(deepMergePlayerStates(latestStateRef.current, restoredCloud), false, {
+            hydrateFromLocalStorage: false,
+          })
         : restoredCloud;
 
       if (options?.fromDrive && !options?.mergeWithLocal) {
@@ -2749,9 +2821,26 @@ export default function App() {
       } else {
         finalState.lastSavedAt = new Date().toISOString();
       }
+
+      // Synchronously update ref + localStorage before any immediate Drive sync (e.g. "Объединить (без потерь)")
+      storageWriteBlockedRef.current = false;
+      latestStateRef.current = finalState;
+      let persistedOk = true;
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(finalState));
+        lastPersistedStateRef.current = finalState;
+        mirrorDailyKeysToLocalStorage(finalState);
+      } catch {
+        persistedOk = false;
+      }
+
       soundEngine.playLevelUp();
       setState(finalState);
-      setStorageWarning(null);
+      setStorageWarning(
+        persistedOk
+          ? null
+          : 'Данные загружены в текущую вкладку, но не удалось записать в localStorage (проверьте квоту или доступ хранилища). Скачайте JSON-бэкап прямо сейчас.'
+      );
       return { ok: true };
     } catch {
       soundEngine.playError();
@@ -2763,12 +2852,27 @@ export default function App() {
     if (!blockedDriveConflict) return;
     const conflict = blockedDriveConflict;
     setBlockedDriveConflict(null);
-    const hydratedCloud = mergeWithBaseState(conflict.cloudState, false);
+    const hydratedCloud = mergeWithBaseState(conflict.cloudState, false, {
+      hydrateFromLocalStorage: false,
+    });
     const merged = mergeWithBaseState(
       deepMergePlayerStates(latestStateRef.current, hydratedCloud),
-      false
+      false,
+      { hydrateFromLocalStorage: false }
     );
     merged.lastSavedAt = new Date().toISOString();
+    storageWriteBlockedRef.current = false;
+    latestStateRef.current = merged;
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+      lastPersistedStateRef.current = merged;
+      mirrorDailyKeysToLocalStorage(merged);
+      setStorageWarning(null);
+    } catch {
+      setStorageWarning(
+        'Объединённые данные применены в памяти, но не удалось записать в localStorage (закончилось место или хранилище заблокировано).'
+      );
+    }
     suppressNextAutoSyncRef.current = true;
     setState(merged);
     soundEngine.playLevelUp();
@@ -2789,6 +2893,8 @@ export default function App() {
   const handleResetToPointA = () => {
     soundEngine.playClick();
     const fresh = createInitialState();
+    storageWriteBlockedRef.current = false;
+    latestStateRef.current = fresh;
     setState(fresh);
   };
 
@@ -3125,46 +3231,98 @@ export default function App() {
               <TrainerFoodTab
                 state={state}
                 onSetSleepHours={(hours, commitToLog = false) => {
-                  const exactHours = Number(Math.max(0.5, Math.min(14, hours)).toFixed(1));
+                  const exactHours = normalizeSleepHours(hours);
                   const todayKey = getTodayIso();
-                  saveDailySleep(todayKey, exactHours);
-                  if (commitToLog) {
-                    soundEngine.playClick();
-                  }
-                  setState((prev) => {
-                    const sleepMeta = getSleepMultiplier(exactHours);
-                    const nowIso = new Date().toISOString();
-                    const nextEventLog: EventLogEntry[] = commitToLog
-                      ? [
-                          {
-                            id: `ev_sleep_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-                            timestamp: formatNow(),
-                            isoDate: todayKey,
-                            title: `Сон зафиксирован: ${exactHours.toFixed(1)} ч`,
-                            detail: `${sleepMeta.label} · Множитель сна ${sleepMeta.multiplier}×`,
-                            type: 'stat',
-                          },
-                          ...prev.eventLog.slice(0, 249),
-                        ]
-                      : prev.eventLog;
-                    const next: PlayerState = {
-                      ...prev,
-                      owner: { ...prev.owner, sleepHours: exactHours },
-                      sleepByDate: {
-                        ...(prev.sleepByDate ?? {}),
-                        [todayKey]: exactHours,
-                      },
-                      sleepManuallySetAt: nowIso,
-                      eventLog: nextEventLog,
-                      lastSavedAt: nowIso,
+                  const nowIso = new Date().toISOString();
+
+                  if (!commitToLog) {
+                    const dailySaved = storageWriteBlockedRef.current
+                      ? false
+                      : saveDailySleep(todayKey, exactHours);
+                    setState((prev) => {
+                      const next: PlayerState = {
+                        ...prev,
+                        owner: { ...prev.owner, sleepHours: exactHours },
+                        sleepByDate: {
+                          ...(prev.sleepByDate ?? {}),
+                          [todayKey]: exactHours,
+                        },
+                        sleepManuallySetAt: nowIso,
+                        lastSavedAt: nowIso,
+                      };
+                      latestStateRef.current = next;
+                      return next;
+                    });
+                    return {
+                      ok: !storageWriteBlockedRef.current && dailySaved,
+                      hours: exactHours,
                     };
-                    try {
-                      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-                    } catch {
-                      // Autosave effect handles warning on quota failure
-                    }
-                    return next;
-                  });
+                  }
+
+                  soundEngine.playClick();
+                  const sleepMeta = getSleepMultiplier(exactHours);
+                  const prev = latestStateRef.current;
+                  const next: PlayerState = {
+                    ...prev,
+                    owner: { ...prev.owner, sleepHours: exactHours },
+                    sleepByDate: {
+                      ...(prev.sleepByDate ?? {}),
+                      [todayKey]: exactHours,
+                    },
+                    sleepManuallySetAt: nowIso,
+                    eventLog: [
+                      {
+                        id: `ev_sleep_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+                        timestamp: formatNow(),
+                        isoDate: todayKey,
+                        title: `Сон зафиксирован: ${exactHours.toFixed(1)} ч`,
+                        detail: `${sleepMeta.label} · Множитель сна ${sleepMeta.multiplier}×`,
+                        type: 'stat',
+                      },
+                      ...prev.eventLog.slice(0, 249),
+                    ],
+                    lastSavedAt: nowIso,
+                  };
+                  latestStateRef.current = next;
+                  setState(next);
+
+                  if (storageWriteBlockedRef.current) {
+                    return {
+                      ok: false,
+                      hours: exactHours,
+                      error:
+                        'Запись в localStorage заблокирована после ошибки чтения при старте — сначала восстановите бэкап из Google Drive или JSON.',
+                    };
+                  }
+
+                  let storageSaved = false;
+                  try {
+                    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+                    lastPersistedStateRef.current = next;
+                    storageSaved = true;
+                  } catch {
+                    setStorageWarning(
+                      'Ошибка записи в localStorage (закончилось место или хранилище заблокировано браузером). Прогресс сохранён в памяти текущей вкладки — скачайте JSON-бэкап прямо сейчас.'
+                    );
+                  }
+                  const dailySaved = saveDailySleep(todayKey, exactHours);
+
+                  if (!storageSaved) {
+                    return {
+                      ok: false,
+                      hours: exactHours,
+                      error:
+                        `Сон ${exactHours.toFixed(1)} ч зафиксирован в текущей вкладке, но не записан в localStorage (закончилось место или хранилище заблокировано). Скачайте JSON-бэкап.`,
+                    };
+                  }
+
+                  return {
+                    ok: dailySaved,
+                    hours: exactHours,
+                    error: dailySaved
+                      ? undefined
+                      : `Основное состояние сохранено (${exactHours.toFixed(1)} ч), но отдельный дневной ключ сна не записался в localStorage.`,
+                  };
                 }}
                 onSetWeightKg={(weight) =>
                   setState((prev) => ({

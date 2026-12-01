@@ -133,12 +133,14 @@ export function loadDailySleep(dateKey: string): number | null {
   }
 }
 
-export function saveDailySleep(dateKey: string, hours: number): void {
+export function saveDailySleep(dateKey: string, hours: number): boolean {
   try {
-    if (!Number.isFinite(hours) || hours <= 0 || hours > 16) return;
+    if (!Number.isFinite(hours) || hours <= 0 || hours > 16) return false;
     localStorage.setItem(getSleepStorageKey(dateKey), String(Number(hours.toFixed(1))));
+    return true;
   } catch {
     // Ignore storage quota/privacy mode failures
+    return false;
   }
 }
 
@@ -307,12 +309,14 @@ export function inferPillarIdFromEvent(ev: EventLogEntry): DailyPillarItem['id']
 export function reconcilePillarsFromChronicle(
   eventLog: EventLogEntry[],
   existingByDate?: Record<string, Record<string, boolean>>,
-  todayKey: string = getLocalDateKey()
+  todayKey: string = getLocalDateKey(),
+  options?: { includeLocalStorage?: boolean }
 ): {
   pillarsByDate: Record<string, Record<string, boolean>>;
   restoredDec1Entry: EventLogEntry | null;
 } {
   const result: Record<string, Record<string, boolean>> = {};
+  const includeLocalStorage = options?.includeLocalStorage !== false;
 
   const ensureDate = (dk: string) => {
     if (!result[dk]) {
@@ -334,29 +338,31 @@ export function reconcilePillarsFromChronicle(
     }
   }
 
-  // 2. Merge any per-day localStorage pillar keys (today, 2026-12-01, and any stored rpg_os_pillars_*)
-  const candidateKeys = new Set<string>([todayKey, VERIFIED_DEC1_DATE_KEY]);
-  try {
-    for (let i = 0; i < localStorage.length; i += 1) {
-      const key = localStorage.key(i);
-      if (key && key.startsWith('rpg_os_pillars_') && key !== PILLARS_CUSTOM_TASKS_KEY) {
-        const dk = key.slice('rpg_os_pillars_'.length);
-        if (/^\d{4}-\d{2}-\d{2}$/.test(dk)) {
-          candidateKeys.add(dk);
+  // 2. Merge any per-day localStorage pillar keys only during local hydration (never when importing/merging cloud JSON)
+  if (includeLocalStorage) {
+    const candidateKeys = new Set<string>([todayKey, VERIFIED_DEC1_DATE_KEY]);
+    try {
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const key = localStorage.key(i);
+        if (key && key.startsWith('rpg_os_pillars_') && key !== PILLARS_CUSTOM_TASKS_KEY) {
+          const dk = key.slice('rpg_os_pillars_'.length);
+          if (/^\d{4}-\d{2}-\d{2}$/.test(dk)) {
+            candidateKeys.add(dk);
+          }
         }
       }
+    } catch {
+      // Ignore restricted storage iteration
     }
-  } catch {
-    // Ignore restricted storage iteration
-  }
 
-  for (const dk of candidateKeys) {
-    const stored = loadDailyPillars(dk);
-    if (Object.values(stored).some(Boolean)) {
-      const target = ensureDate(dk);
-      for (const p of DAILY_PILLARS) {
-        if (stored[p.id]) {
-          target[p.id] = true;
+    for (const dk of candidateKeys) {
+      const stored = loadDailyPillars(dk);
+      if (Object.values(stored).some(Boolean)) {
+        const target = ensureDate(dk);
+        for (const p of DAILY_PILLARS) {
+          if (stored[p.id]) {
+            target[p.id] = true;
+          }
         }
       }
     }

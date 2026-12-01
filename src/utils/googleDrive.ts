@@ -839,18 +839,44 @@ export function deepMergePlayerStates(
   const mergedEventLog = mergeEventLogs(primary.eventLog ?? [], secondary.eventLog ?? []);
   const mergedFoodLog = mergeFoodLogs(primary.foodLog ?? [], secondary.foodLog ?? []);
 
+  const parseIsoMs = (iso?: string): number | null => {
+    if (!iso) return null;
+    const ms = Date.parse(iso);
+    return Number.isFinite(ms) ? ms : null;
+  };
+  const localSleepSetMs = parseIsoMs(localState.sleepManuallySetAt);
+  const cloudSleepSetMs = parseIsoMs(cloudState.sleepManuallySetAt);
+  const sleepWinner =
+    localSleepSetMs !== null && cloudSleepSetMs !== null
+      ? localSleepSetMs >= cloudSleepSetMs
+        ? localState
+        : cloudState
+      : localSleepSetMs !== null
+        ? localState
+        : cloudSleepSetMs !== null
+          ? cloudState
+          : primary;
+  const sleepFallback = sleepWinner === localState ? cloudState : localState;
+
   const mergedSleepByDate: Record<string, number> = {
-    ...(secondary.sleepByDate ?? {}),
-    ...(primary.sleepByDate ?? {}),
+    ...(sleepFallback.sleepByDate ?? {}),
+    ...(sleepWinner.sleepByDate ?? {}),
   };
   const todayKey = getLocalDateKey();
+  const winnerTodaySleep = sleepWinner.sleepByDate?.[todayKey];
+  const fallbackTodaySleep = sleepFallback.sleepByDate?.[todayKey];
   const resolvedSleepHours =
-    mergedSleepByDate[todayKey] ??
-    (primary.sleepManuallySetAt && !secondary.sleepManuallySetAt
-      ? primary.owner.sleepHours
-      : !primary.sleepManuallySetAt && secondary.sleepManuallySetAt
-        ? secondary.owner.sleepHours
-        : primary.owner.sleepHours);
+    typeof winnerTodaySleep === 'number' && Number.isFinite(winnerTodaySleep) && winnerTodaySleep > 0
+      ? Number(winnerTodaySleep.toFixed(1))
+      : sleepWinner.sleepManuallySetAt
+        ? Number((sleepWinner.owner.sleepHours ?? primary.owner.sleepHours).toFixed(1))
+        : typeof fallbackTodaySleep === 'number' &&
+            Number.isFinite(fallbackTodaySleep) &&
+            fallbackTodaySleep > 0
+          ? Number(fallbackTodaySleep.toFixed(1))
+          : Number((sleepWinner.owner.sleepHours ?? primary.owner.sleepHours).toFixed(1));
+  const resolvedSleepManuallySetAt =
+    sleepWinner.sleepManuallySetAt ?? sleepFallback.sleepManuallySetAt;
 
   const mergedQuickActionStreaks: Record<string, { count: number; lastDate: string }> = {};
   const allStreakKeys = new Set<string>([
@@ -924,7 +950,7 @@ export function deepMergePlayerStates(
     dailyPillarsByDate: mergedDailyPillars,
     mainStepByDate: mergedMainStep,
     sleepByDate: mergedSleepByDate,
-    sleepManuallySetAt: primary.sleepManuallySetAt ?? secondary.sleepManuallySetAt,
+    sleepManuallySetAt: resolvedSleepManuallySetAt,
     dec1SleepAndFoodApplied: Boolean(
       localState.dec1SleepAndFoodApplied || cloudState.dec1SleepAndFoodApplied
     ),
