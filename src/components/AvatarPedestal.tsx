@@ -51,7 +51,7 @@ import {
   getStreakMultiplier,
   STAT_META,
 } from '../utils/engine';
-import { compressImageFile } from '../utils/imageCompress';
+import { compressImageFile, sanitizePhotoForStorage } from '../utils/imageCompress';
 import {
   buildDailyPlanReportText,
   clearCustomPillarTasks,
@@ -409,6 +409,7 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
   const [reportCopied, setReportCopied] = useState(false);
   const [uploadingProgress, setUploadingProgress] = useState(false);
   const [uploadingItemPhoto, setUploadingItemPhoto] = useState(false);
+  const [photoUploadError, setPhotoUploadError] = useState<string | null>(null);
   const [isAvatarFullscreen, setIsAvatarFullscreen] = useState(false);
   const [pillarsDateKey, setPillarsDateKey] = useState<string>(() => getLocalDateKey());
   const [currentLocalMinutes, setCurrentLocalMinutes] = useState<number>(() =>
@@ -928,10 +929,22 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
     e.target.value = '';
     if (!file) return;
     setUploadingProgress(true);
+    setPhotoUploadError(null);
     try {
-      const compressed = await compressImageFile(file, 960, 0.8);
-      onQuickAddProgressPhoto(compressed.dataUrl);
+      const compressed = await compressImageFile(file, 760, 0.72);
+      const safePhoto = sanitizePhotoForStorage(compressed.dataUrl);
+      if (safePhoto.dropped || !safePhoto.photoDataUrl) {
+        soundEngine.playError();
+        setPhotoUploadError('Фото прогресса слишком тяжёлое для localStorage — выберите более лёгкое изображение.');
+        return;
+      }
+      onQuickAddProgressPhoto(safePhoto.photoDataUrl);
       setSelectedProgressIdx(0);
+    } catch (err) {
+      soundEngine.playError();
+      setPhotoUploadError(
+        err instanceof Error ? err.message : 'Не удалось обработать фото прогресса.'
+      );
     } finally {
       setUploadingProgress(false);
     }
@@ -942,9 +955,21 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
     e.target.value = '';
     if (!file || !featuredEquippedItem) return;
     setUploadingItemPhoto(true);
+    setPhotoUploadError(null);
     try {
-      const compressed = await compressImageFile(file, 900, 0.8);
-      onSetItemPhoto(featuredEquippedItem.id, compressed.dataUrl);
+      const compressed = await compressImageFile(file, 720, 0.7);
+      const safePhoto = sanitizePhotoForStorage(compressed.dataUrl);
+      if (safePhoto.dropped || !safePhoto.photoDataUrl) {
+        soundEngine.playError();
+        setPhotoUploadError('Фото вещи слишком тяжёлое для localStorage — выберите более лёгкое изображение.');
+        return;
+      }
+      onSetItemPhoto(featuredEquippedItem.id, safePhoto.photoDataUrl);
+    } catch (err) {
+      soundEngine.playError();
+      setPhotoUploadError(
+        err instanceof Error ? err.message : 'Не удалось обработать фото вещи.'
+      );
     } finally {
       setUploadingItemPhoto(false);
     }
@@ -1130,6 +1155,20 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
         onChange={handleEquippedItemFileSelected}
         className="hidden"
       />
+
+      {photoUploadError && (
+        <div className="rounded-lg bg-rose-950/60 border border-rose-500/50 px-3 py-2 text-xs text-rose-200 flex items-center justify-between gap-2">
+          <span>{photoUploadError}</span>
+          <button
+            type="button"
+            onClick={() => setPhotoUploadError(null)}
+            className="text-rose-300 hover:text-white shrink-0 font-bold"
+            aria-label="Скрыть ошибку фото"
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       {/* Header Row: Owner Identity + Mobile Collapse Toggle */}
       <div className="flex items-center justify-between gap-2">

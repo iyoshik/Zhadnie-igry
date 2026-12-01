@@ -12,7 +12,11 @@ import {
   TrendingUp,
   Wallet,
 } from 'lucide-react';
-import type { PlayerState } from '../../types/rpg';
+import type {
+  FinanceWeeklyFunnelEntry,
+  FinanceWeeklyFunnelState,
+  PlayerState,
+} from '../../types/rpg';
 import { MIN_PROOF_LENGTH, validateProofText } from '../../utils/engine';
 import { buildFinanceStrategist } from '../../utils/advisors';
 import { soundEngine } from '../../utils/sound';
@@ -21,19 +25,8 @@ const WEEKLY_FUNNEL_STORAGE_KEY = 'rpg_os_finance_funnel_weekly';
 const WEEKLY_TOUCHES_GOAL = 15;
 const WEEKLY_DEMOS_GOAL = 2;
 
-interface WeeklyFunnelEntry {
-  id: string;
-  kind: 'touch' | 'demo';
-  text: string;
-  time: string;
-}
-
-interface WeeklyFunnelState {
-  weekStart: string;
-  touches: number;
-  demos: number;
-  entries: WeeklyFunnelEntry[];
-}
+type WeeklyFunnelEntry = FinanceWeeklyFunnelEntry;
+type WeeklyFunnelState = FinanceWeeklyFunnelState;
 
 function getMondayDateKey(date: Date = new Date()): string {
   const day = date.getDay();
@@ -119,6 +112,7 @@ interface FinanceTabProps {
     weekGoal: number;
     coords: { x: number; y: number };
   }) => void;
+  onSyncWeeklyFunnel?: (funnel: FinanceWeeklyFunnelState) => void;
 }
 
 export const FinanceTab: React.FC<FinanceTabProps> = ({
@@ -130,6 +124,7 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
   onCompleteFinanceQuest,
   onLogOutreachTouch,
   onLogAiMiniDemo,
+  onSyncWeeklyFunnel,
 }) => {
   // Strictly empty defaults — no pre-filled numbers ready for fake clicking
   const [cashInput, setCashInput] = useState('');
@@ -146,10 +141,38 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
 
   const [questProofs, setQuestProofs] = useState<Record<string, string>>({});
 
-  // Weekly No-Call Money Funnel state (auto-resets every Monday)
-  const [funnel, setFunnel] = useState<WeeklyFunnelState>(() => loadWeeklyFunnel());
+  // Weekly No-Call Money Funnel state (auto-resets every Monday, synced with PlayerState)
+  const [funnel, setFunnel] = useState<WeeklyFunnelState>(() => {
+    const localFunnel = loadWeeklyFunnel();
+    const stateFunnel = state.financeWeeklyFunnel;
+    if (stateFunnel && stateFunnel.weekStart === localFunnel.weekStart) {
+      return stateFunnel.touches + stateFunnel.demos > localFunnel.touches + localFunnel.demos
+        ? stateFunnel
+        : localFunnel;
+    }
+    return localFunnel;
+  });
   const [touchTargetInput, setTouchTargetInput] = useState('');
   const [demoBuiltInput, setDemoBuiltInput] = useState('');
+
+  useEffect(() => {
+    const stateFunnel = state.financeWeeklyFunnel;
+    if (!stateFunnel) return;
+    const currentMonday = getMondayDateKey();
+    if (stateFunnel.weekStart !== currentMonday) return;
+    setFunnel((prev) => {
+      if (
+        prev.weekStart !== currentMonday ||
+        stateFunnel.touches > prev.touches ||
+        stateFunnel.demos > prev.demos ||
+        stateFunnel.entries.length > prev.entries.length
+      ) {
+        saveWeeklyFunnel(stateFunnel);
+        return stateFunnel;
+      }
+      return prev;
+    });
+  }, [state.financeWeeklyFunnel]);
 
   useEffect(() => {
     const checkMondayReset = () => {
@@ -193,6 +216,7 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
     };
     setFunnel(nextState);
     saveWeeklyFunnel(nextState);
+    onSyncWeeklyFunnel?.(nextState);
     setTouchTargetInput('');
 
     const rect = e.currentTarget.getBoundingClientRect();
@@ -225,6 +249,7 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
     };
     setFunnel(nextState);
     saveWeeklyFunnel(nextState);
+    onSyncWeeklyFunnel?.(nextState);
     setDemoBuiltInput('');
 
     const rect = e.currentTarget.getBoundingClientRect();
@@ -241,6 +266,7 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
     const fresh = createEmptyWeeklyFunnel(getMondayDateKey());
     setFunnel(fresh);
     saveWeeklyFunnel(fresh);
+    onSyncWeeklyFunnel?.(fresh);
   };
 
   const strategist = buildFinanceStrategist(state);

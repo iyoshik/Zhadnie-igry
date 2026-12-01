@@ -193,8 +193,18 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
     tomorrowStep: string;
     tomorrowDateKey: string;
   } | null>(() => {
+    const tKey = getLocalDateKey();
+    const fromState = state.eveningReviewByDate?.[tKey];
+    if (fromState && typeof fromState.moved === 'string' && typeof fromState.tomorrowStep === 'string') {
+      return {
+        moved: fromState.moved,
+        trigger: fromState.trigger ?? '',
+        tomorrowStep: fromState.tomorrowStep,
+        tomorrowDateKey: fromState.tomorrowDateKey || getTomorrowLocalDateKey(),
+      };
+    }
     try {
-      const raw = localStorage.getItem(`rpg_os_evening_review_${getLocalDateKey()}`);
+      const raw = localStorage.getItem(`rpg_os_evening_review_${tKey}`);
       if (!raw) return null;
       const parsed = JSON.parse(raw) as {
         moved?: string;
@@ -265,6 +275,10 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
       setCustomPillarTasks(loadCustomPillarTasks());
       setTodayMainStep(loadMainStep(tKey));
       setTomorrowMainStepSaved(loadMainStep(tmKey));
+      const stateReview = state.eveningReviewByDate?.[tKey];
+      if (stateReview) {
+        setEveningClosedSummary(stateReview);
+      }
     };
 
     syncDailySnapshots();
@@ -277,6 +291,14 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
       window.removeEventListener('focus', syncDailySnapshots);
     };
   }, []);
+
+  useEffect(() => {
+    const tKey = getLocalDateKey();
+    const stateReview = state.eveningReviewByDate?.[tKey];
+    if (stateReview) {
+      setEveningClosedSummary(stateReview);
+    }
+  }, [state.eveningReviewByDate]);
 
   useEffect(() => {
     if (!medRunning || medSecondsLeft > 0) return;

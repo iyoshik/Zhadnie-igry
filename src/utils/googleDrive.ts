@@ -918,6 +918,29 @@ export function deepMergePlayerStates(
     }
   }
 
+  const mergedEveningReviewByDate = {
+    ...(secondary.eveningReviewByDate ?? {}),
+    ...(primary.eveningReviewByDate ?? {}),
+  };
+
+  const mergedFinanceWeeklyFunnel = (() => {
+    const a = localState.financeWeeklyFunnel;
+    const b = cloudState.financeWeeklyFunnel;
+    if (a && b) {
+      if (a.weekStart > b.weekStart) return a;
+      if (b.weekStart > a.weekStart) return b;
+      const primaryFunnel = localIsNewer ? a : b;
+      const secondaryFunnel = localIsNewer ? b : a;
+      return {
+        weekStart: a.weekStart,
+        touches: Math.max(a.touches, b.touches),
+        demos: Math.max(a.demos, b.demos),
+        entries: mergeById(primaryFunnel.entries ?? [], secondaryFunnel.entries ?? []).slice(0, 12),
+      };
+    }
+    return a ?? b;
+  })();
+
   return {
     ...primary,
     owner: {
@@ -960,6 +983,9 @@ export function deepMergePlayerStates(
     ).slice(0, 100),
     quickActionStreaks: mergedQuickActionStreaks,
     quickActionTodayCounts: mergedQuickActionTodayCounts,
+    eveningReviewByDate:
+      Object.keys(mergedEveningReviewByDate).length > 0 ? mergedEveningReviewByDate : undefined,
+    financeWeeklyFunnel: mergedFinanceWeeklyFunnel,
     customPillarTasks: {
       ...(secondary.customPillarTasks ?? {}),
       ...(primary.customPillarTasks ?? {}),

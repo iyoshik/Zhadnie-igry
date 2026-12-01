@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import type { InventoryItem, ItemRarity, PlayerState, StatKey } from '../../types/rpg';
 import { STAT_META } from '../../utils/engine';
-import { compressImageFile } from '../../utils/imageCompress';
+import { compressImageFile, sanitizePhotoForStorage } from '../../utils/imageCompress';
 
 interface InventoryTabProps {
   state: PlayerState;
@@ -85,15 +85,16 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
 
   const handlePhotoSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
     e.target.value = '';
+    if (!file) return;
 
     setIsScanning(true);
     setScanError(null);
     onPlayScanSound();
 
     try {
-      const compressed = await compressImageFile(file, 1024, 0.82);
+      const compressed = await compressImageFile(file, 800, 0.72);
+      const safePhoto = sanitizePhotoForStorage(compressed.dataUrl);
 
       const response = await fetch('/api/vision/item', {
         method: 'POST',
@@ -137,9 +138,14 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
         owned: true,
         equipped: true,
         bonuses,
-        photoDataUrl: compressed.dataUrl,
+        photoDataUrl: safePhoto.photoDataUrl,
       };
 
+      if (safePhoto.dropped) {
+        setScanError(
+          'Предмет добавлен, но фото превысило безопасный лимит localStorage и не было прикреплено.'
+        );
+      }
       setLastScanned(newItem);
       onAddScannedItem(newItem, {
         x: window.innerWidth / 2,
@@ -157,16 +163,29 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
     const file = e.target.files?.[0];
     const targetId = pendingPhotoItemIdRef.current;
     e.target.value = '';
-    if (!file || !targetId) return;
+    if (!file || !targetId) {
+      pendingPhotoItemIdRef.current = null;
+      return;
+    }
 
     setUploadingItemId(targetId);
     setScanError(null);
     try {
-      const compressed = await compressImageFile(file, 900, 0.8);
-      onSetItemPhoto(targetId, compressed.dataUrl);
-    } catch {
+      const compressed = await compressImageFile(file, 720, 0.7);
+      const safePhoto = sanitizePhotoForStorage(compressed.dataUrl);
+      if (safePhoto.dropped || !safePhoto.photoDataUrl) {
+        onPlayErrorSound();
+        setScanError('Фото слишком тяжёлое даже после сжатия — выберите более лёгкое изображение.');
+        return;
+      }
+      onSetItemPhoto(targetId, safePhoto.photoDataUrl);
+    } catch (err) {
       onPlayErrorSound();
-      setScanError('Не удалось обработать фото вещи. Попробуйте другое изображение.');
+      setScanError(
+        err instanceof Error
+          ? err.message
+          : 'Не удалось обработать фото вещи. Попробуйте другое изображение.'
+      );
     } finally {
       setUploadingItemId(null);
       pendingPhotoItemIdRef.current = null;
@@ -175,12 +194,11 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* Hidden shared input for attaching real photos to existing inventory items */}
+      {/* Hidden shared input for attaching real photos (no capture lock so iPhone allows Gallery & Camera) */}
       <input
         ref={perItemFileInputRef}
         type="file"
         accept="image/*"
-        capture="environment"
         onChange={handlePerItemPhotoChange}
         className="hidden"
       />
@@ -202,7 +220,6 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
               ref={fileInputRef}
               type="file"
               accept="image/*"
-              capture="environment"
               onChange={handlePhotoSelected}
               className="hidden"
             />

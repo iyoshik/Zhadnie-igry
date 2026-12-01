@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -72,6 +72,8 @@ export const QuickActionsPanel: React.FC<QuickActionsPanelProps> = ({
   const [overrideDomain, setOverrideDomain] = useState<QuickActionDomain | null>(null);
   const [overridePolarity, setOverridePolarity] = useState<QuickActionPolarity | null>(null);
   const [lastLoggedBanner, setLastLoggedBanner] = useState<string | null>(null);
+  const [duplicateGuardNotice, setDuplicateGuardNotice] = useState<string | null>(null);
+  const lastSubmitRef = useRef<{ sig: string; at: number } | null>(null);
 
   const todayKey = getLocalDateKey();
 
@@ -136,6 +138,25 @@ export const QuickActionsPanel: React.FC<QuickActionsPanelProps> = ({
     e.preventDefault();
     if (!canSubmit) return;
 
+    const cleanNote = factNote.trim();
+    const submitSig = `${classification.actionKey}|${classification.polarity}|${effectiveTitle}|${cleanNote}`;
+    const nowMs = Date.now();
+    if (
+      lastSubmitRef.current &&
+      lastSubmitRef.current.sig === submitSig &&
+      nowMs - lastSubmitRef.current.at < 1200
+    ) {
+      setDuplicateGuardNotice(
+        'Защита от двойного нажатия: это действие только что записано (подождите секунду для повторного факта).'
+      );
+      window.setTimeout(() => {
+        setDuplicateGuardNotice(null);
+      }, 2200);
+      return;
+    }
+    lastSubmitRef.current = { sig: submitSig, at: nowMs };
+    setDuplicateGuardNotice(null);
+
     const btn = e.currentTarget.querySelector<HTMLButtonElement>('button[type="submit"]');
     const rect = btn?.getBoundingClientRect();
     const coords = rect
@@ -145,7 +166,7 @@ export const QuickActionsPanel: React.FC<QuickActionsPanelProps> = ({
     onLogQuickAction(
       {
         title: effectiveTitle,
-        note: factNote.trim() || undefined,
+        note: cleanNote || undefined,
         classification,
         manualOverride,
       },
@@ -436,9 +457,12 @@ export const QuickActionsPanel: React.FC<QuickActionsPanelProps> = ({
               value={classification.domain}
               onChange={(e) => {
                 const nextDomain = e.target.value as QuickActionDomain;
+                const prevDomain = classification.domain;
                 setOverrideDomain(nextDomain);
-                if (nextDomain === 'distractions_habits' && overridePolarity === null) {
+                if (nextDomain === 'distractions_habits') {
                   setOverridePolarity('negative');
+                } else if (prevDomain === 'distractions_habits') {
+                  setOverridePolarity('positive');
                 }
               }}
               className="w-full min-h-[36px] rounded-lg bg-[#060a14] border border-slate-700 px-2.5 text-xs text-slate-100 focus:outline-none focus:border-[#d4af37]"
@@ -570,6 +594,13 @@ export const QuickActionsPanel: React.FC<QuickActionsPanelProps> = ({
             )}
           </button>
         </div>
+
+        {duplicateGuardNotice && (
+          <div className="rounded-lg bg-amber-950/50 border border-amber-500/45 px-3 py-2 text-xs text-amber-200 flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>{duplicateGuardNotice}</span>
+          </div>
+        )}
 
         {lastLoggedBanner && (
           <div className="rounded-lg bg-emerald-950/45 border border-emerald-500/40 px-3 py-2 text-xs text-emerald-200 flex items-center gap-2">

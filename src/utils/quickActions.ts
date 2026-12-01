@@ -792,6 +792,7 @@ export function applyManualClassificationOverride(
     manualOverride: true,
     classification: {
       ...auto,
+      actionKey: polarityChanged ? `${auto.actionKey}__${polarity}` : auto.actionKey,
       domain,
       polarity,
       category: domainChanged ? meta.defaultCategory : auto.category,

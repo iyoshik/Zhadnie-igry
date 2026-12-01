@@ -47,7 +47,8 @@ import {
   validateProofText,
 } from '../../utils/engine';
 import { analyzeNutritionDay, buildCoachRecommendation } from '../../utils/advisors';
-import { compressImageFile } from '../../utils/imageCompress';
+import { compressImageFile, sanitizePhotoForStorage } from '../../utils/imageCompress';
+import { getLocalDateKey } from '../../utils/pillarsCalendar';
 
 type BenchmarkField = 'pullups' | 'pushups' | 'squats60s';
 
@@ -91,7 +92,7 @@ interface TrainerFoodTabProps {
   ) => void;
   onAddFood: (entry: Omit<FoodEntry, 'id' | 'timestamp'>, coords: { x: number; y: number }) => void;
   onRemoveFood: (id: string) => void;
-  onClearTodayFood: () => void;
+  onClearTodayFood: (dateKey?: string) => void;
   onPlayScanSound: () => void;
   onPlayErrorSound: () => void;
   driveAutoSyncActive?: boolean;
@@ -147,6 +148,9 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
   const [isScanningFood, setIsScanningFood] = useState(false);
   const [foodError, setFoodError] = useState<string | null>(null);
   const [lastScannedNote, setLastScannedNote] = useState<string | null>(null);
+  const [weightPhotoError, setWeightPhotoError] = useState<string | null>(null);
+  const todayDateKey = getLocalDateKey();
+  const [selectedFoodDate, setSelectedFoodDate] = useState<string>(() => getLocalDateKey());
   const [sleepSavedNotice, setSleepSavedNotice] = useState<{
     kind: 'ok' | 'err';
     text: string;
@@ -186,14 +190,38 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
   );
   const sleepInfo = getSleepMultiplier(state.owner.sleepHours);
 
-  const totals = state.foodLog.reduce(
-    (acc, item) => ({
-      calories: acc.calories + item.calories,
-      protein: acc.protein + item.protein,
-      fat: acc.fat + item.fat,
-      carbs: acc.carbs + item.carbs,
-    }),
-    { calories: 0, protein: 0, fat: 0, carbs: 0 }
+  const availableFoodDates = useMemo(() => {
+    const dateSet = new Set<string>([todayDateKey]);
+    for (const item of state.foodLog) {
+      if (item.isoDate && /^\d{4}-\d{2}-\d{2}$/.test(item.isoDate)) {
+        dateSet.add(item.isoDate);
+      }
+    }
+    return Array.from(dateSet).sort((a, b) => b.localeCompare(a)).slice(0, 14);
+  }, [state.foodLog, todayDateKey]);
+
+  const activeFoodDate = availableFoodDates.includes(selectedFoodDate)
+    ? selectedFoodDate
+    : todayDateKey;
+  const isViewingTodayFood = activeFoodDate === todayDateKey;
+
+  const dayFoodLog = useMemo(
+    () => state.foodLog.filter((item) => (item.isoDate || todayDateKey) === activeFoodDate),
+    [state.foodLog, activeFoodDate, todayDateKey]
+  );
+
+  const totals = useMemo(
+    () =>
+      dayFoodLog.reduce(
+        (acc, item) => ({
+          calories: acc.calories + item.calories,
+          protein: acc.protein + item.protein,
+          fat: acc.fat + item.fat,
+          carbs: acc.carbs + item.carbs,
+        }),
+        { calories: 0, protein: 0, fat: 0, carbs: 0 }
+      ),
+    [dayFoodLog]
   );
 
   // Embedded Nutritionist live analysis
@@ -333,11 +361,21 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
     e.target.value = '';
     if (!file) return;
     setIsProcessingWeightPhoto(true);
+    setWeightPhotoError(null);
     try {
-      const compressed = await compressImageFile(file, 900, 0.8);
-      setPendingWeightPhoto(compressed.dataUrl);
-    } catch {
+      const compressed = await compressImageFile(file, 760, 0.72);
+      const safePhoto = sanitizePhotoForStorage(compressed.dataUrl);
+      if (safePhoto.dropped || !safePhoto.photoDataUrl) {
+        onPlayErrorSound();
+        setWeightPhotoError('Фото слишком тяжёлое для localStorage — замер можно сохранить без фото или выбрать другое изображение.');
+        return;
+      }
+      setPendingWeightPhoto(safePhoto.photoDataUrl);
+    } catch (err) {
       onPlayErrorSound();
+      setWeightPhotoError(
+        err instanceof Error ? err.message : 'Не удалось прочитать фото прогресса.'
+      );
     } finally {
       setIsProcessingWeightPhoto(false);
     }
@@ -345,8 +383,8 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
 
   const handleFoodPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
     e.target.value = '';
+    if (!file) return;
 
     setIsScanningFood(true);
     setFoodError(null);
@@ -354,7 +392,8 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
     onPlayScanSound();
 
     try {
-      const compressed = await compressImageFile(file, 960, 0.78);
+      const compressed = await compressImageFile(file, 800, 0.72);
+      const safePhoto = sanitizePhotoForStorage(compressed.dataUrl);
 
       const response = await fetch('/api/vision/food', {
         method: 'POST',
@@ -378,9 +417,13 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
         fat: Math.max(0, Math.round(Number(data.fat) || 0)),
         carbs: Math.max(0, Math.round(Number(data.carbs) || 0)),
         coachNote: typeof data.coachNote === 'string' ? data.coachNote : undefined,
-        photoDataUrl: compressed.dataUrl,
+        photoDataUrl: safePhoto.photoDataUrl,
+        isoDate: activeFoodDate,
       };
 
+      const photoNotice = safePhoto.dropped
+        ? ' · Запись сохранена без тяжёлого фото (защита квоты localStorage)'
+        : '';
       const syncSuffix = driveAutoSyncActive
         ? ' · Сохранено в localStorage и отправлено в greedy-games-rpg-sync.json'
         : ' · Сохранено в localStorage';
@@ -388,7 +431,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
       setLastScannedNote(
         `${entry.name} (${entry.calories} ккал, Б:${entry.protein}г, Ж:${entry.fat}г, У:${entry.carbs}г)${
           entry.coachNote ? `: ${entry.coachNote}` : ''
-        }${syncSuffix}`
+        }${photoNotice}${syncSuffix}`
       );
 
       onAddFood(entry, {
@@ -589,6 +632,19 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
               onChange={handleWeightPhotoSelected}
               className="hidden"
             />
+            {weightPhotoError && (
+              <div className="rounded-md bg-rose-950/60 border border-rose-500/45 px-2.5 py-1.5 text-[11px] text-rose-200 flex items-center justify-between gap-2">
+                <span>{weightPhotoError}</span>
+                <button
+                  type="button"
+                  onClick={() => setWeightPhotoError(null)}
+                  className="text-rose-300 hover:text-white shrink-0 font-bold"
+                  aria-label="Скрыть ошибку фото замера"
+                >
+                  ✕
+                </button>
+              </div>
+            )}
 
             <div className="flex flex-col sm:flex-row gap-2">
               <input
@@ -1625,6 +1681,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                       fat: preset.fat,
                       carbs: preset.carbs,
                       coachNote: preset.note,
+                      isoDate: activeFoodDate,
                     },
                     { x: r.left + r.width / 2, y: r.top }
                   );
@@ -1642,30 +1699,63 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
           </div>
         </div>
 
-        {/* Today's Food Log */}
+        {/* Selected Day's Food Log (scoped strictly by isoDate — never wipes other days) */}
         <div className="space-y-2">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-semibold text-slate-300">
-              Съедено сегодня ({state.foodLog.length})
+              {isViewingTodayFood
+                ? `Съедено сегодня (${dayFoodLog.length})`
+                : `Рацион за ${activeFoodDate.split('-').reverse().join('.')} (${dayFoodLog.length})`}
             </span>
-            {state.foodLog.length > 0 && (
+            {dayFoodLog.length > 0 && (
               <button
                 type="button"
-                onClick={onClearTodayFood}
+                onClick={() => onClearTodayFood(activeFoodDate)}
                 className="text-xs text-slate-400 hover:text-rose-300 underline"
               >
-                Очистить день
+                {isViewingTodayFood
+                  ? 'Очистить сегодня'
+                  : `Очистить ${activeFoodDate.split('-').reverse().join('.')}`}
               </button>
             )}
           </div>
 
-          {state.foodLog.length === 0 ? (
+          {availableFoodDates.length > 1 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {availableFoodDates.map((dk) => {
+                const active = dk === activeFoodDate;
+                const label =
+                  dk === todayDateKey
+                    ? `Сегодня (${dk.slice(8, 10)}.${dk.slice(5, 7)})`
+                    : `${dk.slice(8, 10)}.${dk.slice(5, 7)}.${dk.slice(0, 4)}`;
+                const count = state.foodLog.filter((f) => (f.isoDate || todayDateKey) === dk).length;
+                return (
+                  <button
+                    key={dk}
+                    type="button"
+                    onClick={() => setSelectedFoodDate(dk)}
+                    className={`min-h-[30px] px-2.5 rounded-md text-[11px] font-mono border transition-colors ${
+                      active
+                        ? 'bg-[#d4af37]/20 border-[#f5d77f] text-[#f5d77f] font-bold'
+                        : 'bg-[#060a14]/70 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-600'
+                    }`}
+                  >
+                    {label} ({count})
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {dayFoodLog.length === 0 ? (
             <div className="rounded-lg bg-[#060a14]/60 border border-slate-800/90 p-4 text-center text-xs text-slate-400">
-              Рацион за сегодня пока пуст. Нажмите на быстрый пресет выше или добавьте фото через «Снять фото» / «Из галереи».
+              {isViewingTodayFood
+                ? 'Рацион за сегодня пока пуст. Нажмите на быстрый пресет выше или добавьте фото через «Снять фото» / «Из галереи».'
+                : `За ${activeFoodDate.split('-').reverse().join('.')} записей питания нет.`}
             </div>
           ) : (
             <div className="divide-y divide-slate-800/80 rounded-lg bg-[#060a14]/70 border border-slate-800 px-3">
-              {state.foodLog.map((item) => (
+              {dayFoodLog.map((item) => (
                 <div key={item.id} className="py-2.5 flex items-center justify-between gap-2.5">
                   <div className="flex items-start gap-2.5 min-w-0">
                     {item.photoDataUrl && (

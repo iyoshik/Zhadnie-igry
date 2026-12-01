@@ -17,7 +17,9 @@ import type {
   AvatarMode,
   AvatarViewMode,
   BookItem,
+  EveningReviewSummary,
   EventLogEntry,
+  FinanceWeeklyFunnelState,
   FoodEntry,
   InventoryItem,
   MoodState,
@@ -81,6 +83,7 @@ import {
   VERIFIED_DEC1_DATE_KEY,
 } from './utils/pillarsCalendar';
 import { soundEngine } from './utils/sound';
+import { sanitizePhotoForStorage, savePlayerStateSafely } from './utils/imageCompress';
 import {
   evaluateQuickActionOutcome,
   formatResourceDeltasSummary,
@@ -166,6 +169,29 @@ function mirrorDailyKeysToLocalStorage(st: PlayerState): void {
 
   if (st.customPillarTasks && Object.keys(st.customPillarTasks).length > 0) {
     saveCustomPillarTasks(st.customPillarTasks);
+  }
+
+  if (st.eveningReviewByDate) {
+    for (const [dk, review] of Object.entries(st.eveningReviewByDate)) {
+      if (review && typeof review.moved === 'string' && typeof review.tomorrowStep === 'string') {
+        try {
+          localStorage.setItem(`rpg_os_evening_review_${dk}`, JSON.stringify(review));
+        } catch {
+          // Ignore storage quota/privacy mode failures
+        }
+      }
+    }
+  }
+
+  if (st.financeWeeklyFunnel && st.financeWeeklyFunnel.weekStart) {
+    try {
+      localStorage.setItem(
+        'rpg_os_finance_funnel_weekly',
+        JSON.stringify(st.financeWeeklyFunnel)
+      );
+    } catch {
+      // Ignore storage quota/privacy mode failures
+    }
   }
 }
 
@@ -413,6 +439,67 @@ function mergeWithBaseState(
         ...(parsed.customPillarTasks ?? {}),
       };
 
+  const mergedEveningReviewByDate: Record<string, EveningReviewSummary> = {
+    ...(parsed.eveningReviewByDate ?? {}),
+  };
+  if (hydrateFromLocalStorage) {
+    try {
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const key = localStorage.key(i);
+        if (!key || !key.startsWith('rpg_os_evening_review_')) continue;
+        const dk = key.slice('rpg_os_evening_review_'.length);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(dk) || mergedEveningReviewByDate[dk]) continue;
+        const rawRev = localStorage.getItem(key);
+        if (!rawRev) continue;
+        const parsedRev = JSON.parse(rawRev) as Partial<EveningReviewSummary>;
+        if (
+          parsedRev &&
+          typeof parsedRev.moved === 'string' &&
+          typeof parsedRev.tomorrowStep === 'string'
+        ) {
+          mergedEveningReviewByDate[dk] = {
+            moved: parsedRev.moved,
+            trigger: typeof parsedRev.trigger === 'string' ? parsedRev.trigger : '',
+            tomorrowStep: parsedRev.tomorrowStep,
+            tomorrowDateKey:
+              typeof parsedRev.tomorrowDateKey === 'string' ? parsedRev.tomorrowDateKey : '',
+          };
+        }
+      }
+    } catch {
+      // Ignore restricted storage iteration
+    }
+  }
+
+  let mergedFinanceWeeklyFunnel: FinanceWeeklyFunnelState | undefined = parsed.financeWeeklyFunnel;
+  if (hydrateFromLocalStorage) {
+    try {
+      const rawFunnel = localStorage.getItem('rpg_os_finance_funnel_weekly');
+      if (rawFunnel) {
+        const parsedFunnel = JSON.parse(rawFunnel) as Partial<FinanceWeeklyFunnelState>;
+        if (parsedFunnel && typeof parsedFunnel.weekStart === 'string') {
+          const normalizedFunnel: FinanceWeeklyFunnelState = {
+            weekStart: parsedFunnel.weekStart,
+            touches: typeof parsedFunnel.touches === 'number' ? Math.max(0, parsedFunnel.touches) : 0,
+            demos: typeof parsedFunnel.demos === 'number' ? Math.max(0, parsedFunnel.demos) : 0,
+            entries: Array.isArray(parsedFunnel.entries) ? parsedFunnel.entries.slice(0, 12) : [],
+          };
+          if (
+            !mergedFinanceWeeklyFunnel ||
+            normalizedFunnel.weekStart > mergedFinanceWeeklyFunnel.weekStart ||
+            (normalizedFunnel.weekStart === mergedFinanceWeeklyFunnel.weekStart &&
+              normalizedFunnel.touches + normalizedFunnel.demos >
+                mergedFinanceWeeklyFunnel.touches + mergedFinanceWeeklyFunnel.demos)
+          ) {
+            mergedFinanceWeeklyFunnel = normalizedFunnel;
+          }
+        }
+      }
+    } catch {
+      // Ignore storage read error
+    }
+  }
+
   const merged: PlayerState = {
     ...base,
     ...parsed,
@@ -464,6 +551,9 @@ function mergeWithBaseState(
       parsed.quickActionTodayCounts && typeof parsed.quickActionTodayCounts === 'object'
         ? { ...parsed.quickActionTodayCounts }
         : {},
+    eveningReviewByDate:
+      Object.keys(mergedEveningReviewByDate).length > 0 ? mergedEveningReviewByDate : undefined,
+    financeWeeklyFunnel: mergedFinanceWeeklyFunnel,
     customPillarTasks: mergedCustomPillarTasks,
     lastAutoDifficulty: {
       ...base.lastAutoDifficulty,
@@ -579,6 +669,7 @@ export default function App() {
   const hasMountedRef = useRef(false);
   const storageWriteBlockedRef = useRef(initialBoot.storageWriteBlocked);
   const lastPersistedStateRef = useRef<PlayerState | null>(null);
+  const lastQuickActionSubmitRef = useRef<{ sig: string; at: number } | null>(null);
   const suppressNextAutoSyncRef = useRef(false);
   const autoSyncTimerRef = useRef<number | null>(null);
   const latestStateRef = useRef<PlayerState>(state);
@@ -723,12 +814,18 @@ export default function App() {
     }
 
     if (lastPersistedStateRef.current !== state) {
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      const saveRes = savePlayerStateSafely(STORAGE_KEY, state);
+      if (saveRes.ok) {
         lastPersistedStateRef.current = state;
-      } catch {
+        if (saveRes.quotaFallbackUsed && saveRes.strippedPhotos > 0) {
+          setStorageWarning(
+            `Квота localStorage почти заполнена: чтобы сохранить все текстовые записи дня без потерь, в хранилище пропущены тяжёлые фото (${saveRes.strippedPhotos} шт.). Скачайте JSON-бэкап или синхронизируйтесь с Google Drive.`
+          );
+        }
+      } else {
         setStorageWarning(
-          'Ошибка записи в localStorage (закончилось место или хранилище заблокировано браузером). Прогресс сохранён в памяти текущей вкладки — скачайте JSON-бэкап прямо сейчас.'
+          saveRes.error ??
+            'Ошибка записи в localStorage (закончилось место или хранилище заблокировано браузером). Прогресс сохранён в памяти текущей вкладки — скачайте JSON-бэкап прямо сейчас.'
         );
       }
     }
@@ -1033,6 +1130,18 @@ export default function App() {
       return;
     }
 
+    const cleanNote = payload.note?.trim() ?? '';
+    const submitSig = `${payload.classification.actionKey}|${payload.classification.polarity}|${cleanTitle}|${cleanNote}`;
+    const nowMs = Date.now();
+    if (
+      lastQuickActionSubmitRef.current &&
+      lastQuickActionSubmitRef.current.sig === submitSig &&
+      nowMs - lastQuickActionSubmitRef.current.at < 1200
+    ) {
+      return;
+    }
+    lastQuickActionSubmitRef.current = { sig: submitSig, at: nowMs };
+
     const todayKey = getTodayIso();
     const nowLabel = formatNow();
     const nowIso = new Date().toISOString();
@@ -1200,11 +1309,9 @@ export default function App() {
       };
 
       if (!storageWriteBlockedRef.current) {
-        try {
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(nextState));
+        const saveRes = savePlayerStateSafely(STORAGE_KEY, nextState);
+        if (saveRes.ok) {
           lastPersistedStateRef.current = nextState;
-        } catch {
-          // Autosave effect handles storage warning on quota failure
         }
       }
       return nextState;
@@ -1648,26 +1755,35 @@ export default function App() {
   };
 
   const handleSetItemPhoto = (itemId: string, photoDataUrl: string | undefined) => {
+    const safePhoto = sanitizePhotoForStorage(photoDataUrl);
+    if (safePhoto.dropped) {
+      soundEngine.playError();
+      setStorageWarning(
+        'Фото вещи превышает безопасный лимит localStorage — предмет сохранён без фото.'
+      );
+      return;
+    }
+    const finalPhoto = safePhoto.photoDataUrl;
     soundEngine.playEquip();
     setState((prev) => {
       const target = prev.inventory.find((it) => it.id === itemId);
       return {
         ...prev,
         inventory: prev.inventory.map((it) =>
-          it.id === itemId ? { ...it, photoDataUrl } : it
+          it.id === itemId ? { ...it, photoDataUrl: finalPhoto } : it
         ),
         activeEquippedItemId:
-          photoDataUrl && target?.equipped ? itemId : prev.activeEquippedItemId,
+          finalPhoto && target?.equipped ? itemId : prev.activeEquippedItemId,
         eventLog: target
           ? [
               {
                 id: `ev_photo_${Date.now()}`,
                 timestamp: formatNow(),
                 isoDate: getTodayIso(),
-                title: photoDataUrl
+                title: finalPhoto
                   ? `Фото вещи добавлено: ${target.name}`
                   : `Фото вещи удалено: ${target.name}`,
-                detail: photoDataUrl
+                detail: finalPhoto
                   ? 'Реальное фото привязано к предмету и отображается в центральном блоке при надевании.'
                   : 'Фото удалено; центральный блок честно покажет отсутствие фото.',
                 type: 'item',
@@ -1681,6 +1797,15 @@ export default function App() {
   };
 
   const handleQuickAddProgressPhoto = (photoDataUrl: string) => {
+    const safePhoto = sanitizePhotoForStorage(photoDataUrl);
+    if (safePhoto.dropped || !safePhoto.photoDataUrl) {
+      soundEngine.playError();
+      setStorageWarning(
+        'Фото прогресса превышает безопасный лимит localStorage — выберите более лёгкое изображение.'
+      );
+      return;
+    }
+    const finalPhoto = safePhoto.photoDataUrl;
     soundEngine.playXpGain();
     const todayLabel = formatShortDate();
     const nowLabel = formatNow();
@@ -1691,7 +1816,7 @@ export default function App() {
         nextHistory[existingIdx] = {
           ...nextHistory[existingIdx],
           weightKg: Number(prev.owner.weightKg.toFixed(1)),
-          photoDataUrl,
+          photoDataUrl: finalPhoto,
         };
       } else {
         nextHistory.push({
@@ -1699,7 +1824,7 @@ export default function App() {
           date: todayLabel,
           weightKg: Number(prev.owner.weightKg.toFixed(1)),
           note: 'Фото прогресса из центрального блока',
-          photoDataUrl,
+          photoDataUrl: finalPhoto,
         });
       }
       return {
@@ -1927,12 +2052,20 @@ export default function App() {
       return;
     }
 
+    const safePhoto = sanitizePhotoForStorage(photoDataUrl);
+    const finalPhoto = safePhoto.photoDataUrl;
+    if (safePhoto.dropped) {
+      setStorageWarning(
+        'Замер веса сохранён, но фото превысило безопасный лимит localStorage и не было прикреплено.'
+      );
+    }
+
     soundEngine.playXpGain();
     spawnParticle(
       coords.x,
       coords.y,
       `${weightKg.toFixed(1)} кг`,
-      photoDataUrl ? 'Замер + фото прогресса сохранены' : 'Замер сохранён в график',
+      finalPhoto ? 'Замер + фото прогресса сохранены' : 'Замер сохранён в график',
       'emerald'
     );
     const todayLabel = formatShortDate();
@@ -1947,7 +2080,7 @@ export default function App() {
         weightKg: Number(weightKg.toFixed(1)),
         caloriesLogged: caloriesToday > 0 ? caloriesToday : undefined,
         note: noteCheck.trimmed,
-        photoDataUrl: photoDataUrl ?? prevEntry?.photoDataUrl,
+        photoDataUrl: finalPhoto ?? prevEntry?.photoDataUrl,
       };
       if (existingIdx >= 0) {
         nextHistory[existingIdx] = entry;
@@ -2167,24 +2300,39 @@ export default function App() {
     entry: Omit<FoodEntry, 'id' | 'timestamp'>,
     coords: { x: number; y: number }
   ) => {
+    const safePhoto = sanitizePhotoForStorage(entry.photoDataUrl);
+    const sanitizedEntry: Omit<FoodEntry, 'id' | 'timestamp'> = {
+      ...entry,
+      photoDataUrl: safePhoto.photoDataUrl,
+    };
+    if (safePhoto.dropped) {
+      setStorageWarning(
+        `Запись питания «${entry.name}» сохранена без тяжёлого фото, чтобы не переполнить квоту localStorage.`
+      );
+    }
+
     soundEngine.playXpGain();
     spawnParticle(
       coords.x,
       coords.y,
-      `+${entry.calories} ккал`,
-      `Белок +${entry.protein} г`,
+      `+${sanitizedEntry.calories} ккал`,
+      `Белок +${sanitizedEntry.protein} г`,
       'emerald'
     );
     setState((prev) => {
       const todayKey = getTodayIso();
+      const targetDateKey =
+        sanitizedEntry.isoDate && /^\d{4}-\d{2}-\d{2}$/.test(sanitizedEntry.isoDate)
+          ? sanitizedEntry.isoDate
+          : todayKey;
       const next: PlayerState = {
         ...prev,
         foodLog: [
           {
-            ...entry,
+            ...sanitizedEntry,
             id: `fd_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
             timestamp: new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }),
-            isoDate: todayKey,
+            isoDate: targetDateKey,
           },
           ...prev.foodLog,
         ],
@@ -2192,9 +2340,9 @@ export default function App() {
           {
             id: `ev_${Date.now()}`,
             timestamp: formatNow(),
-            isoDate: todayKey,
-            title: `Питание: ${entry.name}`,
-            detail: `${entry.calories} ккал · Б ${entry.protein}г · Ж ${entry.fat}г · У ${entry.carbs}г`,
+            isoDate: targetDateKey,
+            title: `Питание: ${sanitizedEntry.name}`,
+            detail: `${sanitizedEntry.calories} ккал · Б ${sanitizedEntry.protein}г · Ж ${sanitizedEntry.fat}г · У ${sanitizedEntry.carbs}г`,
             type: 'food',
           },
           ...prev.eventLog.slice(0, 249),
@@ -2202,11 +2350,14 @@ export default function App() {
         lastSavedAt: new Date().toISOString(),
       };
       if (!storageWriteBlockedRef.current) {
-        try {
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+        const saveRes = savePlayerStateSafely(STORAGE_KEY, next);
+        if (saveRes.ok) {
           lastPersistedStateRef.current = next;
-        } catch {
-          // Fallback handled by autosave effect warning
+          if (saveRes.quotaFallbackUsed && saveRes.strippedPhotos > 0) {
+            setStorageWarning(
+              `Запись питания сохранена; ради защиты квоты localStorage пропущены старые тяжёлые фото (${saveRes.strippedPhotos} шт.).`
+            );
+          }
         }
       }
       return next;
@@ -2617,6 +2768,7 @@ export default function App() {
       return;
     }
 
+    const todayKey = getTodayIso();
     const tomorrowKey = getTomorrowLocalDateKey();
     saveMainStep(tomorrowKey, {
       text: tomorrowStep,
@@ -2650,9 +2802,26 @@ export default function App() {
             ...(draft.mainStepByDate ?? {}),
             [tomorrowKey]: { text: tomorrowStep, completed: false },
           },
+          eveningReviewByDate: {
+            ...(draft.eveningReviewByDate ?? {}),
+            [todayKey]: {
+              moved,
+              trigger,
+              tomorrowStep,
+              tomorrowDateKey: tomorrowKey,
+            },
+          },
         }),
       }
     );
+  };
+
+  const handleSyncWeeklyFunnel = (funnel: FinanceWeeklyFunnelState) => {
+    setState((prev) => ({
+      ...prev,
+      financeWeeklyFunnel: funnel,
+      lastSavedAt: new Date().toISOString(),
+    }));
   };
 
   const handleLogPillarToggle = (payload: {
@@ -2825,21 +2994,21 @@ export default function App() {
       // Synchronously update ref + localStorage before any immediate Drive sync (e.g. "Объединить (без потерь)")
       storageWriteBlockedRef.current = false;
       latestStateRef.current = finalState;
-      let persistedOk = true;
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(finalState));
+      const saveRes = savePlayerStateSafely(STORAGE_KEY, finalState);
+      if (saveRes.ok) {
         lastPersistedStateRef.current = finalState;
         mirrorDailyKeysToLocalStorage(finalState);
-      } catch {
-        persistedOk = false;
       }
 
       soundEngine.playLevelUp();
       setState(finalState);
       setStorageWarning(
-        persistedOk
-          ? null
-          : 'Данные загружены в текущую вкладку, но не удалось записать в localStorage (проверьте квоту или доступ хранилища). Скачайте JSON-бэкап прямо сейчас.'
+        !saveRes.ok
+          ? (saveRes.error ??
+              'Данные загружены в текущую вкладку, но не удалось записать в localStorage (проверьте квоту или доступ хранилища). Скачайте JSON-бэкап прямо сейчас.')
+          : saveRes.quotaFallbackUsed && saveRes.strippedPhotos > 0
+            ? `Бэкап восстановлен; чтобы уложиться в квоту localStorage, пропущены тяжёлые фото (${saveRes.strippedPhotos} шт.), все текстовые данные сохранены.`
+            : null
       );
       return { ok: true };
     } catch {
@@ -2863,14 +3032,19 @@ export default function App() {
     merged.lastSavedAt = new Date().toISOString();
     storageWriteBlockedRef.current = false;
     latestStateRef.current = merged;
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+    const saveRes = savePlayerStateSafely(STORAGE_KEY, merged);
+    if (saveRes.ok) {
       lastPersistedStateRef.current = merged;
       mirrorDailyKeysToLocalStorage(merged);
-      setStorageWarning(null);
-    } catch {
       setStorageWarning(
-        'Объединённые данные применены в памяти, но не удалось записать в localStorage (закончилось место или хранилище заблокировано).'
+        saveRes.quotaFallbackUsed && saveRes.strippedPhotos > 0
+          ? `Объединённые данные сохранены; ради квоты localStorage пропущены тяжёлые фото (${saveRes.strippedPhotos} шт.).`
+          : null
+      );
+    } else {
+      setStorageWarning(
+        saveRes.error ??
+          'Объединённые данные применены в памяти, но не удалось записать в localStorage (закончилось место или хранилище заблокировано).'
       );
     }
     suppressNextAutoSyncRef.current = true;
@@ -3295,19 +3469,23 @@ export default function App() {
                     };
                   }
 
-                  let storageSaved = false;
-                  try {
-                    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+                  const saveRes = savePlayerStateSafely(STORAGE_KEY, next);
+                  if (saveRes.ok) {
                     lastPersistedStateRef.current = next;
-                    storageSaved = true;
-                  } catch {
+                    if (saveRes.quotaFallbackUsed && saveRes.strippedPhotos > 0) {
+                      setStorageWarning(
+                        `Сон сохранён; ради квоты localStorage пропущены старые тяжёлые фото (${saveRes.strippedPhotos} шт.).`
+                      );
+                    }
+                  } else {
                     setStorageWarning(
-                      'Ошибка записи в localStorage (закончилось место или хранилище заблокировано браузером). Прогресс сохранён в памяти текущей вкладки — скачайте JSON-бэкап прямо сейчас.'
+                      saveRes.error ??
+                        'Ошибка записи в localStorage (закончилось место или хранилище заблокировано браузером). Прогресс сохранён в памяти текущей вкладки — скачайте JSON-бэкап прямо сейчас.'
                     );
                   }
                   const dailySaved = saveDailySleep(todayKey, exactHours);
 
-                  if (!storageSaved) {
+                  if (!saveRes.ok) {
                     return {
                       ok: false,
                       hours: exactHours,
@@ -3345,13 +3523,27 @@ export default function App() {
                     lastSavedAt: new Date().toISOString(),
                   }));
                 }}
-                onClearTodayFood={() => {
+                onClearTodayFood={(dateKey) => {
                   soundEngine.playClick();
-                  setState((prev) => ({
-                    ...prev,
-                    foodLog: [],
-                    lastSavedAt: new Date().toISOString(),
-                  }));
+                  const todayKey = getTodayIso();
+                  const targetDateKey =
+                    dateKey && /^\d{4}-\d{2}-\d{2}$/.test(dateKey) ? dateKey : todayKey;
+                  setState((prev) => {
+                    const next: PlayerState = {
+                      ...prev,
+                      foodLog: prev.foodLog.filter(
+                        (f) => (f.isoDate || todayKey) !== targetDateKey
+                      ),
+                      lastSavedAt: new Date().toISOString(),
+                    };
+                    if (!storageWriteBlockedRef.current) {
+                      const saveRes = savePlayerStateSafely(STORAGE_KEY, next);
+                      if (saveRes.ok) {
+                        lastPersistedStateRef.current = next;
+                      }
+                    }
+                    return next;
+                  });
                 }}
                 onPlayScanSound={() => soundEngine.playScan()}
                 onPlayErrorSound={() => soundEngine.playError()}
@@ -3369,6 +3561,7 @@ export default function App() {
                 onCompleteFinanceQuest={handleCompleteFinanceQuest}
                 onLogOutreachTouch={handleLogOutreachTouch}
                 onLogAiMiniDemo={handleLogAiMiniDemo}
+                onSyncWeeklyFunnel={handleSyncWeeklyFunnel}
               />
             )}
 

@@ -334,6 +334,27 @@ export interface ActionOutcomeCard {
   beforeAfter?: { label: string; before: string; after: string }[];
 }
 
+export interface EveningReviewSummary {
+  moved: string;
+  trigger: string;
+  tomorrowStep: string;
+  tomorrowDateKey: string;
+}
+
+export interface FinanceWeeklyFunnelEntry {
+  id: string;
+  kind: 'touch' | 'demo';
+  text: string;
+  time: string;
+}
+
+export interface FinanceWeeklyFunnelState {
+  weekStart: string;
+  touches: number;
+  demos: number;
+  entries: FinanceWeeklyFunnelEntry[];
+}
+
 export interface PlayerState {
   version: number;
   owner: {
@@ -423,5 +444,7 @@ export interface PlayerState {
   quickActionLog?: QuickActionRecord[];
   quickActionStreaks?: Record<string, { count: number; lastDate: string }>;
   quickActionTodayCounts?: Record<string, { date: string; count: number }>;
+  eveningReviewByDate?: Record<string, EveningReviewSummary>;
+  financeWeeklyFunnel?: FinanceWeeklyFunnelState;
   lastSavedAt: string;
 }
