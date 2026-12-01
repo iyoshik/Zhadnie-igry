@@ -22,9 +22,12 @@ import type { EventLogEntry, PersonalBeacon, PersonalProfile, PlayerState, StatK
 import { MIN_PROOF_LENGTH, STAT_META, validateProofText } from '../../utils/engine';
 import { buildYoutubeProducerIdeas } from '../../utils/advisors';
 import { GoogleDrivePanel } from '../GoogleDrivePanel';
+import type { DriveAutoSyncInfo } from '../StartupDriveSyncBanner';
 
 interface GoalsLoreTabProps {
   state: PlayerState;
+  driveAutoSyncInfo: DriveAutoSyncInfo;
+  onConfirmSessionAutoSync: (enabled: boolean) => void;
   onUpdatePersonalProfile: (profile: PersonalProfile) => void;
   onUpdateYoutube: (
     subsDelta: number,
@@ -33,15 +36,19 @@ interface GoalsLoreTabProps {
     coords: { x: number; y: number }
   ) => void;
   onExportBackup: () => void;
-  onImportBackup: (jsonText: string) => { ok: boolean; error?: string };
+  onImportBackup: (
+    jsonText: string,
+    options?: { fromDrive?: boolean; fallbackTimestamp?: string; mergeWithLocal?: boolean }
+  ) => { ok: boolean; error?: string };
   onResetToPointA: () => void;
 }
 
-type ChronicleFilter = 'all' | 'pillars' | 'quests' | 'relapse_recovery' | 'other';
+type ChronicleFilter = 'all' | 'pillars' | 'quick_actions' | 'quests' | 'relapse_recovery' | 'other';
 
 const EVENT_TYPE_META: Record<EventLogEntry['type'], { label: string; toneClass: string }> = {
   quest: { label: 'Квест / Действие', toneClass: 'text-[#f5d77f]' },
   pillar_completion: { label: '4 Столпа', toneClass: 'text-[#f5d77f]' },
+  quick_action: { label: 'Быстрый факт', toneClass: 'text-emerald-300' },
   stat: { label: 'Замер / Стат', toneClass: 'text-sky-300' },
   item: { label: 'Экипировка', toneClass: 'text-purple-300' },
   food: { label: 'Питание', toneClass: 'text-emerald-300' },
@@ -54,6 +61,8 @@ const EVENT_TYPE_META: Record<EventLogEntry['type'], { label: string; toneClass:
 
 export const GoalsLoreTab: React.FC<GoalsLoreTabProps> = ({
   state,
+  driveAutoSyncInfo,
+  onConfirmSessionAutoSync,
   onUpdatePersonalProfile,
   onUpdateYoutube,
   onExportBackup,
@@ -176,6 +185,7 @@ export const GoalsLoreTab: React.FC<GoalsLoreTabProps> = ({
   const filteredEvents = state.eventLog.filter((ev) => {
     if (chronicleFilter === 'all') return true;
     if (chronicleFilter === 'pillars') return ev.type === 'pillar_completion';
+    if (chronicleFilter === 'quick_actions') return ev.type === 'quick_action';
     if (chronicleFilter === 'quests') return ev.type === 'quest' || ev.type === 'thought';
     if (chronicleFilter === 'relapse_recovery') {
       return ev.type === 'relapse' || ev.type === 'recovery';
@@ -769,7 +779,12 @@ export const GoalsLoreTab: React.FC<GoalsLoreTabProps> = ({
       </div>
 
       {/* Google Drive Cloud Backup & Files Integration */}
-      <GoogleDrivePanel state={state} onImportBackup={onImportBackup} />
+      <GoogleDrivePanel
+        state={state}
+        autoSyncInfo={driveAutoSyncInfo}
+        onConfirmSessionAutoSync={onConfirmSessionAutoSync}
+        onImportBackup={onImportBackup}
+      />
 
       {/* Backup & Rich Event Chronicle */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
@@ -879,6 +894,7 @@ export const GoalsLoreTab: React.FC<GoalsLoreTabProps> = ({
                 [
                   { id: 'all', label: 'Все' },
                   { id: 'pillars', label: '4 Столпа' },
+                  { id: 'quick_actions', label: 'Быстрые факты' },
                   { id: 'quests', label: 'Квесты' },
                   { id: 'relapse_recovery', label: 'Срывы / Возврат' },
                   { id: 'other', label: 'Финансы и прочее' },
@@ -908,17 +924,42 @@ export const GoalsLoreTab: React.FC<GoalsLoreTabProps> = ({
             ) : (
               filteredEvents.slice(0, 40).map((ev) => {
                 const meta = EVENT_TYPE_META[ev.type] ?? EVENT_TYPE_META.system;
-                const statParts = ev.statDeltas
-                  ? (Object.entries(ev.statDeltas) as [StatKey, number][])
-                      .filter(([, v]) => typeof v === 'number' && v > 0)
-                      .map(([k, v]) => `${STAT_META[k].short} +${v.toFixed(2)}`)
+                const statEntries = ev.statDeltas
+                  ? (Object.entries(ev.statDeltas) as [StatKey, number][]).filter(
+                      ([, v]) => typeof v === 'number' && v !== 0
+                    )
                   : [];
+                const resParts: { text: string; positive: boolean }[] = [];
+                if (ev.resourceDeltas) {
+                  if (typeof ev.resourceDeltas.hp === 'number' && ev.resourceDeltas.hp !== 0) {
+                    resParts.push({
+                      text: `HP ${ev.resourceDeltas.hp > 0 ? '+' : ''}${ev.resourceDeltas.hp}`,
+                      positive: ev.resourceDeltas.hp > 0,
+                    });
+                  }
+                  if (typeof ev.resourceDeltas.mana === 'number' && ev.resourceDeltas.mana !== 0) {
+                    resParts.push({
+                      text: `Mana ${ev.resourceDeltas.mana > 0 ? '+' : ''}${ev.resourceDeltas.mana}`,
+                      positive: ev.resourceDeltas.mana > 0,
+                    });
+                  }
+                  if (typeof ev.resourceDeltas.spirit === 'number' && ev.resourceDeltas.spirit !== 0) {
+                    resParts.push({
+                      text: `Дух ${ev.resourceDeltas.spirit > 0 ? '+' : ''}${ev.resourceDeltas.spirit}`,
+                      positive: ev.resourceDeltas.spirit > 0,
+                    });
+                  }
+                }
+                const isNegativeEvent =
+                  ev.type === 'relapse' ||
+                  statEntries.some(([, v]) => v < 0) ||
+                  resParts.some((r) => !r.positive);
 
                 return (
                   <div
                     key={ev.id}
                     className={`rounded-lg px-3 py-2.5 text-xs space-y-1.5 border ${
-                      ev.type === 'relapse'
+                      isNegativeEvent
                         ? 'bg-rose-950/35 border-rose-500/40'
                         : ev.type === 'recovery'
                           ? 'bg-emerald-950/30 border-emerald-500/35'
@@ -931,16 +972,24 @@ export const GoalsLoreTab: React.FC<GoalsLoreTabProps> = ({
                       <div className="flex items-center gap-2 text-slate-400">
                         <span>{ev.timestamp}</span>
                         <span>·</span>
-                        <span className={`font-sans font-semibold flex items-center gap-1 ${meta.toneClass}`}>
-                          {ev.type === 'relapse' && <AlertTriangle className="w-3 h-3" />}
+                        <span
+                          className={`font-sans font-semibold flex items-center gap-1 ${
+                            isNegativeEvent ? 'text-rose-300' : meta.toneClass
+                          }`}
+                        >
+                          {(ev.type === 'relapse' || isNegativeEvent) && (
+                            <AlertTriangle className="w-3 h-3" />
+                          )}
                           {ev.type === 'recovery' && <ShieldCheck className="w-3 h-3" />}
                           {ev.type === 'pillar_completion' && <CheckCircle2 className="w-3 h-3" />}
-                          <span>{meta.label}</span>
+                          <span>{ev.classificationLabel ?? meta.label}</span>
                         </span>
                       </div>
-                      {typeof ev.xpDelta === 'number' && ev.xpDelta > 0 && (
+                      {typeof ev.xpDelta === 'number' && ev.xpDelta > 0 ? (
                         <span className="text-[#f5d77f] font-bold">+{ev.xpDelta} XP</span>
-                      )}
+                      ) : ev.type === 'quick_action' && ev.xpDelta === 0 ? (
+                        <span className="text-rose-300 font-bold">0 XP</span>
+                      ) : null}
                     </div>
 
                     <div className="font-semibold text-slate-100">{ev.title}</div>
@@ -959,9 +1008,19 @@ export const GoalsLoreTab: React.FC<GoalsLoreTabProps> = ({
                       </div>
                     )}
 
-                    {statParts.length > 0 && (
-                      <div className="font-mono text-[11px] text-sky-300 tabular-nums">
-                        {statParts.join(' · ')}
+                    {(statEntries.length > 0 || resParts.length > 0) && (
+                      <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 font-mono text-[11px] tabular-nums">
+                        {statEntries.map(([k, v]) => (
+                          <span key={k} className={v > 0 ? 'text-sky-300' : 'text-rose-300'}>
+                            {STAT_META[k].short} {v > 0 ? '+' : ''}
+                            {v.toFixed(2)}
+                          </span>
+                        ))}
+                        {resParts.map((r) => (
+                          <span key={r.text} className={r.positive ? 'text-emerald-300' : 'text-rose-200'}>
+                            {r.text}
+                          </span>
+                        ))}
                       </div>
                     )}
                   </div>

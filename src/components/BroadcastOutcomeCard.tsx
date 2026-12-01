@@ -63,20 +63,47 @@ export const BroadcastOutcomeCard: React.FC<BroadcastOutcomeCardProps> = ({
 
   const comparisons = card.beforeAfter && card.beforeAfter.length > 0 ? card.beforeAfter : defaultBeforeAfter;
 
-  const statParts = card.statDeltas
-    ? (Object.entries(card.statDeltas) as [StatKey, number][])
-        .filter(([, v]) => typeof v === 'number' && v > 0)
-        .map(([k, v]) => `${STAT_META[k].short} +${v.toFixed(2)}`)
+  const statEntries = card.statDeltas
+    ? (Object.entries(card.statDeltas) as [StatKey, number][]).filter(
+        ([, v]) => typeof v === 'number' && v !== 0
+      )
     : [];
 
+  const resourceParts: { label: string; positive: boolean }[] = [];
+  if (card.resourceDeltas) {
+    if (typeof card.resourceDeltas.hp === 'number' && card.resourceDeltas.hp !== 0) {
+      resourceParts.push({
+        label: `HP ${card.resourceDeltas.hp > 0 ? '+' : ''}${card.resourceDeltas.hp}`,
+        positive: card.resourceDeltas.hp > 0,
+      });
+    }
+    if (typeof card.resourceDeltas.mana === 'number' && card.resourceDeltas.mana !== 0) {
+      resourceParts.push({
+        label: `Mana ${card.resourceDeltas.mana > 0 ? '+' : ''}${card.resourceDeltas.mana}`,
+        positive: card.resourceDeltas.mana > 0,
+      });
+    }
+    if (typeof card.resourceDeltas.spirit === 'number' && card.resourceDeltas.spirit !== 0) {
+      resourceParts.push({
+        label: `Дух ${card.resourceDeltas.spirit > 0 ? '+' : ''}${card.resourceDeltas.spirit}`,
+        positive: card.resourceDeltas.spirit > 0,
+      });
+    }
+  }
+
   const isRelapse = card.kind === 'relapse';
+  const isNegativeQuick =
+    card.kind === 'quick_action' &&
+    card.xpDelta <= 0 &&
+    (statEntries.some(([, v]) => v < 0) || resourceParts.some((r) => !r.positive));
   const isRecovery = card.kind === 'recovery';
 
-  const borderTone = isRelapse
-    ? 'border-rose-500/75 bg-rose-950/35'
-    : isRecovery
-      ? 'border-emerald-400/70 bg-emerald-950/30'
-      : 'border-[#f5d77f]/75 bg-[#070c19]';
+  const borderTone =
+    isRelapse || isNegativeQuick
+      ? 'border-rose-500/75 bg-rose-950/35'
+      : isRecovery
+        ? 'border-emerald-400/70 bg-emerald-950/30'
+        : 'border-[#f5d77f]/75 bg-[#070c19]';
 
   return (
     <section
@@ -154,6 +181,14 @@ export const BroadcastOutcomeCard: React.FC<BroadcastOutcomeCardProps> = ({
               <div className="text-2xl sm:text-3xl font-extrabold text-rose-400">0.75×</div>
               <div className="text-[11px] text-slate-300">XP и Хроника целы</div>
             </>
+          ) : isNegativeQuick ? (
+            <>
+              <div className="text-[11px] uppercase text-rose-300 font-sans font-semibold">
+                Вредная привычка
+              </div>
+              <div className="text-2xl sm:text-3xl font-extrabold text-rose-400">0 XP</div>
+              <div className="text-[11px] text-slate-300">Без наград · честный учёт</div>
+            </>
           ) : (
             <>
               <div className="text-[11px] uppercase text-slate-400 font-sans">Зачислено</div>
@@ -168,11 +203,25 @@ export const BroadcastOutcomeCard: React.FC<BroadcastOutcomeCardProps> = ({
         </div>
       </div>
 
-      {statParts.length > 0 && (
-        <div className="pb-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs sm:text-sm font-mono font-bold text-sky-300 tabular-nums">
-          {statParts.map((s) => (
-            <span key={s}>{s}</span>
+      {(statEntries.length > 0 || resourceParts.length > 0) && (
+        <div className="pb-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs sm:text-sm font-mono font-bold tabular-nums">
+          {statEntries.map(([k, v]) => (
+            <span key={k} className={v > 0 ? 'text-sky-300' : 'text-rose-300'}>
+              {STAT_META[k].short} {v > 0 ? '+' : ''}
+              {v.toFixed(2)}
+            </span>
           ))}
+          {resourceParts.map((r) => (
+            <span key={r.label} className={r.positive ? 'text-emerald-300' : 'text-rose-200'}>
+              {r.label}
+            </span>
+          ))}
+        </div>
+      )}
+
+      {card.formulaText && (
+        <div className="pb-3 font-mono text-[11px] text-slate-400 leading-snug break-words">
+          {card.formulaText}
         </div>
       )}
 

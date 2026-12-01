@@ -3,22 +3,38 @@ import {
   AlertCircle,
   BookOpen,
   Briefcase,
+  Check,
   CheckCircle2,
   Cpu,
+  Edit3,
+  FileText,
   Plus,
-  RotateCcw,
   Sparkles,
   TrendingUp,
 } from 'lucide-react';
-import type { BookItem, PlayerState, ProfessionSkill, StatKey } from '../../types/rpg';
+import type {
+  BookItem,
+  BookStatus,
+  PlayerState,
+  ProfessionSkill,
+  StatKey,
+} from '../../types/rpg';
 import {
+  BOOK_STATUS_META,
   calculateActionScore,
   calculateFocusAutoC,
   MIN_PROOF_LENGTH,
+  resolveBookStatus,
   STAT_META,
   validateProofText,
 } from '../../utils/engine';
 import { buildSkillMentorAdvice } from '../../utils/advisors';
+
+export interface BookUpdatePayload {
+  status: BookStatus;
+  progress: number;
+  takeaway: string;
+}
 
 interface ProfessionBooksTabProps {
   state: PlayerState;
@@ -28,25 +44,33 @@ interface ProfessionBooksTabProps {
     proofText: string,
     coords: { x: number; y: number }
   ) => void;
-  onUpdateBookProgress: (
+  onSaveBookState: (
     bookId: string,
-    progress: number,
-    proofText: string,
+    payload: BookUpdatePayload,
     coords: { x: number; y: number }
   ) => void;
-  onToggleBookCompleted: (
-    bookId: string,
-    proofText: string,
-    coords: { x: number; y: number }
-  ) => void;
-  onAddBook: (book: Omit<BookItem, 'id' | 'progress' | 'completed'>) => void;
+  onAddBook: (book: Omit<BookItem, 'id' | 'status' | 'progress' | 'completed'>) => void;
+}
+
+const BOOK_STATUS_ORDER: BookStatus[] = ['not_started', 'summary', 'in_progress', 'completed'];
+
+function getStatusBadgeClasses(status: BookStatus): string {
+  switch (status) {
+    case 'completed':
+      return 'bg-emerald-950/60 border-emerald-400/50 text-emerald-200';
+    case 'in_progress':
+      return 'bg-[#d4af37]/15 border-[#d4af37]/50 text-[#f5d77f]';
+    case 'summary':
+      return 'bg-sky-950/60 border-sky-400/50 text-sky-200';
+    default:
+      return 'bg-slate-900/80 border-slate-700 text-slate-300';
+  }
 }
 
 export const ProfessionBooksTab: React.FC<ProfessionBooksTabProps> = ({
   state,
   onTrainSkill,
-  onUpdateBookProgress,
-  onToggleBookCompleted,
+  onSaveBookState,
   onAddBook,
 }) => {
   const [showAddBook, setShowAddBook] = useState(false);
@@ -61,11 +85,15 @@ export const ProfessionBooksTab: React.FC<ProfessionBooksTabProps> = ({
   const [skillMinutes, setSkillMinutes] = useState<Record<string, string>>({});
   const [skillProofs, setSkillProofs] = useState<Record<string, string>>({});
 
-  // Proof-of-action drafts for books/articles
+  // Honest drafts for books/articles (status, progress, takeaway)
+  const [bookDraftStatus, setBookDraftStatus] = useState<Record<string, BookStatus>>({});
   const [bookDraftProgress, setBookDraftProgress] = useState<Record<string, number>>({});
-  const [bookProofs, setBookProofs] = useState<Record<string, string>>({});
+  const [bookDraftTakeaway, setBookDraftTakeaway] = useState<Record<string, string>>({});
+  const [editingCompletedId, setEditingCompletedId] = useState<Record<string, boolean>>({});
+  const [savedNoticeId, setSavedNoticeId] = useState<string | null>(null);
 
-  const completedBooks = state.books.filter((b) => b.completed).length;
+  const completedBooks = state.books.filter((b) => resolveBookStatus(b) === 'completed').length;
+  const summaryBooks = state.books.filter((b) => resolveBookStatus(b) === 'summary').length;
   const totalSkillLevels = state.profession.skills.reduce((sum, s) => sum + s.level, 0);
   const mentor = buildSkillMentorAdvice(state);
 
@@ -90,6 +118,31 @@ export const ProfessionBooksTab: React.FC<ProfessionBooksTabProps> = ({
     setAuthor('');
     setTakeaway('');
     setShowAddBook(false);
+  };
+
+  const handleSelectBookStatus = (book: BookItem, nextStatus: BookStatus) => {
+    const currentProgress = bookDraftProgress[book.id] ?? book.progress;
+    setBookDraftStatus((prev) => ({ ...prev, [book.id]: nextStatus }));
+
+    if (nextStatus === 'not_started') {
+      setBookDraftProgress((prev) => ({ ...prev, [book.id]: 0 }));
+    } else if (nextStatus === 'completed') {
+      setBookDraftProgress((prev) => ({ ...prev, [book.id]: 100 }));
+    } else if (nextStatus === 'summary') {
+      // Listening to a summary or reading notes NEVER inflates full-book progress to 60% or 100%
+      const safeFullProgress = currentProgress >= 100 ? 0 : currentProgress;
+      setBookDraftProgress((prev) => ({ ...prev, [book.id]: safeFullProgress }));
+    } else if (nextStatus === 'in_progress') {
+      const safeInProgress = currentProgress >= 100 ? 0 : currentProgress;
+      setBookDraftProgress((prev) => ({ ...prev, [book.id]: safeInProgress }));
+    }
+  };
+
+  const triggerSavedNotice = (bookId: string) => {
+    setSavedNoticeId(bookId);
+    window.setTimeout(() => {
+      setSavedNoticeId((curr) => (curr === bookId ? null : curr));
+    }, 2500);
   };
 
   return (
@@ -138,7 +191,8 @@ export const ProfessionBooksTab: React.FC<ProfessionBooksTabProps> = ({
           {state.profession.skills.map((skill) => {
             const pct = Math.min(100, Math.round((skill.xp / skill.maxXp) * 100));
             const rawMinutes = skillMinutes[skill.id] ?? '';
-            const parsedMinutes = rawMinutes.trim() === '' ? 0 : Math.max(0, Math.round(Number(rawMinutes) || 0));
+            const parsedMinutes =
+              rawMinutes.trim() === '' ? 0 : Math.max(0, Math.round(Number(rawMinutes) || 0));
             const proofText = skillProofs[skill.id] ?? '';
             const proofCheck = validateProofText(proofText);
             const autoResult = calculateFocusAutoC(parsedMinutes);
@@ -147,7 +201,8 @@ export const ProfessionBooksTab: React.FC<ProfessionBooksTabProps> = ({
 
             const missingReasons: string[] = [];
             if (parsedMinutes <= 0) missingReasons.push('введите минуты (> 0)');
-            if (!proofCheck.valid) missingReasons.push(`факт/артефакт (ещё ${proofCheck.remaining} симв.)`);
+            if (!proofCheck.valid)
+              missingReasons.push(`факт/артефакт (ещё ${proofCheck.remaining} симв.)`);
 
             return (
               <div
@@ -258,16 +313,17 @@ export const ProfessionBooksTab: React.FC<ProfessionBooksTabProps> = ({
         </div>
       </div>
 
-      {/* Books & Articles Library */}
+      {/* Books & Articles Library — Honest Tracking */}
       <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="font-display text-xl font-bold text-[#f5d77f] flex items-center gap-2">
               <BookOpen className="w-5 h-5 text-[#d4af37]" />
-              Книги и Статьи (Системные баффы)
+              Книги и Статьи (Честный учёт и баффы)
             </h3>
             <p className="text-xs text-slate-400">
-              Обновление прогресса и завершение источника требуют реального вывода или конспекта · Прочитано: {completedBooks}/{state.books.length}
+              Прочитано полностью: {completedBooks}/{state.books.length}
+              {summaryBooks > 0 ? ` · Конспектов: ${summaryBooks}` : ''} · Конспект даёт XP, а постоянные баффы статов открываются только после полного прочтения
             </p>
           </div>
           <button
@@ -310,7 +366,7 @@ export const ProfessionBooksTab: React.FC<ProfessionBooksTabProps> = ({
                 className="min-h-[42px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-xs text-slate-100"
               >
                 <option value="book">Книга</option>
-                <option value="article">Статья / Конспект</option>
+                <option value="article">Статья / Методичка</option>
               </select>
               <select
                 value={statA}
@@ -350,7 +406,9 @@ export const ProfessionBooksTab: React.FC<ProfessionBooksTabProps> = ({
                   Укажите название и цель чтения (мин. {MIN_PROOF_LENGTH} симв.)
                 </span>
               ) : (
-                <span className="text-[11px] text-emerald-300">Готово к добавлению</span>
+                <span className="text-[11px] text-emerald-300">
+                  Добавится со статусом «Не начато» и прогрессом 0%
+                </span>
               )}
               <div className="flex justify-end gap-2">
                 <button
@@ -374,134 +432,279 @@ export const ProfessionBooksTab: React.FC<ProfessionBooksTabProps> = ({
 
         <div className="divide-y divide-slate-800/80">
           {state.books.map((book) => {
+            const savedStatus = resolveBookStatus(book);
             const bonusEntries = Object.entries(book.bonuses) as [StatKey, number][];
-            const draftPct = bookDraftProgress[book.id] ?? book.progress;
-            const proofVal = bookProofs[book.id] ?? '';
-            const proofCheck = validateProofText(proofVal);
-            const progressChanged = draftPct !== book.progress && draftPct > 0;
-            const canSaveProgress = progressChanged && proofCheck.valid;
-            const canCompleteBook = proofCheck.valid;
+            const draftStatus = bookDraftStatus[book.id] ?? savedStatus;
+            const draftPct =
+              draftStatus === 'not_started'
+                ? 0
+                : draftStatus === 'completed'
+                  ? 100
+                  : (bookDraftProgress[book.id] ?? book.progress);
+            const draftTakeaway = bookDraftTakeaway[book.id] ?? book.takeaway;
+            const proofCheck = validateProofText(draftTakeaway);
+
+            const hasChanges =
+              draftStatus !== savedStatus ||
+              draftPct !== book.progress ||
+              draftTakeaway.trim() !== book.takeaway.trim();
+
+            const needsTakeawayValidation = draftStatus !== 'not_started';
+            const canSave = hasChanges && (!needsTakeawayValidation || proofCheck.valid);
+
+            const isCompletedCollapsed =
+              savedStatus === 'completed' && !editingCompletedId[book.id];
+            const showSavedBadge = savedNoticeId === book.id;
 
             return (
               <div key={book.id} className="py-4 first:pt-1 last:pb-1 space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5">
-                  <div className="min-w-0 space-y-1">
-                    <div className="text-[11px] text-slate-400">
-                      {book.kind === 'book' ? 'Книга' : 'Статья'} · {book.author} ·{' '}
-                      <span className={book.completed ? 'text-emerald-300 font-semibold' : 'text-slate-300'}>
-                        {book.completed ? 'Бонус активен (100%)' : `Зафиксировано ${book.progress}%`}
+                  <div className="min-w-0 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
+                      <span>
+                        {book.kind === 'book' ? 'Книга' : 'Статья'} · {book.author}
                       </span>
+                      <span
+                        className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${getStatusBadgeClasses(
+                          savedStatus
+                        )}`}
+                      >
+                        {BOOK_STATUS_META[savedStatus].label}
+                        {savedStatus === 'in_progress' ? ` · ${book.progress}%` : ''}
+                        {savedStatus === 'completed' ? ' · 100%' : ''}
+                        {savedStatus === 'not_started' ? ' · 0%' : ''}
+                        {savedStatus === 'summary' && book.progress > 0
+                          ? ` · оригинал ${book.progress}%`
+                          : ''}
+                      </span>
+                      {showSavedBadge && (
+                        <span className="inline-flex items-center gap-1 text-emerald-300 font-semibold">
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Сохранено</span>
+                        </span>
+                      )}
                     </div>
+
                     <h4 className="text-sm sm:text-base font-bold text-slate-100">{book.title}</h4>
-                    <p className="text-xs text-slate-400 leading-relaxed">{book.takeaway}</p>
-                    <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs font-mono tabular-nums text-sky-300 pt-0.5">
+                    <p className="text-xs text-slate-300/90 leading-relaxed">{book.takeaway}</p>
+
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-mono tabular-nums pt-0.5">
                       {bonusEntries.map(([st, val]) => (
-                        <span key={st}>
+                        <span
+                          key={st}
+                          className={
+                            savedStatus === 'completed'
+                              ? 'text-emerald-300 font-semibold'
+                              : 'text-slate-400'
+                          }
+                        >
                           {STAT_META[st].label} +{val}
                         </span>
                       ))}
+                      <span className="font-sans text-[11px] text-slate-400">
+                        {savedStatus === 'completed'
+                          ? '· Бафф активен'
+                          : savedStatus === 'summary'
+                            ? '· Конспект (только XP; бафф откроется при полном прочтении)'
+                            : '· Бафф откроется при статусе «Прочитано полностью»'}
+                      </span>
                     </div>
                   </div>
 
-                  {book.completed && (
+                  {savedStatus === 'completed' && (
                     <button
                       type="button"
-                      onClick={(e) => {
-                        const rect = e.currentTarget.getBoundingClientRect();
-                        onToggleBookCompleted(book.id, '', {
-                          x: rect.left + rect.width / 2,
-                          y: rect.top,
-                        });
-                      }}
-                      className="btn-3d-navy min-h-[40px] px-3 rounded-lg text-xs text-slate-300 flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap"
+                      onClick={() =>
+                        setEditingCompletedId((prev) => ({
+                          ...prev,
+                          [book.id]: !prev[book.id],
+                        }))
+                      }
+                      className="btn-3d-navy min-h-[38px] px-3 rounded-lg text-xs text-slate-200 flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap"
                     >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      <span>Вернуть в чтение</span>
+                      <Edit3 className="w-3.5 h-3.5" />
+                      <span>{isCompletedCollapsed ? 'Изменить статус' : 'Свернуть'}</span>
                     </button>
                   )}
                 </div>
 
-                {!book.completed && (
-                  <div className="rounded-lg bg-[#060a14]/75 border border-slate-800/90 p-3 space-y-2.5">
-                    <div className="flex items-center gap-3">
-                      <span className="text-[11px] text-slate-400 shrink-0">Новый %:</span>
-                      <input
-                        type="range"
-                        min={0}
-                        max={100}
-                        step={5}
-                        value={draftPct}
-                        onChange={(e) =>
-                          setBookDraftProgress((prev) => ({
-                            ...prev,
-                            [book.id]: Number(e.target.value),
-                          }))
-                        }
-                        className="deco-slider flex-1"
-                        aria-label={`Прогресс чтения ${book.title}`}
-                      />
-                      <span className="font-mono text-xs text-[#f5d77f] font-bold tabular-nums w-10 text-right">
-                        {draftPct}%
-                      </span>
+                {!isCompletedCollapsed && (
+                  <div className="rounded-lg bg-[#060a14]/75 border border-slate-800/90 p-3 space-y-3">
+                    {/* Explicit 4-Format / Status Selector */}
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] text-slate-400 font-medium">
+                        Формат / статус изучения:
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                        {BOOK_STATUS_ORDER.map((statusOption) => {
+                          const active = draftStatus === statusOption;
+                          return (
+                            <button
+                              key={statusOption}
+                              type="button"
+                              onClick={() => handleSelectBookStatus(book, statusOption)}
+                              className={`min-h-[36px] px-2.5 py-1.5 rounded-lg border text-[11px] font-medium text-left sm:text-center transition-colors ${
+                                active
+                                  ? statusOption === 'completed'
+                                    ? 'bg-emerald-500/20 border-emerald-400/70 text-emerald-200 font-semibold'
+                                    : statusOption === 'summary'
+                                      ? 'bg-sky-500/20 border-sky-400/70 text-sky-200 font-semibold'
+                                      : statusOption === 'in_progress'
+                                        ? 'bg-[#d4af37]/20 border-[#f5d77f]/70 text-[#f5d77f] font-semibold'
+                                        : 'bg-slate-800 border-slate-500 text-slate-100 font-semibold'
+                                  : 'bg-[#0b1326]/70 border-slate-800 text-slate-400 hover:text-slate-200'
+                              }`}
+                            >
+                              {BOOK_STATUS_META[statusOption].shortLabel}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
 
-                    <input
-                      type="text"
-                      value={proofVal}
-                      onChange={(e) =>
-                        setBookProofs((prev) => ({ ...prev, [book.id]: e.target.value }))
-                      }
-                      placeholder={`Ключевой тезис / что внедрю на практике (мин. ${MIN_PROOF_LENGTH} симв.)`}
-                      className="w-full min-h-[40px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
-                      aria-label={`Вывод по ${book.title}`}
-                    />
-
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={!canSaveProgress}
-                        onClick={(e) => {
-                          if (!canSaveProgress) return;
-                          const rect = e.currentTarget.getBoundingClientRect();
-                          const coords = { x: rect.left + rect.width / 2, y: rect.top };
-                          if (draftPct >= 100) {
-                            onToggleBookCompleted(book.id, proofCheck.trimmed, coords);
-                          } else {
-                            onUpdateBookProgress(book.id, draftPct, proofCheck.trimmed, coords);
+                    {/* Progress Slider — strictly honest per format */}
+                    {draftStatus === 'in_progress' && (
+                      <div className="flex items-center gap-3">
+                        <span className="text-[11px] text-slate-400 shrink-0">
+                          Прогресс чтения:
+                        </span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={95}
+                          step={5}
+                          value={Math.min(95, draftPct)}
+                          onChange={(e) =>
+                            setBookDraftProgress((prev) => ({
+                              ...prev,
+                              [book.id]: Number(e.target.value),
+                            }))
                           }
-                          setBookProofs((prev) => ({ ...prev, [book.id]: '' }));
-                        }}
-                        className="btn-3d-navy min-h-[40px] px-3 rounded-lg text-xs text-slate-100 disabled:opacity-45 disabled:cursor-not-allowed"
-                      >
-                        Сохранить прогресс ({draftPct}%)
-                      </button>
-
-                      <button
-                        type="button"
-                        disabled={!canCompleteBook}
-                        onClick={(e) => {
-                          if (!canCompleteBook) return;
-                          const rect = e.currentTarget.getBoundingClientRect();
-                          onToggleBookCompleted(book.id, proofCheck.trimmed, {
-                            x: rect.left + rect.width / 2,
-                            y: rect.top,
-                          });
-                          setBookProofs((prev) => ({ ...prev, [book.id]: '' }));
-                          setBookDraftProgress((prev) => ({ ...prev, [book.id]: 100 }));
-                        }}
-                        className="btn-3d-gold min-h-[40px] px-3.5 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed"
-                      >
-                        <CheckCircle2 className="w-4 h-4" />
-                        <span>Завершить и активировать бафф</span>
-                      </button>
-                    </div>
-
-                    {!proofCheck.valid && (
-                      <div className="text-[11px] text-amber-300/90 flex items-center gap-1">
-                        <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                        <span>{proofCheck.reason} — без вывода прогресс и бафф не засчитываются</span>
+                          className="deco-slider flex-1"
+                          aria-label={`Прогресс чтения ${book.title}`}
+                        />
+                        <span className="font-mono text-xs text-[#f5d77f] font-bold tabular-nums w-10 text-right">
+                          {Math.min(95, draftPct)}%
+                        </span>
                       </div>
                     )}
+
+                    {draftStatus === 'summary' && (
+                      <div className="rounded-md bg-sky-950/35 border border-sky-500/30 px-2.5 py-2 text-[11px] text-sky-200 flex items-start gap-2">
+                        <FileText className="w-3.5 h-3.5 text-sky-300 shrink-0 mt-0.5" />
+                        <span>
+                          Краткое содержание / конспект учитывается отдельно (прогресс полного текста остаётся{' '}
+                          <strong className="font-mono">{draftPct}%</strong>). При сохранении вывода начисляется XP, а баффы статов откроются после полного прочтения.
+                        </span>
+                      </div>
+                    )}
+
+                    {/* Takeaway / Practical Proof Input */}
+                    <div className="space-y-1">
+                      <label
+                        htmlFor={`book-takeaway-${book.id}`}
+                        className="text-[11px] text-slate-400 block"
+                      >
+                        Практический вывод / конспект:
+                      </label>
+                      <input
+                        id={`book-takeaway-${book.id}`}
+                        type="text"
+                        value={draftTakeaway}
+                        onChange={(e) =>
+                          setBookDraftTakeaway((prev) => ({
+                            ...prev,
+                            [book.id]: e.target.value,
+                          }))
+                        }
+                        placeholder={`Ключевой тезис / что внедрю на практике (мин. ${MIN_PROOF_LENGTH} симв.)`}
+                        className="w-full min-h-[40px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-[11px] text-slate-400">
+                        {needsTakeawayValidation && !proofCheck.valid ? (
+                          <span className="text-amber-300/90 inline-flex items-center gap-1">
+                            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                            <span>{proofCheck.reason}</span>
+                          </span>
+                        ) : !hasChanges ? (
+                          <span>Измените статус, прогресс или вывод, чтобы сохранить</span>
+                        ) : draftStatus === 'completed' ? (
+                          <span className="text-emerald-300">
+                            Зафиксирует 100%, начислит XP и активирует постоянный бафф статов
+                          </span>
+                        ) : draftStatus === 'summary' ? (
+                          <span className="text-sky-300">
+                            Сохранит формат «Конспект» (без накрутки %) и начислит XP
+                          </span>
+                        ) : draftStatus === 'not_started' ? (
+                          <span>Сбросит источник в «Не начато» (0%)</span>
+                        ) : (
+                          <span className="text-[#f5d77f]">
+                            Сохранит прогресс {draftPct}% и обновит вывод
+                          </span>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={!canSave}
+                        onClick={(e) => {
+                          if (!canSave) return;
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          const coords = { x: rect.left + rect.width / 2, y: rect.top };
+                          const finalProgress =
+                            draftStatus === 'not_started'
+                              ? 0
+                              : draftStatus === 'completed'
+                                ? 100
+                                : Math.min(95, Math.max(0, draftPct));
+
+                          onSaveBookState(
+                            book.id,
+                            {
+                              status: draftStatus,
+                              progress: finalProgress,
+                              takeaway: draftTakeaway.trim(),
+                            },
+                            coords
+                          );
+
+                          // Clear local draft overrides so the card reflects persisted state directly
+                          setBookDraftStatus((prev) => {
+                            const next = { ...prev };
+                            delete next[book.id];
+                            return next;
+                          });
+                          setBookDraftProgress((prev) => {
+                            const next = { ...prev };
+                            delete next[book.id];
+                            return next;
+                          });
+                          setBookDraftTakeaway((prev) => {
+                            const next = { ...prev };
+                            delete next[book.id];
+                            return next;
+                          });
+                          if (draftStatus === 'completed') {
+                            setEditingCompletedId((prev) => ({ ...prev, [book.id]: false }));
+                          }
+                          triggerSavedNotice(book.id);
+                        }}
+                        className={`min-h-[40px] px-4 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed ${
+                          draftStatus === 'completed' ? 'btn-3d-gold' : 'btn-3d-navy text-[#f5d77f]'
+                        }`}
+                      >
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span>
+                          {draftStatus === 'completed'
+                            ? 'Сохранить (100% + бафф)'
+                            : 'Сохранить статус и вывод'}
+                        </span>
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>

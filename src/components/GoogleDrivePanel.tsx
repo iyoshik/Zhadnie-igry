@@ -14,13 +14,16 @@ import {
   LogOut,
   RefreshCw,
   Search,
+  ShieldCheck,
   Trash2,
   X,
 } from 'lucide-react';
 import type { PlayerState } from '../types/rpg';
 import {
+  compareLocalVsDriveTimestamps,
   deleteDriveFile,
   downloadDriveFileText,
+  DRIVE_AUTH_EVENT,
   DRIVE_BACKUP_FOLDER_NAME,
   DRIVE_SYNC_FILENAME,
   DriveAuthExpiredError,
@@ -35,17 +38,23 @@ import {
   loadDriveSyncMeta,
   logoutGoogle,
   saveDriveStartupSyncEnabled,
-  saveDriveSyncMeta,
   updateDriveFileContent,
+  updateDriveSyncMeta,
   uploadJsonBackupToDrive,
   type DriveFileItem,
   type DriveSyncMeta,
 } from '../utils/googleDrive';
+import type { DriveAutoSyncInfo } from './StartupDriveSyncBanner';
 import { soundEngine } from '../utils/sound';
 
 interface GoogleDrivePanelProps {
   state: PlayerState;
-  onImportBackup: (jsonText: string) => { ok: boolean; error?: string };
+  autoSyncInfo: DriveAutoSyncInfo;
+  onConfirmSessionAutoSync: (enabled: boolean) => void;
+  onImportBackup: (
+    jsonText: string,
+    options?: { fromDrive?: boolean; fallbackTimestamp?: string; mergeWithLocal?: boolean }
+  ) => { ok: boolean; error?: string };
 }
 
 type FilterMode = 'folder' | 'backups' | 'all';
@@ -67,6 +76,9 @@ type PendingConfirmation =
   | {
       kind: 'restore';
       file: DriveFileItem;
+    }
+  | {
+      kind: 'confirm_autosync';
     };
 
 function formatFileSize(bytesStr?: string): string {
@@ -107,10 +119,13 @@ function buildTimestampedBackupName(): string {
 
 export const GoogleDrivePanel: React.FC<GoogleDrivePanelProps> = ({
   state,
+  autoSyncInfo,
+  onConfirmSessionAutoSync,
   onImportBackup,
 }) => {
   const [needsAuth, setNeedsAuth] = useState(true);
   const [user, setUser] = useState<User | null>(null);
+  const [persistedUser, setPersistedUser] = useState<User | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
 
@@ -132,15 +147,17 @@ export const GoogleDrivePanel: React.FC<GoogleDrivePanelProps> = ({
   } | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirmation | null>(null);
 
-  const persistSyncMeta = useCallback((fileName: string) => {
-    const nextMeta: DriveSyncMeta = {
-      lastSyncedAt: new Date().toISOString(),
-      lastFileName: fileName,
-      folderName: DRIVE_BACKUP_FOLDER_NAME,
-    };
-    setSyncMeta(nextMeta);
-    saveDriveSyncMeta(nextMeta);
-  }, []);
+  const persistSyncMeta = useCallback(
+    (patch: Partial<DriveSyncMeta>) => {
+      const nextMeta = updateDriveSyncMeta({
+        lastSyncedAt: new Date().toISOString(),
+        folderName: DRIVE_BACKUP_FOLDER_NAME,
+        ...patch,
+      });
+      setSyncMeta(nextMeta);
+    },
+    []
+  );
 
   const loadFiles = useCallback(
     async (
@@ -207,18 +224,32 @@ export const GoogleDrivePanel: React.FC<GoogleDrivePanelProps> = ({
     const unsubscribe = initAuth(
       (authedUser, accessToken) => {
         setUser(authedUser);
+        setPersistedUser(authedUser);
         setToken(accessToken);
         setNeedsAuth(false);
+        setSyncMeta(loadDriveSyncMeta());
       },
-      () => {
+      (remembered) => {
         setUser(null);
+        setPersistedUser(remembered);
         setToken(null);
         setNeedsAuth(true);
         setBackupFolder(null);
         setFiles([]);
+        setSyncMeta(loadDriveSyncMeta());
       }
     );
-    return () => unsubscribe();
+
+    const handleSyncEvent = () => {
+      setSyncMeta(loadDriveSyncMeta());
+      setStartupSyncEnabled(loadDriveStartupSyncEnabled());
+    };
+    window.addEventListener(DRIVE_AUTH_EVENT, handleSyncEvent);
+
+    return () => {
+      unsubscribe();
+      window.removeEventListener(DRIVE_AUTH_EVENT, handleSyncEvent);
+    };
   }, []);
 
   useEffect(() => {
@@ -238,6 +269,19 @@ export const GoogleDrivePanel: React.FC<GoogleDrivePanelProps> = ({
     });
   };
 
+  const handleToggleAutoSync = () => {
+    soundEngine.playClick();
+    if (autoSyncInfo.confirmedInSession) {
+      onConfirmSessionAutoSync(false);
+      setStatusMessage({
+        kind: 'ok',
+        text: 'Автосинхронизация в этой сессии выключена. Локальные сохранения продолжают работать.',
+      });
+      return;
+    }
+    setPendingConfirm({ kind: 'confirm_autosync' });
+  };
+
   const handleLogin = async () => {
     soundEngine.playClick();
     setIsLoggingIn(true);
@@ -245,13 +289,15 @@ export const GoogleDrivePanel: React.FC<GoogleDrivePanelProps> = ({
     try {
       const result = await googleSignIn();
       setUser(result.user);
+      setPersistedUser(result.user);
       setToken(result.accessToken);
       setNeedsAuth(false);
       const folder = await findBackupFolder(result.accessToken);
       setBackupFolder(folder);
+      setSyncMeta(loadDriveSyncMeta());
       setStatusMessage({
         kind: 'ok',
-        text: `Подключён Google Drive (${result.user.email ?? result.user.displayName ?? 'аккаунт Google'}).`,
+        text: `Доступ к Google Drive активен (${result.user.email ?? result.user.displayName ?? 'аккаунт Google'}).`,
       });
       await loadFiles(result.accessToken, filterMode, searchQuery, folder);
     } catch (err) {
@@ -269,16 +315,19 @@ export const GoogleDrivePanel: React.FC<GoogleDrivePanelProps> = ({
 
   const handleLogout = async () => {
     soundEngine.playClick();
+    onConfirmSessionAutoSync(false);
     await logoutGoogle();
     setUser(null);
+    setPersistedUser(null);
     setToken(null);
     setNeedsAuth(true);
     setBackupFolder(null);
     setFiles([]);
     setPendingConfirm(null);
+    setSyncMeta(loadDriveSyncMeta());
     setStatusMessage({
       kind: 'ok',
-      text: 'Сессия Google Drive завершена.',
+      text: 'Сессия Google Drive завершена. Локальные данные в браузере сохранены.',
     });
   };
 
@@ -303,7 +352,6 @@ export const GoogleDrivePanel: React.FC<GoogleDrivePanelProps> = ({
       const existingSyncFile = folderFiles.find((f) => f.name === DRIVE_SYNC_FILENAME);
 
       if (existingSyncFile) {
-        // Mandatory explicit confirmation before updating/overwriting existing file in Google Drive
         setPendingConfirm({
           kind: 'sync_overwrite',
           file: existingSyncFile,
@@ -320,7 +368,13 @@ export const GoogleDrivePanel: React.FC<GoogleDrivePanelProps> = ({
         folder.id
       );
       soundEngine.playXpGain();
-      persistSyncMeta(created.name);
+      persistSyncMeta({
+        lastFileName: created.name,
+        fileId: created.id,
+        folderId: folder.id,
+        folderName: folder.name,
+        lastSyncedAt: created.modifiedTime ?? new Date().toISOString(),
+      });
       setStatusMessage({
         kind: 'ok',
         text: `Бэкап «${created.name}» сохранён в папку «${folder.name}» на Google Drive.`,
@@ -367,7 +421,12 @@ export const GoogleDrivePanel: React.FC<GoogleDrivePanelProps> = ({
         folder.id
       );
       soundEngine.playXpGain();
-      persistSyncMeta(created.name);
+      persistSyncMeta({
+        lastFileName: created.name,
+        folderId: folder.id,
+        folderName: folder.name,
+        lastSyncedAt: created.modifiedTime ?? new Date().toISOString(),
+      });
       setStatusMessage({
         kind: 'ok',
         text: `Снимок «${created.name}» добавлен в папку «${folder.name}».`,
@@ -404,7 +463,7 @@ export const GoogleDrivePanel: React.FC<GoogleDrivePanelProps> = ({
       if (!folder) {
         setStatusMessage({
           kind: 'err',
-          text: `Папка «${DRIVE_BACKUP_FOLDER_NAME}» ещё не создана в Google Drive. Сначала нажмите «Синхронизировать с Google Drive».`,
+          text: `Папка «${DRIVE_BACKUP_FOLDER_NAME}» ещё не создана в Google Drive. Сначала нажмите «Синхронизировать в папку».`,
         });
         return;
       }
@@ -437,6 +496,15 @@ export const GoogleDrivePanel: React.FC<GoogleDrivePanelProps> = ({
     const action = pendingConfirm;
     setPendingConfirm(null);
 
+    if (action.kind === 'confirm_autosync') {
+      onConfirmSessionAutoSync(true);
+      setStatusMessage({
+        kind: 'ok',
+        text: `Автосинхронизация с «${DRIVE_SYNC_FILENAME}» включена на эту сессию.`,
+      });
+      return;
+    }
+
     const activeToken = token ?? (await getAccessToken());
     if (!activeToken) {
       setNeedsAuth(true);
@@ -448,9 +516,13 @@ export const GoogleDrivePanel: React.FC<GoogleDrivePanelProps> = ({
     try {
       if (action.kind === 'sync_overwrite' || action.kind === 'overwrite') {
         const jsonContent = JSON.stringify(state, null, 2);
-        await updateDriveFileContent(activeToken, action.file.id, jsonContent);
+        const updated = await updateDriveFileContent(activeToken, action.file.id, jsonContent);
         soundEngine.playXpGain();
-        persistSyncMeta(action.file.name);
+        persistSyncMeta({
+          lastFileName: updated.name,
+          fileId: updated.id,
+          lastSyncedAt: updated.modifiedTime ?? new Date().toISOString(),
+        });
         setStatusMessage({
           kind: 'ok',
           text: `Файл «${action.file.name}» в Google Drive обновлён текущим прогрессом.`,
@@ -466,9 +538,16 @@ export const GoogleDrivePanel: React.FC<GoogleDrivePanelProps> = ({
         setFiles((prev) => prev.filter((f) => f.id !== action.file.id));
       } else if (action.kind === 'restore') {
         const content = await downloadDriveFileText(activeToken, action.file.id);
-        const res = onImportBackup(content);
+        const res = onImportBackup(content, {
+          fromDrive: true,
+          fallbackTimestamp: action.file.modifiedTime,
+        });
         if (res.ok) {
-          persistSyncMeta(action.file.name);
+          persistSyncMeta({
+            lastFileName: action.file.name,
+            fileId: action.file.id,
+            lastSyncedAt: action.file.modifiedTime ?? new Date().toISOString(),
+          });
           setStatusMessage({
             kind: 'ok',
             text: `Прогресс восстановлен из Google Drive («${action.file.name}»).`,
@@ -495,6 +574,14 @@ export const GoogleDrivePanel: React.FC<GoogleDrivePanelProps> = ({
     }
   };
 
+  const rememberedEmail = syncMeta?.accountEmail ?? persistedUser?.email ?? undefined;
+  const effectiveLastSyncedAt = autoSyncInfo.lastSyncedAt ?? syncMeta?.lastSyncedAt;
+
+  const restoreTimestampWarning =
+    pendingConfirm?.kind === 'restore'
+      ? compareLocalVsDriveTimestamps(state.lastSavedAt, pendingConfirm.file.modifiedTime)
+      : null;
+
   return (
     <div
       id="google-drive-panel"
@@ -509,11 +596,14 @@ export const GoogleDrivePanel: React.FC<GoogleDrivePanelProps> = ({
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-400">
             <span className="inline-flex items-center gap-1 text-slate-300">
               <Folder className="w-3.5 h-3.5 text-[#d4af37]" />
-              <span>Папка: {backupFolder?.name ?? DRIVE_BACKUP_FOLDER_NAME}</span>
+              <span>
+                Папка: {backupFolder?.name ?? syncMeta?.folderName ?? DRIVE_BACKUP_FOLDER_NAME}
+              </span>
             </span>
-            {syncMeta && (
+            {effectiveLastSyncedAt && (
               <span className="font-mono text-[11px] text-emerald-300/90">
-                · Последняя синхр.: {formatDriveDate(syncMeta.lastSyncedAt)} ({syncMeta.lastFileName})
+                · Последняя синхр.: {formatDriveDate(effectiveLastSyncedAt)} (
+                {syncMeta?.lastFileName ?? DRIVE_SYNC_FILENAME})
               </span>
             )}
           </div>
@@ -538,14 +628,14 @@ export const GoogleDrivePanel: React.FC<GoogleDrivePanelProps> = ({
         )}
       </div>
 
-      {/* Startup Fetch Preference Toggle */}
+      {/* Startup Fetch Preference Toggle (ON by default) */}
       <div className="rounded-lg bg-[#060a14]/75 border border-slate-800 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
         <div className="min-w-0 flex-1">
           <div className="text-xs font-semibold text-slate-100">
             Загружать бэкап из Google Drive при старте
           </div>
           <p className="text-[11px] text-slate-400 leading-snug">
-            При открытии приложения покажет быструю панель для подтягивания актуального JSON-бэкапа из папки «{DRIVE_BACKUP_FOLDER_NAME}».
+            Включено по умолчанию с защитой по дате: если локальное состояние в localStorage новее файла в Drive, старая облачная версия никогда не затрёт ваш прогресс.
           </p>
         </div>
         <button
@@ -563,58 +653,122 @@ export const GoogleDrivePanel: React.FC<GoogleDrivePanelProps> = ({
         </button>
       </div>
 
+      {/* Session Auto-Sync Control (One-time confirmation per session, then debounced auto-save) */}
+      {!needsAuth && (
+        <div className="rounded-lg bg-[#060a14]/75 border border-[#d4af37]/30 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <div className="text-xs font-semibold text-slate-100 flex items-center gap-1.5">
+              <ShieldCheck className="w-3.5 h-3.5 text-[#f5d77f] shrink-0" />
+              <span>Автообновление «{DRIVE_SYNC_FILENAME}» после изменений</span>
+            </div>
+            <p className="text-[11px] text-slate-400 leading-snug">
+              {autoSyncInfo.status === 'syncing'
+                ? 'Сохраняем изменения в Google Drive...'
+                : autoSyncInfo.confirmedInSession
+                  ? `Активно в текущей сессии — изменения книг, хроники и настроек автоматически записываются в Drive.${
+                      effectiveLastSyncedAt
+                        ? ` Последняя запись: ${formatDriveDate(effectiveLastSyncedAt)}.`
+                        : ''
+                    }`
+                  : 'Подтвердите один раз за сессию, чтобы изменения книг, хроники и настроек автоматически обновляли файл в Drive.'}
+            </p>
+            {autoSyncInfo.errorMessage && (
+              <p className="text-[11px] text-rose-300">{autoSyncInfo.errorMessage}</p>
+            )}
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={autoSyncInfo.confirmedInSession}
+            onClick={handleToggleAutoSync}
+            disabled={isBusy}
+            className={`min-h-[32px] px-3 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              autoSyncInfo.confirmedInSession
+                ? 'bg-emerald-500/20 border-emerald-400/70 text-emerald-200'
+                : 'bg-[#d4af37]/15 border-[#d4af37]/60 text-[#f5d77f] hover:bg-[#d4af37]/25'
+            }`}
+          >
+            {autoSyncInfo.status === 'syncing'
+              ? 'Сохранение...'
+              : autoSyncInfo.confirmedInSession
+                ? 'Автосинхр.: ВКЛ'
+                : 'Включить автосинхр.'}
+          </button>
+        </div>
+      )}
+
       {needsAuth ? (
         <div className="rounded-lg bg-[#060a14]/85 border border-[#d4af37]/30 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="space-y-1">
             <div className="text-xs sm:text-sm font-semibold text-slate-100 flex items-center gap-1.5">
               <Cloud className="w-4 h-4 text-[#d4af37] shrink-0" />
-              <span>Подключите Google Drive для облачной синхронизации</span>
+              <span>
+                {rememberedEmail
+                  ? `Аккаунт Google Drive сохранён (${rememberedEmail})`
+                  : 'Подключите Google Drive для облачной синхронизации'}
+              </span>
             </div>
             <p className="text-xs text-slate-400 leading-relaxed">
-              Токен OAuth хранится только в оперативной памяти вкладки. После входа приложение сохранит JSON-бэкап в выделенную папку «{DRIVE_BACKUP_FOLDER_NAME}» и сможет загружать его при старте.
+              {rememberedEmail
+                ? `После перезагрузки вкладки OAuth-токен не хранится в браузере ради безопасности — нажмите кнопку справа, чтобы обновить доступ в 1 клик. Все локальные данные в localStorage полностью сохранены.`
+                : `Токен OAuth хранится только в оперативной памяти вкладки. После входа приложение сохранит JSON-бэкап в выделенную папку «${DRIVE_BACKUP_FOLDER_NAME}» и сможет автоматически обновлять «${DRIVE_SYNC_FILENAME}».`}
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={handleLogin}
-            disabled={isLoggingIn}
-            className="gsi-material-button shrink-0"
-          >
-            <div className="gsi-material-button-state" />
-            <div className="gsi-material-button-content-wrapper">
-              <div className="gsi-material-button-icon">
-                <svg
-                  version="1.1"
-                  xmlns="http://www.w3.org/2000/svg"
-                  viewBox="0 0 48 48"
-                  style={{ display: 'block' }}
-                >
-                  <path
-                    fill="#EA4335"
-                    d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
-                  />
-                  <path
-                    fill="#4285F4"
-                    d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
-                  />
-                  <path
-                    fill="#FBBC05"
-                    d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
-                  />
-                  <path
-                    fill="#34A853"
-                    d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
-                  />
-                  <path fill="none" d="M0 0h48v48H0z" />
-                </svg>
-              </div>
-              <span className="gsi-material-button-contents">
-                {isLoggingIn ? 'Подключение...' : 'Sign in with Google'}
+          {rememberedEmail ? (
+            <button
+              type="button"
+              onClick={handleLogin}
+              disabled={isLoggingIn}
+              className="btn-3d-gold min-h-[42px] px-4 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap disabled:opacity-50"
+            >
+              <RefreshCw className={`w-4 h-4 ${isLoggingIn ? 'animate-spin' : ''}`} />
+              <span>
+                {isLoggingIn ? 'Обновляем доступ...' : 'Обновить доступ Google Drive'}
               </span>
-              <span style={{ display: 'none' }}>Sign in with Google</span>
-            </div>
-          </button>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleLogin}
+              disabled={isLoggingIn}
+              className="gsi-material-button shrink-0"
+            >
+              <div className="gsi-material-button-state" />
+              <div className="gsi-material-button-content-wrapper">
+                <div className="gsi-material-button-icon">
+                  <svg
+                    version="1.1"
+                    xmlns="http://www.w3.org/2000/svg"
+                    viewBox="0 0 48 48"
+                    style={{ display: 'block' }}
+                  >
+                    <path
+                      fill="#EA4335"
+                      d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+                    />
+                    <path
+                      fill="#4285F4"
+                      d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+                    />
+                    <path
+                      fill="#FBBC05"
+                      d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+                    />
+                    <path
+                      fill="#34A853"
+                      d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+                    />
+                    <path fill="none" d="M0 0h48v48H0z" />
+                  </svg>
+                </div>
+                <span className="gsi-material-button-contents">
+                  {isLoggingIn ? 'Подключение...' : 'Sign in with Google'}
+                </span>
+                <span style={{ display: 'none' }}>Sign in with Google</span>
+              </div>
+            </button>
+          )}
         </div>
       ) : (
         <div className="space-y-3">
@@ -851,7 +1005,9 @@ export const GoogleDrivePanel: React.FC<GoogleDrivePanelProps> = ({
                     ? 'Удалить файл из Google Drive?'
                     : pendingConfirm.kind === 'restore'
                       ? 'Восстановить бэкап из Google Drive?'
-                      : 'Обновить файл в Google Drive?'}
+                      : pendingConfirm.kind === 'confirm_autosync'
+                        ? 'Включить автосинхронизацию в этой сессии?'
+                        : 'Обновить файл в Google Drive?'}
                 </h4>
               </div>
               <button
@@ -864,33 +1020,53 @@ export const GoogleDrivePanel: React.FC<GoogleDrivePanelProps> = ({
               </button>
             </div>
 
-            <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
+            <div className="text-xs sm:text-sm text-slate-200 leading-relaxed space-y-2.5">
               {pendingConfirm.kind === 'delete' && (
-                <>
+                <p>
                   Вы уверены, что хотите безвозвратно удалить файл{' '}
                   <strong className="text-rose-300">«{pendingConfirm.file.name}»</strong> из вашего
                   Google Drive? Это действие нельзя отменить.
-                </>
+                </p>
               )}
               {(pendingConfirm.kind === 'overwrite' || pendingConfirm.kind === 'sync_overwrite') && (
-                <>
+                <p>
                   В папке <strong className="text-[#f5d77f]">«{DRIVE_BACKUP_FOLDER_NAME}»</strong>{' '}
                   уже есть файл{' '}
                   <strong className="text-[#f5d77f]">«{pendingConfirm.file.name}»</strong>.
                   Перезаписать его текущим состоянием «Жадные Игры — RPG OS»?
-                </>
+                </p>
+              )}
+              {pendingConfirm.kind === 'confirm_autosync' && (
+                <p>
+                  После подтверждения приложение будет автоматически обновлять файл{' '}
+                  <strong className="text-[#f5d77f]">«{DRIVE_SYNC_FILENAME}»</strong> в папке{' '}
+                  <strong className="text-[#f5d77f]">«{DRIVE_BACKUP_FOLDER_NAME}»</strong> после
+                  изменений в книгах, хронике и настройках (с задержкой ~2.5 сек) до закрытия или
+                  перезагрузки вкладки.
+                </p>
               )}
               {pendingConfirm.kind === 'restore' && (
                 <>
-                  Текущее локальное состояние «Жадные Игры — RPG OS» будет заменено данными из файла{' '}
-                  <strong className="text-emerald-300">«{pendingConfirm.file.name}»</strong>
-                  {pendingConfirm.file.modifiedTime
-                    ? ` (от ${formatDriveDate(pendingConfirm.file.modifiedTime)})`
-                    : ''}
-                  .
+                  <p>
+                    Текущее локальное состояние «Жадные Игры — RPG OS» будет заменено данными из
+                    файла{' '}
+                    <strong className="text-emerald-300">«{pendingConfirm.file.name}»</strong>
+                    {pendingConfirm.file.modifiedTime
+                      ? ` (от ${formatDriveDate(pendingConfirm.file.modifiedTime)})`
+                      : ''}
+                    .
+                  </p>
+                  {restoreTimestampWarning?.relation === 'local_newer' && (
+                    <div className="rounded-lg bg-amber-950/50 border border-amber-500/45 p-2.5 text-xs text-amber-200">
+                      <strong>Внимание:</strong> локальное сохранение (
+                      {formatDriveDate(state.lastSavedAt)}) <strong>новее</strong> этого файла в
+                      Google Drive ({formatDriveDate(pendingConfirm.file.modifiedTime)}). Загрузка
+                      откатит недавние локальные изменения!
+                    </div>
+                  )}
                 </>
               )}
-            </p>
+            </div>
 
             <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
               <button
@@ -911,6 +1087,62 @@ export const GoogleDrivePanel: React.FC<GoogleDrivePanelProps> = ({
                 </button>
               )}
 
+              {pendingConfirm.kind === 'restore' && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const targetFile = pendingConfirm.file;
+                    setPendingConfirm(null);
+                    const activeToken = token ?? (await getAccessToken());
+                    if (!activeToken) {
+                      setNeedsAuth(true);
+                      return;
+                    }
+                    setIsBusy(true);
+                    setStatusMessage(null);
+                    try {
+                      const content = await downloadDriveFileText(activeToken, targetFile.id);
+                      const res = onImportBackup(content, {
+                        fromDrive: true,
+                        fallbackTimestamp: targetFile.modifiedTime,
+                        mergeWithLocal: true,
+                      });
+                      if (res.ok) {
+                        persistSyncMeta({
+                          lastFileName: targetFile.name,
+                          fileId: targetFile.id,
+                          lastSyncedAt: targetFile.modifiedTime ?? new Date().toISOString(),
+                        });
+                        setStatusMessage({
+                          kind: 'ok',
+                          text: `Локальный прогресс объединён с «${targetFile.name}» без потери записей.`,
+                        });
+                      } else {
+                        setStatusMessage({
+                          kind: 'err',
+                          text: res.error ?? 'Не удалось объединить данные из файла Drive.',
+                        });
+                      }
+                    } catch (err) {
+                      if (err instanceof DriveAuthExpiredError) {
+                        setToken(null);
+                        setNeedsAuth(true);
+                      }
+                      soundEngine.playError();
+                      setStatusMessage({
+                        kind: 'err',
+                        text: err instanceof Error ? err.message : 'Ошибка загрузки файла Drive.',
+                      });
+                    } finally {
+                      setIsBusy(false);
+                    }
+                  }}
+                  className="btn-3d-emerald min-h-[38px] px-3.5 rounded-lg text-xs font-bold"
+                >
+                  Объединить (без потерь)
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => void handleExecuteConfirmedAction()}
@@ -918,15 +1150,17 @@ export const GoogleDrivePanel: React.FC<GoogleDrivePanelProps> = ({
                   pendingConfirm.kind === 'delete'
                     ? 'bg-rose-700 hover:bg-rose-600 text-white border border-rose-400/60'
                     : pendingConfirm.kind === 'restore'
-                      ? 'btn-3d-emerald'
+                      ? 'btn-3d-navy text-[#f5d77f]'
                       : 'btn-3d-gold'
                 }`}
               >
                 {pendingConfirm.kind === 'delete'
                   ? 'Да, удалить'
                   : pendingConfirm.kind === 'restore'
-                    ? 'Да, восстановить'
-                    : 'Подтвердить перезапись'}
+                    ? 'Заменить полностью'
+                    : pendingConfirm.kind === 'confirm_autosync'
+                      ? 'Подтвердить автосинхронизацию'
+                      : 'Подтвердить перезапись'}
               </button>
             </div>
           </div>

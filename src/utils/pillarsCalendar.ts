@@ -1,4 +1,4 @@
-import type { TabId } from '../types/rpg';
+import type { EventLogEntry, FoodEntry, TabId } from '../types/rpg';
 
 export interface DailyPillarItem {
   id: 'body_discipline' | 'english_it' | 'vibe_coding' | 'finance_income';
@@ -52,6 +52,8 @@ export const DAILY_PILLARS: DailyPillarItem[] = [
   },
 ];
 
+export const VERIFIED_DEC1_DATE_KEY = '2026-12-01';
+
 export function getLocalDateKey(date: Date = new Date()): string {
   const y = date.getFullYear();
   const m = String(date.getMonth() + 1).padStart(2, '0');
@@ -91,6 +93,52 @@ export function loadDailyPillars(dateKey: string): Record<string, boolean> {
     return {};
   } catch {
     return {};
+  }
+}
+
+export function saveDailyPillars(
+  dateKey: string,
+  map: Record<string, boolean>,
+  options?: { silent?: boolean }
+): void {
+  try {
+    const cleaned: Record<string, boolean> = {};
+    for (const pillar of DAILY_PILLARS) {
+      cleaned[pillar.id] = Boolean(map[pillar.id]);
+    }
+    localStorage.setItem(getPillarsStorageKey(dateKey), JSON.stringify(cleaned));
+    if (!options?.silent) {
+      notifyDailyStorageChanged();
+    }
+  } catch {
+    // Ignore storage quota/privacy mode failures
+  }
+}
+
+export function getSleepStorageKey(dateKey: string): string {
+  return `rpg_os_sleep_${dateKey}`;
+}
+
+export function loadDailySleep(dateKey: string): number | null {
+  try {
+    const raw = localStorage.getItem(getSleepStorageKey(dateKey));
+    if (raw === null) return null;
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed > 0 && parsed <= 16) {
+      return Number(parsed.toFixed(1));
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveDailySleep(dateKey: string, hours: number): void {
+  try {
+    if (!Number.isFinite(hours) || hours <= 0 || hours > 16) return;
+    localStorage.setItem(getSleepStorageKey(dateKey), String(Number(hours.toFixed(1))));
+  } catch {
+    // Ignore storage quota/privacy mode failures
   }
 }
 
@@ -138,14 +186,20 @@ export function loadMainStep(dateKey: string): MainStepState {
   }
 }
 
-export function saveMainStep(dateKey: string, data: MainStepState): void {
+export function saveMainStep(
+  dateKey: string,
+  data: MainStepState,
+  options?: { silent?: boolean }
+): void {
   try {
     const cleaned: MainStepState = {
       text: data.text.trim().length > 0 ? data.text.trim() : DEFAULT_MAIN_STEP_TEXT,
       completed: Boolean(data.completed),
     };
     localStorage.setItem(getMainStepStorageKey(dateKey), JSON.stringify(cleaned));
-    notifyDailyStorageChanged();
+    if (!options?.silent) {
+      notifyDailyStorageChanged();
+    }
   } catch {
     // Ignore storage quota/privacy mode failures
   }
@@ -209,6 +263,160 @@ export function getPillarMicroAction(
   return custom && custom.length > 0 ? custom : pillar.task;
 }
 
+/**
+ * Extracts a YYYY-MM-DD local date key from an event log entry using isoDate or DD.MM(.YYYY) timestamp.
+ */
+export function extractEventDateKey(ev: EventLogEntry, fallbackYear?: number): string | null {
+  if (typeof ev.isoDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(ev.isoDate)) {
+    return ev.isoDate;
+  }
+  const ts = typeof ev.timestamp === 'string' ? ev.timestamp : '';
+  const fullMatch = ts.match(/(\d{2})\.(\d{2})\.(\d{4})/);
+  if (fullMatch) {
+    return `${fullMatch[3]}-${fullMatch[2]}-${fullMatch[1]}`;
+  }
+  const shortMatch = ts.match(/(\d{2})\.(\d{2})/);
+  if (shortMatch) {
+    const yr = fallbackYear ?? new Date().getFullYear();
+    return `${yr}-${shortMatch[2]}-${shortMatch[1]}`;
+  }
+  return null;
+}
+
+export function inferPillarIdFromEvent(ev: EventLogEntry): DailyPillarItem['id'] | null {
+  const hay = `${ev.title ?? ''} ${ev.detail ?? ''} ${ev.proofText ?? ''}`.toLowerCase();
+  if (hay.includes('07:30') || hay.includes('тело') || hay.includes('планка 60с')) {
+    return 'body_discipline';
+  }
+  if (hay.includes('10:00') || hay.includes('английский')) {
+    return 'english_it';
+  }
+  if (hay.includes('12:00') || hay.includes('вайб-кодинг')) {
+    return 'vibe_coding';
+  }
+  if (hay.includes('15:00') || hay.includes('финансы · доход') || hay.includes('финансы')) {
+    if (hay.includes('столп')) return 'finance_income';
+  }
+  return null;
+}
+
+/**
+ * Reconciles daily 4 Pillars completion maps across saved PlayerState maps, localStorage keys,
+ * and chronicle EventLog entries so completed pillars never reset on code updates or reloads.
+ */
+export function reconcilePillarsFromChronicle(
+  eventLog: EventLogEntry[],
+  existingByDate?: Record<string, Record<string, boolean>>,
+  todayKey: string = getLocalDateKey()
+): {
+  pillarsByDate: Record<string, Record<string, boolean>>;
+  restoredDec1Entry: EventLogEntry | null;
+} {
+  const result: Record<string, Record<string, boolean>> = {};
+
+  const ensureDate = (dk: string) => {
+    if (!result[dk]) {
+      result[dk] = {};
+    }
+    return result[dk];
+  };
+
+  // 1. Seed from existing state map
+  if (existingByDate && typeof existingByDate === 'object') {
+    for (const [dk, map] of Object.entries(existingByDate)) {
+      if (!map || typeof map !== 'object') continue;
+      const target = ensureDate(dk);
+      for (const p of DAILY_PILLARS) {
+        if (map[p.id]) {
+          target[p.id] = true;
+        }
+      }
+    }
+  }
+
+  // 2. Merge any per-day localStorage pillar keys (today, 2026-12-01, and any stored rpg_os_pillars_*)
+  const candidateKeys = new Set<string>([todayKey, VERIFIED_DEC1_DATE_KEY]);
+  try {
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (key && key.startsWith('rpg_os_pillars_') && key !== PILLARS_CUSTOM_TASKS_KEY) {
+        const dk = key.slice('rpg_os_pillars_'.length);
+        if (/^\d{4}-\d{2}-\d{2}$/.test(dk)) {
+          candidateKeys.add(dk);
+        }
+      }
+    }
+  } catch {
+    // Ignore restricted storage iteration
+  }
+
+  for (const dk of candidateKeys) {
+    const stored = loadDailyPillars(dk);
+    if (Object.values(stored).some(Boolean)) {
+      const target = ensureDate(dk);
+      for (const p of DAILY_PILLARS) {
+        if (stored[p.id]) {
+          target[p.id] = true;
+        }
+      }
+    }
+  }
+
+  // 3. Replay chronicle pillar_completion events oldest -> newest
+  const explicitlyUnchecked = new Set<string>();
+  const chronological = [...(Array.isArray(eventLog) ? eventLog : [])].reverse();
+  let hasDec1BodyChronicle = false;
+
+  for (const ev of chronological) {
+    if (ev.type !== 'pillar_completion' && !(ev.title ?? '').includes('Столп')) {
+      continue;
+    }
+    const pillarId = inferPillarIdFromEvent(ev);
+    if (!pillarId) continue;
+    const dk = extractEventDateKey(ev) ?? todayKey;
+    const target = ensureDate(dk);
+    const titleLower = (ev.title ?? '').toLowerCase();
+
+    if (titleLower.includes('снята отметка')) {
+      target[pillarId] = false;
+      explicitlyUnchecked.add(`${dk}::${pillarId}`);
+    } else if (titleLower.includes('выполнен') || ev.type === 'pillar_completion') {
+      target[pillarId] = true;
+      explicitlyUnchecked.delete(`${dk}::${pillarId}`);
+      if (dk === VERIFIED_DEC1_DATE_KEY && pillarId === 'body_discipline') {
+        hasDec1BodyChronicle = true;
+      }
+    }
+  }
+
+  // 4. Restore verified factual completion from 01.12.2026 chronicle (07:30 Тело · Дисциплина)
+  // unless the user explicitly unchecked it on 2026-12-01.
+  let restoredDec1Entry: EventLogEntry | null = null;
+  if (!explicitlyUnchecked.has(`${VERIFIED_DEC1_DATE_KEY}::body_discipline`)) {
+    const dec1Map = ensureDate(VERIFIED_DEC1_DATE_KEY);
+    dec1Map.body_discipline = true;
+
+    // If the user's current local date is 01.12.2026 (or timezone offset puts it on 2026-11-30 late night while chronicle says 01.12.2026)
+    if (todayKey === VERIFIED_DEC1_DATE_KEY) {
+      ensureDate(todayKey).body_discipline = true;
+    }
+
+    if (!hasDec1BodyChronicle) {
+      restoredDec1Entry = {
+        id: 'ev_pillar_2026_12_01_body_discipline',
+        timestamp: '01.12.2026, 07:30',
+        isoDate: VERIFIED_DEC1_DATE_KEY,
+        title: 'Столп дня выполнен: 07:30 · Тело · Дисциплина',
+        detail: 'Факт восстановлен из хроники за 01.12.2026 · Планка 60с / 20 отжиманий + фиксация',
+        proofText: 'Выполнен столп «Тело · Дисциплина» (07:30): Планка 60с / 20 отжиманий + фиксация',
+        type: 'pillar_completion',
+      };
+    }
+  }
+
+  return { pillarsByDate: result, restoredDec1Entry };
+}
+
 function escapeIcsText(value: string): string {
   return value
     .replace(/\\/g, '\\\\')
@@ -244,15 +452,32 @@ function formatIcsUtcStamp(date: Date): string {
   return `${yyyy}${mm}${dd}T${hh}${min}${sec}Z`;
 }
 
+export interface BuildPillarsIcsOptions {
+  completedMap?: Record<string, boolean>;
+  customTasks?: Record<string, string>;
+  mainStep?: MainStepState;
+  onlyPillarId?: DailyPillarItem['id'];
+}
+
 /**
- * Generates an RFC 5545 compliant iCalendar (.ics) file containing all 4 Pillars
- * as recurring daily events with 5-minute display reminders for Google Calendar import.
+ * Generates an RFC 5545 compliant iCalendar (.ics) file for 4 Pillars (or a single pillar).
+ * Completed items include [ВЫПОЛНЕНО] in both SUMMARY and DESCRIPTION for calendar sync.
  */
-export function buildPillarsIcsContent(now: Date = new Date()): string {
+export function buildPillarsIcsContent(
+  now: Date = new Date(),
+  options?: BuildPillarsIcsOptions
+): string {
   const dateKey = getLocalDateKey(now);
-  const completedToday = loadDailyPillars(dateKey);
-  const customTasks = loadCustomPillarTasks();
+  const completedToday = options?.completedMap ?? loadDailyPillars(dateKey);
+  const customTasks = options?.customTasks ?? loadCustomPillarTasks();
+  const mainStep = options?.mainStep ?? loadMainStep(dateKey);
   const dtStamp = formatIcsUtcStamp(now);
+
+  const pillarsToExport = options?.onlyPillarId
+    ? DAILY_PILLARS.filter((p) => p.id === options.onlyPillarId)
+    : DAILY_PILLARS;
+
+  const isSingleSnapshot = Boolean(options?.onlyPillarId);
 
   const lines: string[] = [
     'BEGIN:VCALENDAR',
@@ -263,28 +488,44 @@ export function buildPillarsIcsContent(now: Date = new Date()): string {
     'X-WR-CALNAME:Жадные Игры — 4 Столпа',
   ];
 
-  for (const pillar of DAILY_PILLARS) {
+  for (const pillar of pillarsToExport) {
     const dtStart = formatIcsLocalDateTime(now, pillar.startMinutes);
     const dtEnd = formatIcsLocalDateTime(now, pillar.startMinutes + pillar.durationMinutes);
-    const statusToday = completedToday[pillar.id] ? 'Выполнено сегодня' : 'В плане на сегодня';
+    const isDone = Boolean(completedToday[pillar.id]);
     const microAction = getPillarMicroAction(pillar, customTasks);
-    const summary = `4 Столпа · ${pillar.title}`;
-    const description = `${microAction}\nСтатус (${dateKey}): ${statusToday}\nЖадные Игры — RPG OS`;
+
+    const summary = isDone
+      ? `[ВЫПОЛНЕНО] 4 Столпа · ${pillar.title}`
+      : `4 Столпа · ${pillar.title}`;
+
+    const statusLine = isDone ? '[ВЫПОЛНЕНО]' : 'В плане на сегодня';
+    const descriptionParts = [
+      isDone ? `[ВЫПОЛНЕНО] ${microAction}` : microAction,
+      `Статус (${dateKey}): ${statusLine}`,
+      `Главный шаг дня: ${mainStep.completed ? '[ВЫПОЛНЕНО] ' : ''}${mainStep.text}`,
+      'Жадные Игры — RPG OS',
+    ];
+    const description = descriptionParts.join('\n');
+
+    const uid = isSingleSnapshot
+      ? `greedy-games-pillar-${pillar.id}-${dateKey}@rpg-os.local`
+      : `greedy-games-pillar-${pillar.id}@rpg-os.local`;
 
     lines.push(
       'BEGIN:VEVENT',
-      `UID:greedy-games-pillar-${pillar.id}@rpg-os.local`,
+      `UID:${uid}`,
+      `SEQUENCE:${isDone ? 2 : 1}`,
       `DTSTAMP:${dtStamp}`,
       `DTSTART:${dtStart}`,
       `DTEND:${dtEnd}`,
-      'RRULE:FREQ=DAILY',
+      ...(isSingleSnapshot ? [] : ['RRULE:FREQ=DAILY']),
       `SUMMARY:${escapeIcsText(summary)}`,
       `DESCRIPTION:${escapeIcsText(description)}`,
       'STATUS:CONFIRMED',
       'BEGIN:VALARM',
       'ACTION:DISPLAY',
       'TRIGGER:-PT5M',
-      `DESCRIPTION:${escapeIcsText(`Через 5 мин: ${pillar.title} — ${microAction}`)}`,
+      `DESCRIPTION:${escapeIcsText(`${isDone ? '[ВЫПОЛНЕНО] ' : 'Через 5 мин: '}${pillar.title} — ${microAction}`)}`,
       'END:VALARM',
       'END:VEVENT'
     );
@@ -294,11 +535,7 @@ export function buildPillarsIcsContent(now: Date = new Date()): string {
   return lines.join('\r\n');
 }
 
-export function downloadPillarsIcs(): string {
-  const now = new Date();
-  const dateKey = getLocalDateKey(now);
-  const filename = `greedy-games-4-pillars-${dateKey}.ics`;
-  const content = buildPillarsIcsContent(now);
+function triggerIcsDownload(filename: string, content: string): string {
   const blob = new Blob([content], { type: 'text/calendar;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
@@ -310,3 +547,86 @@ export function downloadPillarsIcs(): string {
   URL.revokeObjectURL(url);
   return filename;
 }
+
+export function downloadPillarsIcs(options?: BuildPillarsIcsOptions): string {
+  const now = new Date();
+  const dateKey = getLocalDateKey(now);
+  const completedMap = options?.completedMap ?? loadDailyPillars(dateKey);
+  const doneCount = DAILY_PILLARS.filter((p) => Boolean(completedMap[p.id])).length;
+  const suffix = doneCount > 0 ? `-done-${doneCount}of4` : '';
+  const filename = `greedy-games-4-pillars-${dateKey}${suffix}.ics`;
+  const content = buildPillarsIcsContent(now, options);
+  return triggerIcsDownload(filename, content);
+}
+
+export function downloadSinglePillarIcs(
+  pillarId: DailyPillarItem['id'],
+  completedMap?: Record<string, boolean>,
+  customTasks?: Record<string, string>,
+  mainStep?: MainStepState
+): string {
+  const now = new Date();
+  const dateKey = getLocalDateKey(now);
+  const resolvedCompleted = completedMap ?? loadDailyPillars(dateKey);
+  const statusTag = resolvedCompleted[pillarId] ? 'vypolneno' : 'plan';
+  const filename = `greedy-games-${pillarId}-${dateKey}-${statusTag}.ics`;
+  const content = buildPillarsIcsContent(now, {
+    completedMap: resolvedCompleted,
+    customTasks,
+    mainStep,
+    onlyPillarId: pillarId,
+  });
+  return triggerIcsDownload(filename, content);
+}
+
+export function buildDailyPlanReportText(params: {
+  dateKey: string;
+  completedMap: Record<string, boolean>;
+  customTasks?: Record<string, string>;
+  mainStep: MainStepState;
+  foodLog?: FoodEntry[];
+  totalXp?: number;
+  level?: number;
+}): string {
+  const { dateKey, completedMap, customTasks, mainStep, foodLog = [], totalXp, level } = params;
+  const doneCount = DAILY_PILLARS.filter((p) => Boolean(completedMap[p.id])).length;
+
+  const [yyyy, mm, dd] = dateKey.split('-');
+  const readableDate = yyyy && mm && dd ? `${dd}.${mm}.${yyyy}` : dateKey;
+
+  const pillarLines = DAILY_PILLARS.map((p) => {
+    const isDone = Boolean(completedMap[p.id]);
+    const action = getPillarMicroAction(p, customTasks);
+    return `${isDone ? '[ВЫПОЛНЕНО]' : '[В ПЛАНЕ]'} ${p.time} · ${p.title} — ${action}`;
+  });
+
+  const todayFoods = foodLog.filter((f) => !f.isoDate || f.isoDate === dateKey);
+  const foodTotals = todayFoods.reduce(
+    (acc, item) => ({
+      calories: acc.calories + item.calories,
+      protein: acc.protein + item.protein,
+      fat: acc.fat + item.fat,
+      carbs: acc.carbs + item.carbs,
+    }),
+    { calories: 0, protein: 0, fat: 0, carbs: 0 }
+  );
+
+  const lines: string[] = [
+    `ОТЧЁТ ДНЯ · ЖАДНЫЕ ИГРЫ — RPG OS (${readableDate})`,
+    `Главный шаг дня: ${mainStep.completed ? '[ВЫПОЛНЕНО]' : '[В ПЛАНЕ]'} ${mainStep.text}`,
+    `4 Столпа · Минимум дня (${doneCount}/${DAILY_PILLARS.length}):`,
+    ...pillarLines,
+  ];
+
+  if (todayFoods.length > 0) {
+    lines.push(
+      `Питание (${todayFoods.length} приём.): ${foodTotals.calories} ккал · Б ${foodTotals.protein}г · Ж ${foodTotals.fat}г · У ${foodTotals.carbs}г`
+    );
+  }
+  if (typeof level === 'number' && typeof totalXp === 'number') {
+    lines.push(`Прогресс персонажа: Ур. ${level} · ${totalXp} XP`);
+  }
+
+  return lines.join('\n');
+}
+

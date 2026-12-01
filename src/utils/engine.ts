@@ -1,11 +1,61 @@
 import type {
   ActionCategory,
   AutoDifficultyResult,
+  BookItem,
+  BookStatus,
   PlayerState,
   StatKey,
   StatMap,
   StrengthExerciseType,
 } from '../types/rpg';
+
+export const BOOK_STATUS_META: Record<
+  BookStatus,
+  {
+    label: string;
+    shortLabel: string;
+    description: string;
+  }
+> = {
+  not_started: {
+    label: 'Не начато',
+    shortLabel: 'Не начато',
+    description: 'Источник ещё не открыт · 0%',
+  },
+  summary: {
+    label: 'Краткое содержание / конспект',
+    shortLabel: 'Конспект / выжимка',
+    description: 'Изучена выжимка · даёт XP, баффы статов открываются после полного прочтения',
+  },
+  in_progress: {
+    label: 'В процессе',
+    shortLabel: 'В процессе',
+    description: 'Чтение оригинала в процессе · честный процент прогресса',
+  },
+  completed: {
+    label: 'Прочитано полностью',
+    shortLabel: 'Прочитано полностью',
+    description: 'Источник пройден целиком (100%) · постоянный бафф статов активен',
+  },
+};
+
+export function resolveBookStatus(book: Partial<BookItem>): BookStatus {
+  if (
+    book.status === 'not_started' ||
+    book.status === 'summary' ||
+    book.status === 'in_progress' ||
+    book.status === 'completed'
+  ) {
+    return book.status;
+  }
+  if (book.completed || (typeof book.progress === 'number' && book.progress >= 100)) {
+    return 'completed';
+  }
+  if (typeof book.progress === 'number' && book.progress > 0) {
+    return 'in_progress';
+  }
+  return 'not_started';
+}
 
 export const MIN_PROOF_LENGTH = 12;
 
@@ -536,7 +586,8 @@ export function computeEffectiveStats(state: PlayerState): {
   }
 
   for (const book of state.books) {
-    if (book.completed) {
+    const status = resolveBookStatus(book);
+    if (status === 'completed') {
       for (const key of STAT_KEYS) {
         bookBonus[key] += book.bonuses[key] ?? 0;
       }

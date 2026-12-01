@@ -140,11 +140,14 @@ export interface ProfessionSkill {
   category: ActionCategory;
 }
 
+export type BookStatus = 'not_started' | 'summary' | 'in_progress' | 'completed';
+
 export interface BookItem {
   id: string;
   title: string;
   author: string;
   kind: 'book' | 'article';
+  status: BookStatus;
   progress: number; // 0 to 100
   completed: boolean;
   bonuses: Partial<StatMap>;
@@ -154,12 +157,14 @@ export interface BookItem {
 export interface FoodEntry {
   id: string;
   timestamp: string;
+  isoDate?: string;
   name: string;
   grams: number;
   calories: number;
   protein: number;
   fat: number;
   carbs: number;
+  isEstimated?: boolean;
   coachNote?: string;
   photoDataUrl?: string;
 }
@@ -187,6 +192,45 @@ export interface FinanceQuest {
   baseXp: number;
 }
 
+export type QuickActionDomain =
+  | 'home_order'
+  | 'recovery_body'
+  | 'work_study_content'
+  | 'proof_artifacts'
+  | 'distractions_habits';
+
+export type QuickActionPolarity = 'positive' | 'negative';
+
+export interface ResourceDeltas {
+  hp?: number;
+  mana?: number;
+  spirit?: number;
+}
+
+export interface QuickActionRecord {
+  id: string;
+  timestamp: string;
+  isoDate: string;
+  presetId: string;
+  actionKey: string;
+  title: string;
+  note?: string;
+  domain: QuickActionDomain;
+  domainLabel: string;
+  polarity: QuickActionPolarity;
+  category: ActionCategory;
+  manualOverride: boolean;
+  classificationReason: string;
+  xpDelta: number;
+  statDeltas: Partial<Record<StatKey, number>>;
+  resourceDeltas: ResourceDeltas;
+  buffDebuffLabel: string;
+  actionStreak: number;
+  repeatTodayCount: number;
+  antiFarmMultiplier: number;
+  causalFormula: string;
+}
+
 export interface EventLogEntry {
   id: string;
   timestamp: string;
@@ -195,11 +239,14 @@ export interface EventLogEntry {
   detail: string;
   proofText?: string;
   formula?: string;
+  classificationLabel?: string;
   xpDelta?: number;
   statDeltas?: Partial<Record<StatKey, number>>;
+  resourceDeltas?: ResourceDeltas;
   type:
     | 'quest'
     | 'pillar_completion'
+    | 'quick_action'
     | 'stat'
     | 'item'
     | 'food'
@@ -274,13 +321,15 @@ export interface WorkoutSessionRecord {
 export interface ActionOutcomeCard {
   id: string;
   timestamp: string;
-  kind: 'quest' | 'workout' | 'relapse' | 'recovery' | 'finance' | 'stat';
+  kind: 'quest' | 'workout' | 'relapse' | 'recovery' | 'finance' | 'stat' | 'quick_action';
   title: string;
   factSummary: string;
   proofText: string;
   xpDelta: number;
   multiplierText?: string;
   statDeltas?: Partial<Record<StatKey, number>>;
+  resourceDeltas?: ResourceDeltas;
+  formulaText?: string;
   highlightText?: string;
   beforeAfter?: { label: string; before: string; after: string }[];
 }
@@ -364,5 +413,15 @@ export interface PlayerState {
     deadline: string;
   };
   eventLog: EventLogEntry[];
+  dailyPillarsByDate?: Record<string, Record<string, boolean>>;
+  mainStepByDate?: Record<string, { text: string; completed: boolean }>;
+  customPillarTasks?: Record<string, string>;
+  sleepByDate?: Record<string, number>;
+  sleepManuallySetAt?: string;
+  dec1SleepAndFoodApplied?: boolean;
+  booksHonestResetDone?: boolean;
+  quickActionLog?: QuickActionRecord[];
+  quickActionStreaks?: Record<string, { count: number; lastDate: string }>;
+  quickActionTodayCounts?: Record<string, { date: string; count: number }>;
   lastSavedAt: string;
 }

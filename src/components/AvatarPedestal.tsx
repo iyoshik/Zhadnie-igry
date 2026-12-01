@@ -53,12 +53,14 @@ import {
 } from '../utils/engine';
 import { compressImageFile } from '../utils/imageCompress';
 import {
+  buildDailyPlanReportText,
   clearCustomPillarTasks,
   DAILY_PILLARS,
   DAILY_SYNC_EVENT,
   type DailyPillarItem,
   DEFAULT_MAIN_STEP_TEXT,
   downloadPillarsIcs,
+  downloadSinglePillarIcs,
   getLocalDateKey,
   getPillarMicroAction,
   getPillarsStorageKey,
@@ -362,6 +364,8 @@ interface AvatarPedestalProps {
     category: 'road_3km' | 'youtube' | 'strength_workout';
     coords?: { x: number; y: number };
   }) => void;
+  onUpdateCustomPillarTasks?: (tasks: Record<string, string>) => void;
+  onSaveMainStepText?: (payload: { text: string; completed: boolean; dateKey: string }) => void;
 }
 
 export const NAV_TABS: {
@@ -395,6 +399,8 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
   onLogPillarToggle,
   onToggleMainStep,
   onCompleteBlackoutAction,
+  onUpdateCustomPillarTasks,
+  onSaveMainStepText,
 }) => {
   const [mobileExpanded, setMobileExpanded] = useState(true);
   const [activeBuffDetail, setActiveBuffDetail] = useState<string | null>(null);
@@ -408,17 +414,41 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
   const [currentLocalMinutes, setCurrentLocalMinutes] = useState<number>(() =>
     getCurrentLocalMinutes()
   );
-  const [completedPillars, setCompletedPillars] = useState<Record<string, boolean>>(() =>
-    loadDailyPillars(getLocalDateKey())
-  );
-  const [customMicroActions, setCustomMicroActions] = useState<Record<string, string>>(() =>
-    loadCustomPillarTasks()
-  );
+  const [completedPillars, setCompletedPillars] = useState<Record<string, boolean>>(() => {
+    const todayKey = getLocalDateKey();
+    const fromStorage = loadDailyPillars(todayKey);
+    const fromState = state.dailyPillarsByDate?.[todayKey] ?? {};
+    const merged: Record<string, boolean> = {};
+    for (const p of DAILY_PILLARS) {
+      merged[p.id] = Boolean(fromState[p.id] || fromStorage[p.id]);
+    }
+    return merged;
+  });
+  const [customMicroActions, setCustomMicroActions] = useState<Record<string, string>>(() => ({
+    ...loadCustomPillarTasks(),
+    ...(state.customPillarTasks ?? {}),
+  }));
   const [isEditingPillars, setIsEditingPillars] = useState(false);
   const [microActionDrafts, setMicroActionDrafts] = useState<Record<string, string>>({});
   const [pillarsPanelTab, setPillarsPanelTab] = useState<'pillars' | 'schedule'>('pillars');
   const [icsDownloaded, setIcsDownloaded] = useState(false);
-  const [mainStep, setMainStep] = useState<MainStepState>(() => loadMainStep(getLocalDateKey()));
+  const [singleIcsDownloadedId, setSingleIcsDownloadedId] = useState<string | null>(null);
+  const [dailyReportCopied, setDailyReportCopied] = useState(false);
+  const [mainStep, setMainStep] = useState<MainStepState>(() => {
+    const todayKey = getLocalDateKey();
+    const fromStorage = loadMainStep(todayKey);
+    const fromState = state.mainStepByDate?.[todayKey];
+    if (fromState) {
+      return {
+        text:
+          fromState.text && fromState.text !== DEFAULT_MAIN_STEP_TEXT
+            ? fromState.text
+            : fromStorage.text,
+        completed: Boolean(fromState.completed || fromStorage.completed),
+      };
+    }
+    return fromStorage;
+  });
   const [isEditingMainStep, setIsEditingMainStep] = useState(false);
   const [mainStepDraft, setMainStepDraft] = useState('');
   const [showMainStepNudge, setShowMainStepNudge] = useState(false);
@@ -573,6 +603,33 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
     };
   }, [checkAndSendPillarNotification]);
 
+  // Keep local 4 Pillars & Main Step synchronized when PlayerState changes (e.g. Drive restore/merge or chronicle recovery)
+  useEffect(() => {
+    const currentKey = getLocalDateKey();
+    const statePillars = state.dailyPillarsByDate?.[currentKey];
+    if (statePillars) {
+      const storagePillars = loadDailyPillars(currentKey);
+      const next: Record<string, boolean> = {};
+      for (const p of DAILY_PILLARS) {
+        next[p.id] = Boolean(statePillars[p.id] ?? storagePillars[p.id]);
+      }
+      setCompletedPillars(next);
+    }
+    const stateMain = state.mainStepByDate?.[currentKey];
+    if (stateMain) {
+      setMainStep((prev) => ({
+        text:
+          stateMain.text && stateMain.text !== DEFAULT_MAIN_STEP_TEXT
+            ? stateMain.text
+            : prev.text,
+        completed: Boolean(stateMain.completed),
+      }));
+    }
+    if (state.customPillarTasks) {
+      setCustomMicroActions((prev) => ({ ...prev, ...state.customPillarTasks }));
+    }
+  }, [state.dailyPillarsByDate, state.mainStepByDate, state.customPillarTasks]);
+
   const completedPillarsCount = DAILY_PILLARS.filter((p) => Boolean(completedPillars[p.id])).length;
   const priorityPillar = getPriorityPillarInfo(currentLocalMinutes, completedPillars);
   const activeScheduleWindowId = getActiveScheduleWindowId(currentLocalMinutes);
@@ -581,10 +638,57 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
 
   const handleDownloadPillarsIcs = () => {
     soundEngine.playClick();
-    downloadPillarsIcs();
+    downloadPillarsIcs({
+      completedMap: completedPillars,
+      customTasks: customMicroActions,
+      mainStep,
+    });
     setIcsDownloaded(true);
     window.setTimeout(() => {
       setIcsDownloaded(false);
+    }, 2000);
+  };
+
+  const handleDownloadSinglePillarIcs = (pillarId: DailyPillarItem['id']) => {
+    soundEngine.playClick();
+    downloadSinglePillarIcs(pillarId, completedPillars, customMicroActions, mainStep);
+    setSingleIcsDownloadedId(pillarId);
+    window.setTimeout(() => {
+      setSingleIcsDownloadedId((prev) => (prev === pillarId ? null : prev));
+    }, 2000);
+  };
+
+  const handleCopyDailyPlanReport = async () => {
+    soundEngine.playClick();
+    const levelNow = getLevelInfo(state.totalXp).level;
+    const reportText = buildDailyPlanReportText({
+      dateKey: pillarsDateKey,
+      completedMap: completedPillars,
+      customTasks: customMicroActions,
+      mainStep,
+      foodLog: state.foodLog,
+      totalXp: state.totalXp,
+      level: levelNow,
+    });
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(reportText);
+      } else {
+        throw new Error('Clipboard unavailable');
+      }
+    } catch {
+      const textarea = document.createElement('textarea');
+      textarea.value = reportText;
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      document.execCommand('copy');
+      document.body.removeChild(textarea);
+    }
+    setDailyReportCopied(true);
+    window.setTimeout(() => {
+      setDailyReportCopied(false);
     }, 2000);
   };
 
@@ -612,6 +716,11 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
     };
     setMainStep(nextMainStep);
     saveMainStep(currentKey, nextMainStep);
+    onSaveMainStepText?.({
+      text: nextMainStep.text,
+      completed: nextMainStep.completed,
+      dateKey: currentKey,
+    });
     setIsEditingMainStep(false);
     soundEngine.playClick();
   };
@@ -693,6 +802,7 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
     }
     setCustomMicroActions(nextCustom);
     saveCustomPillarTasks(nextCustom);
+    onUpdateCustomPillarTasks?.(nextCustom);
     notifyDailyStorageChanged();
     setIsEditingPillars(false);
     soundEngine.playClick();
@@ -706,6 +816,7 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
     setMicroActionDrafts(defaultDrafts);
     setCustomMicroActions({});
     clearCustomPillarTasks();
+    onUpdateCustomPillarTasks?.({});
     notifyDailyStorageChanged();
     soundEngine.playClick();
   };
@@ -1112,7 +1223,7 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
             <button
               type="button"
               onClick={handleDownloadPillarsIcs}
-              title="Экспортировать 4 Столпа в календарь (.ics)"
+              title="Экспортировать 4 Столпа в календарь (.ics) с отметками [ВЫПОЛНЕНО]"
               aria-label="В календарь (.ics)"
               className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-medium transition-all duration-200 active:scale-95 ${
                 icsDownloaded
@@ -1126,6 +1237,25 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
                 <CalendarPlus className="w-3 h-3 shrink-0" />
               )}
               <span>{icsDownloaded ? '.ics скачан' : 'В календарь (.ics)'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleCopyDailyPlanReport()}
+              title="Скопировать готовый отчёт о выполнении плана дня в буфер обмена"
+              aria-label="Скопировать отчёт дня"
+              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-medium transition-all duration-200 active:scale-95 ${
+                dailyReportCopied
+                  ? 'bg-emerald-500/20 border-emerald-400/70 text-emerald-200'
+                  : 'bg-[#080f20] border-slate-700/80 text-slate-300 hover:border-[#d4af37]/60 hover:text-[#f5d77f]'
+              }`}
+            >
+              {dailyReportCopied ? (
+                <Check className="w-3 h-3 shrink-0" />
+              ) : (
+                <Copy className="w-3 h-3 shrink-0" />
+              )}
+              <span>{dailyReportCopied ? 'Скопировано' : 'Отчёт дня'}</span>
             </button>
 
             <button
@@ -1525,21 +1655,45 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
                     </div>
                   </button>
 
-                  {pillar.tab && (
-                    <button
-                      type="button"
-                      onClick={() => onSelectTab(pillar.tab!)}
-                      className={`${
-                        priorityTone === 'gold'
-                          ? 'btn-3d-gold'
-                          : 'btn-3d-navy text-[#f5d77f]'
-                      } min-h-[28px] px-2 rounded text-[10px] flex items-center gap-1 whitespace-nowrap shrink-0 self-center`}
-                      title={`Перейти во вкладку «${pillar.tabLabel}»`}
-                    >
-                      <span>{pillar.tabLabel}</span>
-                      <ArrowRight className="w-3 h-3 shrink-0" />
-                    </button>
-                  )}
+                  <div className="flex items-center gap-1 shrink-0 self-center">
+                    {isDone && (
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadSinglePillarIcs(pillar.id)}
+                        className={`min-h-[28px] px-1.5 rounded border text-[10px] font-medium flex items-center gap-1 whitespace-nowrap transition-all active:scale-95 ${
+                          singleIcsDownloadedId === pillar.id
+                            ? 'bg-emerald-500/30 border-emerald-300 text-emerald-100'
+                            : 'bg-emerald-950/50 border-emerald-500/45 text-emerald-200 hover:border-emerald-300'
+                        }`}
+                        title={`Скачать обновлённый .ics с пометкой [ВЫПОЛНЕНО] для «${pillar.title}»`}
+                      >
+                        {singleIcsDownloadedId === pillar.id ? (
+                          <Check className="w-3 h-3 shrink-0" />
+                        ) : (
+                          <CalendarPlus className="w-3 h-3 shrink-0" />
+                        )}
+                        <span>
+                          {singleIcsDownloadedId === pillar.id ? 'Скачано' : '.ics ✓'}
+                        </span>
+                      </button>
+                    )}
+
+                    {pillar.tab && (
+                      <button
+                        type="button"
+                        onClick={() => onSelectTab(pillar.tab!)}
+                        className={`${
+                          priorityTone === 'gold'
+                            ? 'btn-3d-gold'
+                            : 'btn-3d-navy text-[#f5d77f]'
+                        } min-h-[28px] px-2 rounded text-[10px] flex items-center gap-1 whitespace-nowrap shrink-0`}
+                        title={`Перейти во вкладку «${pillar.tabLabel}»`}
+                      >
+                        <span>{pillar.tabLabel}</span>
+                        <ArrowRight className="w-3 h-3 shrink-0" />
+                      </button>
+                    )}
+                  </div>
                 </div>
               );
             })}

@@ -1,5 +1,15 @@
-import { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, Clapperboard, Cloud, Download, Volume2, VolumeX, X } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Clapperboard,
+  Cloud,
+  CloudDownload,
+  Download,
+  ShieldCheck,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
 import type {
   ActionCategory,
   ActionOutcomeCard,
@@ -15,6 +25,7 @@ import type {
   PlayerState,
   ProfessionSkill,
   Quest,
+  QuickActionRecord,
   RelapseCategory,
   RelapseRecord,
   StatKey,
@@ -27,27 +38,69 @@ import {
   createInitialState,
   QUEST_GENERATOR_POOL,
   RELAPSE_CATEGORY_META,
+  STARTER_BOOK_IDS,
   STORAGE_KEY,
 } from './data/initialState';
 import {
+  BOOK_STATUS_META,
   calculateActionScore,
   calculateFocusAutoC,
   calculateWalkingAutoC,
   getLevelInfo,
+  getSleepMultiplier,
+  resolveBookStatus,
   STAT_META,
   validateProofText,
 } from './utils/engine';
 import { buildCoachRecommendation } from './utils/advisors';
-import { getTomorrowLocalDateKey, saveMainStep } from './utils/pillarsCalendar';
+import {
+  deepMergePlayerStates,
+  DRIVE_AUTH_EVENT,
+  DRIVE_SYNC_FILENAME,
+  DriveAuthExpiredError,
+  getAccessToken,
+  isDriveAutoSyncConfirmed,
+  loadDriveSyncMeta,
+  setDriveAutoSyncConfirmed,
+  syncStateToDriveCanonicalFile,
+  type CloudRegressionRisk,
+  type DriveFileItem,
+} from './utils/googleDrive';
+import {
+  DAILY_PILLARS,
+  getLocalDateKey,
+  getTomorrowLocalDateKey,
+  loadCustomPillarTasks,
+  loadDailySleep,
+  loadMainStep,
+  reconcilePillarsFromChronicle,
+  saveCustomPillarTasks,
+  saveDailyPillars,
+  saveDailySleep,
+  saveMainStep,
+  VERIFIED_DEC1_DATE_KEY,
+} from './utils/pillarsCalendar';
 import { soundEngine } from './utils/sound';
+import {
+  evaluateQuickActionOutcome,
+  formatResourceDeltasSummary,
+  formatStatDeltasSummary,
+} from './utils/quickActions';
 import { AvatarPedestal } from './components/AvatarPedestal';
 import { BroadcastOutcomeCard } from './components/BroadcastOutcomeCard';
-import { StartupDriveSyncBanner } from './components/StartupDriveSyncBanner';
+import type { QuickActionSubmitPayload } from './components/QuickActionsPanel';
+import {
+  StartupDriveSyncBanner,
+  type DriveAutoSyncInfo,
+} from './components/StartupDriveSyncBanner';
 import { XpParticles } from './components/XpParticles';
 import { DaySeasonTab, type QuestExecutionPayload } from './components/tabs/DaySeasonTab';
 import { StatsTreeTab } from './components/tabs/StatsTreeTab';
 import { InventoryTab } from './components/tabs/InventoryTab';
-import { ProfessionBooksTab } from './components/tabs/ProfessionBooksTab';
+import {
+  ProfessionBooksTab,
+  type BookUpdatePayload,
+} from './components/tabs/ProfessionBooksTab';
 import { TrainerFoodTab, type StructuredWorkoutPayload } from './components/tabs/TrainerFoodTab';
 import { FinanceTab } from './components/tabs/FinanceTab';
 import { GoalsLoreTab } from './components/tabs/GoalsLoreTab';
@@ -71,15 +124,19 @@ function formatShortDate(): string {
 }
 
 function getTodayIso(): string {
-  return new Date().toISOString().slice(0, 10);
+  return getLocalDateKey();
 }
 
+const STORAGE_RECOVERY_KEY = `${STORAGE_KEY}_recovery`;
+
 /**
- * Backward-compatible hydration for v1 localStorage and JSON backups.
- * Guarantees new fields (personalProfile, relapseControl, formulaText, etc.) always exist.
+ * Deep field-level hydration for localStorage and JSON backups.
+ * Never wipes existing user data (foodLog, eventLog, XP, books, 4 Pillars) on build updates;
+ * adds new fields on top and reconciles 4 Pillars from the chronicle (including 01.12.2026 facts).
  */
 function mergeWithBaseState(parsed: Partial<PlayerState>, resetDailyIfNewDay: boolean): PlayerState {
   const base = createInitialState();
+  const todayKey = getTodayIso();
 
   const mergedPersonalProfile: PersonalProfile = {
     pointASummary:
@@ -128,11 +185,194 @@ function mergeWithBaseState(parsed: Partial<PlayerState>, resetDailyIfNewDay: bo
       : base.relapseControl.history,
   };
 
+  const shouldApplyOneTimeStarterReset = parsed.booksHonestResetDone !== true;
+  const rawBooks = Array.isArray(parsed.books) ? parsed.books : base.books;
+  const normalizedBooks: BookItem[] = rawBooks.map((book) => {
+    if (shouldApplyOneTimeStarterReset && STARTER_BOOK_IDS.has(book.id)) {
+      return {
+        ...book,
+        status: 'not_started',
+        progress: 0,
+        completed: false,
+      };
+    }
+    const status = resolveBookStatus(book);
+    const progress =
+      status === 'not_started'
+        ? 0
+        : status === 'completed'
+          ? 100
+          : Math.min(99, Math.max(0, Math.round(Number(book.progress) || 0)));
+    return {
+      ...book,
+      status,
+      progress,
+      completed: status === 'completed',
+    };
+  });
+
+  const rawEventLog = Array.isArray(parsed.eventLog) ? parsed.eventLog : base.eventLog;
+  const { pillarsByDate, restoredDec1Entry } = reconcilePillarsFromChronicle(
+    rawEventLog,
+    parsed.dailyPillarsByDate,
+    todayKey
+  );
+
+  // Mirror reconciled pillars back to per-day localStorage keys without wiping anything
+  for (const [dk, map] of Object.entries(pillarsByDate)) {
+    if (dk === todayKey || dk === VERIFIED_DEC1_DATE_KEY || Object.values(map).some(Boolean)) {
+      saveDailyPillars(dk, map, { silent: true });
+    }
+  }
+
+  const finalEventLog: EventLogEntry[] = restoredDec1Entry
+    ? [restoredDec1Entry, ...rawEventLog].slice(0, 250)
+    : [...rawEventLog];
+
+  // Reconcile per-day sleep hours from state + localStorage (never auto-reset to 6.0)
+  const mergedSleepByDate: Record<string, number> = {
+    ...(parsed.sleepByDate ?? {}),
+  };
+  const storedTodaySleep = loadDailySleep(todayKey);
+  if (storedTodaySleep !== null && mergedSleepByDate[todayKey] === undefined) {
+    mergedSleepByDate[todayKey] = storedTodaySleep;
+  }
+  const storedDec1Sleep = loadDailySleep(VERIFIED_DEC1_DATE_KEY);
+  if (storedDec1Sleep !== null && mergedSleepByDate[VERIFIED_DEC1_DATE_KEY] === undefined) {
+    mergedSleepByDate[VERIFIED_DEC1_DATE_KEY] = storedDec1Sleep;
+  }
+
+  let mergedFoodLog: FoodEntry[] = Array.isArray(parsed.foodLog)
+    ? [...parsed.foodLog]
+    : [...base.foodLog];
+
+  const needsDec1SleepAndFoodSeed = parsed.dec1SleepAndFoodApplied !== true;
+  if (needsDec1SleepAndFoodSeed) {
+    // 1. Verified factual sleep for 01.12.2026: 8.0 ч (unless user already saved a custom non-default value)
+    if (mergedSleepByDate[VERIFIED_DEC1_DATE_KEY] === undefined) {
+      mergedSleepByDate[VERIFIED_DEC1_DATE_KEY] = 8.0;
+    }
+    if (
+      todayKey !== VERIFIED_DEC1_DATE_KEY &&
+      mergedSleepByDate[todayKey] === undefined &&
+      (typeof parsed.owner?.sleepHours !== 'number' || parsed.owner.sleepHours === 6.0)
+    ) {
+      mergedSleepByDate[todayKey] = 8.0;
+    }
+    saveDailySleep(VERIFIED_DEC1_DATE_KEY, mergedSleepByDate[VERIFIED_DEC1_DATE_KEY]);
+
+    const hasDec1SleepLog = finalEventLog.some(
+      (ev) =>
+        ev.id === 'ev_sleep_2026_12_01_8h' ||
+        (ev.isoDate === VERIFIED_DEC1_DATE_KEY && (ev.title ?? '').toLowerCase().includes('сон'))
+    );
+    if (!hasDec1SleepLog) {
+      finalEventLog.unshift({
+        id: 'ev_sleep_2026_12_01_8h',
+        timestamp: '01.12.2026, 07:30',
+        isoDate: VERIFIED_DEC1_DATE_KEY,
+        title: 'Сон зафиксирован: 8.0 ч',
+        detail: 'Полное восстановление (8+ ч) · Множитель сна 1.08×',
+        type: 'stat',
+      });
+    }
+
+    // 2. Verified factual breakfast for 01.12.2026: semolina porridge (~360 kcal estimated by memory)
+    const hasMannaya = mergedFoodLog.some(
+      (f) =>
+        f.id === 'fd_2026_12_01_mannaya_kasha' ||
+        (f.name ?? '').toLowerCase().includes('манная каша')
+    );
+    if (!hasMannaya) {
+      mergedFoodLog = [
+        {
+          id: 'fd_2026_12_01_mannaya_kasha',
+          timestamp: '08:30',
+          isoDate: VERIFIED_DEC1_DATE_KEY,
+          name: 'Манная каша (оценка по памяти)',
+          grams: 350,
+          calories: 360,
+          protein: 10,
+          fat: 8,
+          carbs: 62,
+          isEstimated: true,
+          coachNote:
+            'Оценочная калорийность (~360 ккал, большая тарелка без точного взвешивания и фото). Авторасчёт БЖУ: Б 10г · Ж 8г · У 62г.',
+        },
+        ...mergedFoodLog,
+      ];
+    }
+
+    const hasMannayaLog = finalEventLog.some(
+      (ev) =>
+        ev.id === 'ev_food_2026_12_01_mannaya_kasha' ||
+        (ev.title ?? '').toLowerCase().includes('манная каша')
+    );
+    if (!hasMannayaLog) {
+      finalEventLog.unshift({
+        id: 'ev_food_2026_12_01_mannaya_kasha',
+        timestamp: '01.12.2026, 08:30',
+        isoDate: VERIFIED_DEC1_DATE_KEY,
+        title: 'Питание (оценка по памяти): Манная каша',
+        detail:
+          '~360 ккал (оценочно) · Б 10г · Ж 8г · У 62г · Большая тарелка без точного взвешивания и фото',
+        type: 'food',
+      });
+    }
+  }
+
+  // Exact sleep resolution: user-saved value for today > parsed owner.sleepHours > 01.12.2026 > base
+  const resolvedSleepHours: number = (() => {
+    if (typeof mergedSleepByDate[todayKey] === 'number' && mergedSleepByDate[todayKey] > 0) {
+      return Number(mergedSleepByDate[todayKey].toFixed(1));
+    }
+    if (
+      typeof parsed.owner?.sleepHours === 'number' &&
+      Number.isFinite(parsed.owner.sleepHours) &&
+      parsed.owner.sleepHours > 0
+    ) {
+      return Number(parsed.owner.sleepHours.toFixed(1));
+    }
+    if (typeof mergedSleepByDate[VERIFIED_DEC1_DATE_KEY] === 'number') {
+      return Number(mergedSleepByDate[VERIFIED_DEC1_DATE_KEY].toFixed(1));
+    }
+    return base.owner.sleepHours;
+  })();
+  saveDailySleep(todayKey, resolvedSleepHours);
+
+  const todayMainStepFromStorage = loadMainStep(todayKey);
+  const mergedMainStepByDate: Record<string, { text: string; completed: boolean }> = {
+    ...(parsed.mainStepByDate ?? {}),
+  };
+  if (!mergedMainStepByDate[todayKey]) {
+    mergedMainStepByDate[todayKey] = todayMainStepFromStorage;
+  } else {
+    mergedMainStepByDate[todayKey] = {
+      text: mergedMainStepByDate[todayKey].text || todayMainStepFromStorage.text,
+      completed: Boolean(
+        mergedMainStepByDate[todayKey].completed || todayMainStepFromStorage.completed
+      ),
+    };
+  }
+  saveMainStep(todayKey, mergedMainStepByDate[todayKey], { silent: true });
+
+  const mergedCustomPillarTasks: Record<string, string> = {
+    ...loadCustomPillarTasks(),
+    ...(parsed.customPillarTasks ?? {}),
+  };
+  if (Object.keys(mergedCustomPillarTasks).length > 0) {
+    saveCustomPillarTasks(mergedCustomPillarTasks);
+  }
+
   const merged: PlayerState = {
     ...base,
     ...parsed,
     version: Math.max(base.version, typeof parsed.version === 'number' ? parsed.version : 1),
-    owner: { ...base.owner, ...parsed.owner },
+    owner: {
+      ...base.owner,
+      ...parsed.owner,
+      sleepHours: resolvedSleepHours,
+    },
     personalProfile: mergedPersonalProfile,
     relapseControl: mergedRelapseControl,
     baseStats: { ...base.baseStats, ...parsed.baseStats },
@@ -157,9 +397,27 @@ function mergeWithBaseState(parsed: Partial<PlayerState>, resetDailyIfNewDay: bo
     quests: Array.isArray(parsed.quests) ? parsed.quests : base.quests,
     thoughts: Array.isArray(parsed.thoughts) ? parsed.thoughts : base.thoughts,
     inventory: Array.isArray(parsed.inventory) ? parsed.inventory : base.inventory,
-    books: Array.isArray(parsed.books) ? parsed.books : base.books,
-    foodLog: Array.isArray(parsed.foodLog) ? parsed.foodLog : base.foodLog,
-    eventLog: Array.isArray(parsed.eventLog) ? parsed.eventLog : base.eventLog,
+    books: normalizedBooks,
+    booksHonestResetDone: true,
+    foodLog: mergedFoodLog,
+    eventLog: finalEventLog.slice(0, 250),
+    dailyPillarsByDate: pillarsByDate,
+    mainStepByDate: mergedMainStepByDate,
+    sleepByDate: mergedSleepByDate,
+    sleepManuallySetAt:
+      parsed.sleepManuallySetAt ??
+      (needsDec1SleepAndFoodSeed ? new Date().toISOString() : undefined),
+    dec1SleepAndFoodApplied: true,
+    quickActionLog: Array.isArray(parsed.quickActionLog) ? parsed.quickActionLog.slice(0, 100) : [],
+    quickActionStreaks:
+      parsed.quickActionStreaks && typeof parsed.quickActionStreaks === 'object'
+        ? { ...parsed.quickActionStreaks }
+        : {},
+    quickActionTodayCounts:
+      parsed.quickActionTodayCounts && typeof parsed.quickActionTodayCounts === 'object'
+        ? { ...parsed.quickActionTodayCounts }
+        : {},
+    customPillarTasks: mergedCustomPillarTasks,
     lastAutoDifficulty: {
       ...base.lastAutoDifficulty,
       ...(parsed.lastAutoDifficulty ?? {}),
@@ -185,9 +443,8 @@ function mergeWithBaseState(parsed: Partial<PlayerState>, resetDailyIfNewDay: bo
   };
 
   if (resetDailyIfNewDay) {
-    const today = getTodayIso();
-    if (merged.lastActiveDate !== today) {
-      merged.lastActiveDate = today;
+    if (merged.lastActiveDate !== todayKey) {
+      merged.lastActiveDate = todayKey;
       merged.todayCategoryCounts = base.todayCategoryCounts;
       merged.todayWalkingMinutes = 0;
       merged.quests = merged.quests.map((q) => ({ ...q, completedToday: false }));
@@ -197,24 +454,46 @@ function mergeWithBaseState(parsed: Partial<PlayerState>, resetDailyIfNewDay: bo
   return merged;
 }
 
-function loadInitialStateSafe(): { state: PlayerState; warning: string | null } {
+function loadInitialStateSafe(): {
+  state: PlayerState;
+  warning: string | null;
+  skipInitialOverwrite: boolean;
+} {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { state: createInitialState(), warning: null };
-    const parsed = JSON.parse(raw) as Partial<PlayerState>;
-    if (!parsed || typeof parsed !== 'object' || !parsed.baseStats || !parsed.owner) {
+    if (!raw) {
       return {
-        state: createInitialState(),
-        warning:
-          'Сохранённые данные в localStorage повреждены или неполные. Загружена базовая Точка А — при наличии импортируйте JSON-бэкап.',
+        state: mergeWithBaseState({}, true),
+        warning: null,
+        skipInitialOverwrite: false,
       };
     }
-    return { state: mergeWithBaseState(parsed, true), warning: null };
+    const parsed = JSON.parse(raw) as Partial<PlayerState>;
+    if (!parsed || typeof parsed !== 'object') {
+      try {
+        localStorage.setItem(STORAGE_RECOVERY_KEY, raw);
+      } catch {
+        // Ignore recovery write error
+      }
+      return {
+        state: mergeWithBaseState({}, true),
+        warning:
+          'Сохранённые данные в localStorage повреждены (сырая копия сохранена в резервный ключ). Восстановите бэкап из Google Drive или JSON, чтобы не потерять прогресс.',
+        skipInitialOverwrite: true,
+      };
+    }
+    // Even if some fields are missing after a code update, merge deeply on top of base without wiping anything!
+    return {
+      state: mergeWithBaseState(parsed, true),
+      warning: null,
+      skipInitialOverwrite: false,
+    };
   } catch {
     return {
-      state: createInitialState(),
+      state: mergeWithBaseState({}, true),
       warning:
-        'Не удалось прочитать localStorage (возможно, режим инкогнито или ошибка памяти браузера). Сессия работает в оперативной памяти — регулярно сохраняйте JSON-бэкап.',
+        'Не удалось прочитать localStorage (возможно, ошибка памяти браузера или битый JSON). Автоматическая перезапись заблокирована — восстановите бэкап из Google Drive или JSON.',
+      skipInitialOverwrite: true,
     };
   }
 }
@@ -225,22 +504,199 @@ export default function App() {
   const [storageWarning, setStorageWarning] = useState<string | null>(initialBoot.warning);
   const [activeTab, setActiveTab] = useState<TabId>('day_season');
   const [particles, setParticles] = useState<XpParticle[]>([]);
+  const [driveAutoSyncInfo, setDriveAutoSyncInfo] = useState<DriveAutoSyncInfo>(() => ({
+    confirmedInSession: isDriveAutoSyncConfirmed(),
+    status: 'idle',
+    lastSyncedAt: loadDriveSyncMeta()?.lastSyncedAt,
+  }));
+
+  const [blockedDriveConflict, setBlockedDriveConflict] = useState<{
+    file: DriveFileItem;
+    cloudJson: string;
+    cloudState: Partial<PlayerState>;
+    risk: CloudRegressionRisk;
+  } | null>(null);
+
+  const hasMountedRef = useRef(false);
+  const skipNextStorageWriteRef = useRef(initialBoot.skipInitialOverwrite);
+  const suppressNextAutoSyncRef = useRef(false);
+  const autoSyncTimerRef = useRef<number | null>(null);
+  const latestStateRef = useRef<PlayerState>(state);
+  latestStateRef.current = state;
 
   // Sync Web Audio enabled state
   useEffect(() => {
     soundEngine.setEnabled(state.soundEnabled);
   }, [state.soundEnabled]);
 
-  // Autosave to localStorage with explicit user-visible warning on write failure
+  // Keep Drive auto-sync metadata synchronized across components
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch {
-      setStorageWarning(
-        'Ошибка записи в localStorage (закончилось место или хранилище заблокировано браузером). Прогресс сохранён в памяти текущей вкладки — скачайте JSON-бэкап прямо сейчас.'
-      );
+    const syncDriveFlags = () => {
+      const meta = loadDriveSyncMeta();
+      const confirmed = isDriveAutoSyncConfirmed();
+      setDriveAutoSyncInfo((prev) => ({
+        ...prev,
+        confirmedInSession: confirmed,
+        lastSyncedAt: meta?.lastSyncedAt ?? prev.lastSyncedAt,
+        status: !confirmed && prev.status === 'syncing' ? 'idle' : prev.status,
+      }));
+    };
+    window.addEventListener(DRIVE_AUTH_EVENT, syncDriveFlags);
+    return () => window.removeEventListener(DRIVE_AUTH_EVENT, syncDriveFlags);
+  }, []);
+
+  const pushLocalToDriveNow = useCallback(
+    async (
+      snapshot?: PlayerState,
+      options?: { bypassGuard?: boolean }
+    ): Promise<{ ok: boolean; error?: string; blocked?: boolean }> => {
+      const token = await getAccessToken();
+      if (!token) {
+        setDriveAutoSyncConfirmed(false);
+        setDriveAutoSyncInfo((prev) => ({
+          ...prev,
+          confirmedInSession: false,
+          status: 'needs_reauth',
+          errorMessage: 'Требуется обновить доступ к Google Drive (локальные данные сохранены).',
+        }));
+        return {
+          ok: false,
+          error: 'Требуется обновить доступ к Google Drive.',
+        };
+      }
+
+      setDriveAutoSyncInfo((prev) => ({
+        ...prev,
+        status: 'syncing',
+        errorMessage: undefined,
+      }));
+
+      try {
+        const targetState = snapshot ?? latestStateRef.current;
+        const jsonContent = JSON.stringify(targetState, null, 2);
+        const result = await syncStateToDriveCanonicalFile(
+          token,
+          jsonContent,
+          loadDriveSyncMeta(),
+          options?.bypassGuard
+            ? undefined
+            : {
+                guardAgainstRegression: true,
+                localState: targetState,
+                todayDateKey: getTodayIso(),
+              }
+        );
+
+        if (result.blocked) {
+          soundEngine.playError();
+          setBlockedDriveConflict({
+            file: result.file,
+            cloudJson: result.cloudJson,
+            cloudState: result.cloudState,
+            risk: result.risk,
+          });
+          setDriveAutoSyncInfo((prev) => ({
+            ...prev,
+            status: 'error',
+            errorMessage:
+              'Автоперезапись Drive заблокирована: в облаке больше записей за сегодня. Выберите «Объединить» или «Восстановить из облака».',
+          }));
+          return {
+            ok: false,
+            blocked: true,
+            error: 'Перезапись заблокирована защитой от потери данных — выберите слияние или восстановление.',
+          };
+        }
+
+        setDriveAutoSyncInfo((prev) => ({
+          ...prev,
+          status: 'synced',
+          lastSyncedAt: result.meta.lastSyncedAt ?? new Date().toISOString(),
+          errorMessage: undefined,
+        }));
+        return { ok: true };
+      } catch (err) {
+        if (err instanceof DriveAuthExpiredError) {
+          setDriveAutoSyncInfo((prev) => ({
+            ...prev,
+            confirmedInSession: false,
+            status: 'needs_reauth',
+            errorMessage: err.message,
+          }));
+          return { ok: false, error: err.message };
+        }
+        const msg =
+          err instanceof Error ? err.message : 'Ошибка автосинхронизации с Google Drive.';
+        setDriveAutoSyncInfo((prev) => ({
+          ...prev,
+          status: 'error',
+          errorMessage: msg,
+        }));
+        return { ok: false, error: msg };
+      }
+    },
+    []
+  );
+
+  const handleConfirmSessionAutoSync = useCallback(
+    (enabled: boolean, options?: { syncNow?: boolean }) => {
+      setDriveAutoSyncConfirmed(enabled);
+      const isNowConfirmed = enabled && isDriveAutoSyncConfirmed();
+      setDriveAutoSyncInfo((prev) => ({
+        ...prev,
+        confirmedInSession: isNowConfirmed,
+        errorMessage: undefined,
+      }));
+      if (isNowConfirmed && options?.syncNow !== false) {
+        void pushLocalToDriveNow(latestStateRef.current);
+      }
+    },
+    [pushLocalToDriveNow]
+  );
+
+  // Autosave to localStorage (protected against overwriting corrupt/existing data on boot failure)
+  // + debounced auto-sync to Google Drive when confirmed in current session
+  useEffect(() => {
+    if (skipNextStorageWriteRef.current) {
+      skipNextStorageWriteRef.current = false;
+    } else {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      } catch {
+        setStorageWarning(
+          'Ошибка записи в localStorage (закончилось место или хранилище заблокировано браузером). Прогресс сохранён в памяти текущей вкладки — скачайте JSON-бэкап прямо сейчас.'
+        );
+      }
     }
-  }, [state]);
+
+    if (!hasMountedRef.current) {
+      hasMountedRef.current = true;
+      return;
+    }
+
+    if (suppressNextAutoSyncRef.current) {
+      suppressNextAutoSyncRef.current = false;
+      return;
+    }
+
+    if (!driveAutoSyncInfo.confirmedInSession) {
+      return;
+    }
+
+    if (autoSyncTimerRef.current !== null) {
+      window.clearTimeout(autoSyncTimerRef.current);
+    }
+    autoSyncTimerRef.current = window.setTimeout(() => {
+      autoSyncTimerRef.current = null;
+      void pushLocalToDriveNow(latestStateRef.current);
+    }, 2500);
+
+    return () => {
+      if (autoSyncTimerRef.current !== null) {
+        window.clearTimeout(autoSyncTimerRef.current);
+      }
+    };
+  }, [state, driveAutoSyncInfo.confirmedInSession, pushLocalToDriveNow]);
 
   const spawnParticle = useCallback(
     (x: number, y: number, text: string, subtext?: string, tone: XpParticle['tone'] = 'gold') => {
@@ -500,6 +956,191 @@ export default function App() {
           ),
         };
       },
+    });
+  };
+
+  const handleLogQuickAction = (
+    payload: QuickActionSubmitPayload,
+    coords: { x: number; y: number }
+  ) => {
+    const cleanTitle = payload.title.trim();
+    if (cleanTitle.length < 2) {
+      soundEngine.playError();
+      return;
+    }
+
+    const todayKey = getTodayIso();
+    const nowLabel = formatNow();
+    const nowIso = new Date().toISOString();
+
+    setState((prev) => {
+      const evalResult = evaluateQuickActionOutcome(prev, {
+        title: cleanTitle,
+        classification: payload.classification,
+        manualOverride: payload.manualOverride,
+        todayDateKey: todayKey,
+      });
+
+      const isNegative = evalResult.polarity === 'negative';
+      const prevLevel = getLevelInfo(prev.totalXp).level;
+      const nextTotalXp = prev.totalXp + (isNegative ? 0 : evalResult.xpDelta);
+      const nextLevel = getLevelInfo(nextTotalXp).level;
+
+      const nextBaseStats = { ...prev.baseStats };
+      for (const [k, delta] of Object.entries(evalResult.statDeltas) as [StatKey, number][]) {
+        if (typeof delta === 'number' && delta !== 0) {
+          nextBaseStats[k] = Math.min(100, Math.max(1, Number((nextBaseStats[k] + delta).toFixed(2))));
+        }
+      }
+
+      const nextResources = {
+        hp: Math.min(100, Math.max(0, Math.round(prev.resources.hp + (evalResult.resourceDeltas.hp ?? 0)))),
+        mana: Math.min(100, Math.max(0, Math.round(prev.resources.mana + (evalResult.resourceDeltas.mana ?? 0)))),
+        spirit: Math.min(100, Math.max(0, Math.round(prev.resources.spirit + (evalResult.resourceDeltas.spirit ?? 0)))),
+      };
+
+      const statText = formatStatDeltasSummary(evalResult.statDeltas);
+      const resText = formatResourceDeltasSummary(evalResult.resourceDeltas);
+
+      if (isNegative) {
+        soundEngine.playError();
+      } else if (nextLevel > prevLevel) {
+        soundEngine.playLevelUp();
+        spawnParticle(coords.x, coords.y - 24, `УРОВЕНЬ ${nextLevel}!`, `+${evalResult.xpDelta} XP`, 'emerald');
+      } else if (evalResult.xpDelta > 0) {
+        soundEngine.playXpGain();
+        spawnParticle(
+          coords.x,
+          coords.y,
+          `+${evalResult.xpDelta} XP`,
+          statText || resText || evalResult.domainLabel,
+          'gold'
+        );
+      } else {
+        soundEngine.playClick();
+      }
+
+      const recordId = `qa_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const quickRecord: QuickActionRecord = {
+        id: recordId,
+        timestamp: nowLabel,
+        isoDate: todayKey,
+        presetId: evalResult.presetId,
+        actionKey: evalResult.actionKey,
+        title: evalResult.title,
+        note: payload.note,
+        domain: evalResult.domain,
+        domainLabel: evalResult.domainLabel,
+        polarity: evalResult.polarity,
+        category: evalResult.category,
+        manualOverride: evalResult.manualOverride,
+        classificationReason: evalResult.classificationReason,
+        xpDelta: evalResult.xpDelta,
+        statDeltas: evalResult.statDeltas,
+        resourceDeltas: evalResult.resourceDeltas,
+        buffDebuffLabel: evalResult.buffDebuffLabel,
+        actionStreak: evalResult.actionStreak,
+        repeatTodayCount: evalResult.repeatTodayCount,
+        antiFarmMultiplier: evalResult.antiFarmMultiplier,
+        causalFormula: evalResult.causalFormula,
+      };
+
+      const nextStreaks = { ...(prev.quickActionStreaks ?? {}) };
+      if (!isNegative) {
+        nextStreaks[evalResult.actionKey] = {
+          count: evalResult.actionStreak,
+          lastDate: todayKey,
+        };
+      }
+
+      const nextTodayCounts = {
+        ...(prev.quickActionTodayCounts ?? {}),
+        [evalResult.actionKey]: {
+          date: todayKey,
+          count: evalResult.repeatTodayCount,
+        },
+      };
+
+      const nextTodayCategoryCounts = isNegative
+        ? prev.todayCategoryCounts
+        : {
+            ...prev.todayCategoryCounts,
+            [evalResult.category]: (prev.todayCategoryCounts[evalResult.category] ?? 0) + 1,
+          };
+
+      const classificationTag = `${evalResult.domainLabel} (${isNegative ? '−' : '+'})`;
+      const detailParts = [
+        evalResult.classificationReason,
+        !isNegative ? `Серия действия: ${evalResult.actionStreak} дн.` : null,
+        `Повтор за день: #${evalResult.repeatTodayCount}`,
+        evalResult.buffDebuffLabel,
+      ].filter(Boolean);
+
+      const outcomeCard: ActionOutcomeCard = {
+        id: `out_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        timestamp: nowLabel,
+        kind: 'quick_action',
+        title: `${isNegative ? '−' : '+'} ${evalResult.title}`,
+        factSummary: `${classificationTag} · Повтор #${evalResult.repeatTodayCount}${!isNegative ? ` · Серия ${evalResult.actionStreak} дн.` : ''}`,
+        proofText: payload.note ? payload.note : `${evalResult.title} (${evalResult.classificationReason})`,
+        xpDelta: evalResult.xpDelta,
+        multiplierText: isNegative
+          ? '0 XP · вредная привычка'
+          : `Анти-накрутка ×${evalResult.antiFarmMultiplier.toFixed(2)}`,
+        statDeltas: evalResult.statDeltas,
+        resourceDeltas: evalResult.resourceDeltas,
+        formulaText: evalResult.causalFormula,
+        highlightText:
+          nextLevel > prevLevel
+            ? `Новый уровень: Ур. ${prevLevel} → Ур. ${nextLevel}!`
+            : evalResult.buffDebuffLabel,
+      };
+
+      const nextState: PlayerState = {
+        ...prev,
+        totalXp: nextTotalXp,
+        baseStats: nextBaseStats,
+        resources: nextResources,
+        todayCategoryCounts: nextTodayCategoryCounts,
+        quickActionLog: [quickRecord, ...(prev.quickActionLog ?? [])].slice(0, 100),
+        quickActionStreaks: nextStreaks,
+        quickActionTodayCounts: nextTodayCounts,
+        lastOutcomeCard: outcomeCard,
+        lastAutoDifficulty: isNegative
+          ? prev.lastAutoDifficulty
+          : {
+              factSummary: `${evalResult.title} (${evalResult.domainLabel})`,
+              c: evalResult.effectiveDifficultyC,
+              tierLabel: `Быстрый факт · повтор #${evalResult.repeatTodayCount}`,
+              category: evalResult.category,
+              formulaText: evalResult.causalFormula,
+            },
+        eventLog: [
+          {
+            id: `ev_${recordId}`,
+            timestamp: nowLabel,
+            isoDate: todayKey,
+            title: `${isNegative ? '−' : '+'} ${evalResult.title}`,
+            detail: detailParts.join(' · '),
+            proofText: payload.note,
+            formula: evalResult.causalFormula,
+            classificationLabel: classificationTag,
+            xpDelta: evalResult.xpDelta,
+            statDeltas: evalResult.statDeltas,
+            resourceDeltas: evalResult.resourceDeltas,
+            type: 'quick_action',
+          },
+          ...prev.eventLog.slice(0, 249),
+        ],
+        lastSavedAt: nowIso,
+      };
+
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(nextState));
+      } catch {
+        // Ignore storage quota errors
+      }
+      return nextState;
     });
   };
 
@@ -1060,88 +1701,134 @@ export default function App() {
     );
   };
 
-  const handleUpdateBookProgress = (
+  const handleSaveBookState = (
     bookId: string,
-    progress: number,
-    proofText: string,
-    coords: { x: number; y: number }
-  ) => {
-    const target = state.books.find((b) => b.id === bookId);
-    const proofCheck = validateProofText(proofText);
-    if (!target || !proofCheck.valid || progress <= 0) {
-      soundEngine.playError();
-      return;
-    }
-
-    const delta = Math.max(5, progress - target.progress);
-    const autoResult = calculateFocusAutoC(Math.min(90, delta * 2));
-    applyScoredAction(
-      `Чтение: ${target.title} (${target.progress}% → ${progress}%)`,
-      'english',
-      25,
-      coords,
-      autoResult,
-      proofCheck.trimmed,
-      {
-        eventType: 'quest',
-        extraUpdater: (draft) => ({
-          ...draft,
-          books: draft.books.map((b) =>
-            b.id === bookId
-              ? { ...b, progress, completed: progress >= 100 ? true : b.completed, takeaway: proofCheck.trimmed }
-              : b
-          ),
-        }),
-      }
-    );
-  };
-
-  const handleToggleBookCompleted = (
-    bookId: string,
-    proofText: string,
+    payload: BookUpdatePayload,
     coords: { x: number; y: number }
   ) => {
     const target = state.books.find((b) => b.id === bookId);
     if (!target) return;
-    if (!target.completed) {
-      const proofCheck = validateProofText(proofText);
+
+    const prevStatus = resolveBookStatus(target);
+    const nextStatus = payload.status;
+    const nextProgress =
+      nextStatus === 'not_started'
+        ? 0
+        : nextStatus === 'completed'
+          ? 100
+          : Math.min(95, Math.max(0, Math.round(payload.progress)));
+    const nextCompleted = nextStatus === 'completed';
+    const cleanTakeaway = payload.takeaway.trim() || target.takeaway;
+
+    if (nextStatus !== 'not_started') {
+      const proofCheck = validateProofText(cleanTakeaway);
       if (!proofCheck.valid) {
         soundEngine.playError();
         return;
       }
+    }
+
+    const updateBooksList = (books: BookItem[]): BookItem[] =>
+      books.map((b) =>
+        b.id === bookId
+          ? {
+              ...b,
+              status: nextStatus,
+              progress: nextProgress,
+              completed: nextCompleted,
+              takeaway: cleanTakeaway,
+            }
+          : b
+      );
+
+    // 1. Newly completed full book/article -> award completion XP + unlock permanent stat buffs
+    if (nextStatus === 'completed' && prevStatus !== 'completed') {
       const autoResult = calculateFocusAutoC(60);
       applyScoredAction(
-        `Изучено: ${target.title}`,
+        `Прочитано полностью: ${target.title}`,
         'english',
         70,
         coords,
         autoResult,
-        proofCheck.trimmed,
+        cleanTakeaway,
+        {
+          eventType: 'quest',
+          highlightText: 'Постоянные баффы характеристик активированы (100%)',
+          extraUpdater: (draft) => ({
+            ...draft,
+            books: updateBooksList(draft.books),
+          }),
+        }
+      );
+      return;
+    }
+
+    // 2. Newly logged summary / notes -> award XP only (permanent stat buffs remain locked until full reading)
+    if (nextStatus === 'summary' && prevStatus !== 'summary') {
+      const autoResult = calculateFocusAutoC(25);
+      applyScoredAction(
+        `Конспект / выжимка: ${target.title}`,
+        'english',
+        30,
+        coords,
+        autoResult,
+        cleanTakeaway,
+        {
+          eventType: 'quest',
+          highlightText: `Статус «Конспект» · прогресс полной книги ${nextProgress}% (баффы откроются при 100%)`,
+          extraUpdater: (draft) => ({
+            ...draft,
+            books: updateBooksList(draft.books),
+          }),
+        }
+      );
+      return;
+    }
+
+    // 3. Honest reading progress advance in 'in_progress' status
+    if (nextStatus === 'in_progress' && nextProgress > target.progress) {
+      const delta = Math.max(5, nextProgress - target.progress);
+      const autoResult = calculateFocusAutoC(Math.min(90, delta * 2));
+      applyScoredAction(
+        `Чтение: ${target.title} (${target.progress}% → ${nextProgress}%)`,
+        'english',
+        25,
+        coords,
+        autoResult,
+        cleanTakeaway,
         {
           eventType: 'quest',
           extraUpdater: (draft) => ({
             ...draft,
-            books: draft.books.map((b) =>
-              b.id === bookId
-                ? { ...b, completed: true, progress: 100, takeaway: proofCheck.trimmed }
-                : b
-            ),
+            books: updateBooksList(draft.books),
           }),
         }
       );
-    } else {
-      soundEngine.playClick();
-      setState((prev) => ({
-        ...prev,
-        books: prev.books.map((b) =>
-          b.id === bookId ? { ...b, completed: false, progress: 80 } : b
-        ),
-        lastSavedAt: new Date().toISOString(),
-      }));
+      return;
     }
+
+    // 4. Honest status reset, takeaway edit, or non-increasing progress update (no fake XP farm)
+    soundEngine.playClick();
+    setState((prev) => ({
+      ...prev,
+      books: updateBooksList(prev.books),
+      eventLog: [
+        {
+          id: `ev_book_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          timestamp: formatNow(),
+          isoDate: getTodayIso(),
+          title: `Обновлён источник: ${target.title}`,
+          detail: `Статус: ${BOOK_STATUS_META[nextStatus].label} · Прогресс: ${nextProgress}%`,
+          proofText: cleanTakeaway,
+          type: 'system',
+        },
+        ...prev.eventLog.slice(0, 249),
+      ],
+      lastSavedAt: new Date().toISOString(),
+    }));
   };
 
-  const handleAddBook = (book: Omit<BookItem, 'id' | 'progress' | 'completed'>) => {
+  const handleAddBook = (book: Omit<BookItem, 'id' | 'status' | 'progress' | 'completed'>) => {
     soundEngine.playClick();
     setState((prev) => ({
       ...prev,
@@ -1149,6 +1836,7 @@ export default function App() {
         {
           ...book,
           id: `bk_${Date.now()}`,
+          status: 'not_started',
           progress: 0,
           completed: false,
         },
@@ -1420,29 +2108,39 @@ export default function App() {
       `Белок +${entry.protein} г`,
       'emerald'
     );
-    setState((prev) => ({
-      ...prev,
-      foodLog: [
-        {
-          ...entry,
-          id: `fd_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-          timestamp: new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }),
-        },
-        ...prev.foodLog,
-      ],
-      eventLog: [
-        {
-          id: `ev_${Date.now()}`,
-          timestamp: formatNow(),
-          isoDate: getTodayIso(),
-          title: `Питание: ${entry.name}`,
-          detail: `${entry.calories} ккал · Б ${entry.protein}г · Ж ${entry.fat}г · У ${entry.carbs}г`,
-          type: 'food',
-        },
-        ...prev.eventLog.slice(0, 249),
-      ],
-      lastSavedAt: new Date().toISOString(),
-    }));
+    setState((prev) => {
+      const todayKey = getTodayIso();
+      const next: PlayerState = {
+        ...prev,
+        foodLog: [
+          {
+            ...entry,
+            id: `fd_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+            timestamp: new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }),
+            isoDate: todayKey,
+          },
+          ...prev.foodLog,
+        ],
+        eventLog: [
+          {
+            id: `ev_${Date.now()}`,
+            timestamp: formatNow(),
+            isoDate: todayKey,
+            title: `Питание: ${entry.name}`,
+            detail: `${entry.calories} ккал · Б ${entry.protein}г · Ж ${entry.fat}г · У ${entry.carbs}г`,
+            type: 'food',
+          },
+          ...prev.eventLog.slice(0, 249),
+        ],
+        lastSavedAt: new Date().toISOString(),
+      };
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Fallback handled by autosave effect warning
+      }
+      return next;
+    });
   };
 
   // Finance Handlers (Proof-of-Action enforced)
@@ -1654,18 +2352,43 @@ export default function App() {
     }));
   };
 
+  const handleSaveMainStepText = (payload: {
+    text: string;
+    completed: boolean;
+    dateKey: string;
+  }) => {
+    const dk = payload.dateKey || getTodayIso();
+    setState((prev) => ({
+      ...prev,
+      mainStepByDate: {
+        ...(prev.mainStepByDate ?? {}),
+        [dk]: { text: payload.text, completed: payload.completed },
+      },
+      lastSavedAt: new Date().toISOString(),
+    }));
+  };
+
+  const handleUpdateCustomPillarTasks = (tasks: Record<string, string>) => {
+    setState((prev) => ({
+      ...prev,
+      customPillarTasks: tasks,
+      lastSavedAt: new Date().toISOString(),
+    }));
+  };
+
   const handleToggleMainStep = (payload: {
     text: string;
     completed: boolean;
     dateKey: string;
     coords?: { x: number; y: number };
   }) => {
+    const dk = payload.dateKey || getTodayIso();
     if (payload.completed) {
       const coords = payload.coords ?? {
         x: typeof window !== 'undefined' ? window.innerWidth / 2 : 240,
         y: typeof window !== 'undefined' ? window.innerHeight / 3 : 240,
       };
-      const proofText = `Выполнен главный шаг дня (${payload.dateKey}): ${payload.text}`;
+      const proofText = `Выполнен главный шаг дня (${dk}): ${payload.text}`;
 
       applyScoredAction(
         `Главный шаг дня закрыт: ${payload.text}`,
@@ -1682,6 +2405,13 @@ export default function App() {
           eventType: 'pillar_completion',
           outcomeKind: 'quest',
           highlightText: 'Главный шаг дня (Деньги / Продукт) выполнен · Приоритет 1.2×',
+          extraUpdater: (draft) => ({
+            ...draft,
+            mainStepByDate: {
+              ...(draft.mainStepByDate ?? {}),
+              [dk]: { text: payload.text, completed: true },
+            },
+          }),
         }
       );
       return;
@@ -1689,11 +2419,15 @@ export default function App() {
 
     setState((prev) => ({
       ...prev,
+      mainStepByDate: {
+        ...(prev.mainStepByDate ?? {}),
+        [dk]: { text: payload.text, completed: false },
+      },
       eventLog: [
         {
           id: `ev_main_step_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           timestamp: formatNow(),
-          isoDate: payload.dateKey || getTodayIso(),
+          isoDate: dk,
           title: 'Снята отметка Главного шага дня',
           detail: payload.text,
           type: 'pillar_completion',
@@ -1840,6 +2574,13 @@ export default function App() {
         eventType: 'thought',
         outcomeKind: 'quest',
         highlightText: `День закрыт · Главный шаг на завтра (${tomorrowKey}) установлен`,
+        extraUpdater: (draft) => ({
+          ...draft,
+          mainStepByDate: {
+            ...(draft.mainStepByDate ?? {}),
+            [tomorrowKey]: { text: tomorrowStep, completed: false },
+          },
+        }),
       }
     );
   };
@@ -1855,6 +2596,7 @@ export default function App() {
     dateKey: string;
     coords?: { x: number; y: number };
   }) => {
+    const dk = payload.dateKey || getTodayIso();
     const pillarCategoryMap: Record<string, ActionCategory> = {
       body: 'strength_workout',
       body_discipline: 'strength_workout',
@@ -1864,6 +2606,18 @@ export default function App() {
       vibe_coding: 'youtube',
       finance: 'sales_finance',
       finance_income: 'sales_finance',
+    };
+
+    const withUpdatedPillarMap = (draft: PlayerState): Record<string, Record<string, boolean>> => {
+      const existingDay = draft.dailyPillarsByDate?.[dk] ?? {};
+      const nextDay: Record<string, boolean> = {};
+      for (const p of DAILY_PILLARS) {
+        nextDay[p.id] = p.id === payload.pillarId ? payload.completed : Boolean(existingDay[p.id]);
+      }
+      return {
+        ...(draft.dailyPillarsByDate ?? {}),
+        [dk]: nextDay,
+      };
     };
 
     if (payload.completed) {
@@ -1889,6 +2643,10 @@ export default function App() {
           eventType: 'pillar_completion',
           outcomeKind: 'quest',
           highlightText: `4 Столпа дня: ${payload.completedCount}/${payload.totalCount}`,
+          extraUpdater: (draft) => ({
+            ...draft,
+            dailyPillarsByDate: withUpdatedPillarMap(draft),
+          }),
         }
       );
       return;
@@ -1896,11 +2654,12 @@ export default function App() {
 
     setState((prev) => ({
       ...prev,
+      dailyPillarsByDate: withUpdatedPillarMap(prev),
       eventLog: [
         {
           id: `ev_pillar_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           timestamp: formatNow(),
-          isoDate: payload.dateKey || getTodayIso(),
+          isoDate: dk,
           title: `Снята отметка Столпа: ${payload.time} · ${payload.title}`,
           detail: `${payload.task} · Прогресс дня: ${payload.completedCount}/${payload.totalCount}`,
           type: 'pillar_completion',
@@ -1966,23 +2725,65 @@ export default function App() {
     URL.revokeObjectURL(url);
   };
 
-  const handleImportBackup = (jsonText: string): { ok: boolean; error?: string } => {
+  const handleImportBackup = (
+    jsonText: string,
+    options?: { fromDrive?: boolean; fallbackTimestamp?: string; mergeWithLocal?: boolean }
+  ): { ok: boolean; error?: string } => {
     try {
       const parsed = JSON.parse(jsonText) as Partial<PlayerState>;
       if (!parsed || typeof parsed !== 'object' || !parsed.baseStats || !parsed.owner) {
         soundEngine.playError();
         return { ok: false, error: 'Файл не похож на бэкап «Жадные Игры — RPG OS».' };
       }
-      const restored = mergeWithBaseState(parsed, false);
-      restored.lastSavedAt = new Date().toISOString();
+      const restoredCloud = mergeWithBaseState(parsed, false);
+      const finalState = options?.mergeWithLocal
+        ? mergeWithBaseState(deepMergePlayerStates(latestStateRef.current, restoredCloud), false)
+        : restoredCloud;
+
+      if (options?.fromDrive && !options?.mergeWithLocal) {
+        suppressNextAutoSyncRef.current = true;
+        finalState.lastSavedAt =
+          typeof parsed.lastSavedAt === 'string' && parsed.lastSavedAt
+            ? parsed.lastSavedAt
+            : (options.fallbackTimestamp ?? new Date().toISOString());
+      } else {
+        finalState.lastSavedAt = new Date().toISOString();
+      }
       soundEngine.playLevelUp();
-      setState(restored);
+      setState(finalState);
       setStorageWarning(null);
       return { ok: true };
     } catch {
       soundEngine.playError();
       return { ok: false, error: 'Ошибка чтения JSON. Проверьте целостность файла.' };
     }
+  };
+
+  const handleResolveBlockedDriveMerge = async () => {
+    if (!blockedDriveConflict) return;
+    const conflict = blockedDriveConflict;
+    setBlockedDriveConflict(null);
+    const hydratedCloud = mergeWithBaseState(conflict.cloudState, false);
+    const merged = mergeWithBaseState(
+      deepMergePlayerStates(latestStateRef.current, hydratedCloud),
+      false
+    );
+    merged.lastSavedAt = new Date().toISOString();
+    suppressNextAutoSyncRef.current = true;
+    setState(merged);
+    soundEngine.playLevelUp();
+    await pushLocalToDriveNow(merged, { bypassGuard: true });
+  };
+
+  const handleResolveBlockedDriveRestore = () => {
+    if (!blockedDriveConflict) return;
+    const conflict = blockedDriveConflict;
+    setBlockedDriveConflict(null);
+    handleImportBackup(conflict.cloudJson, {
+      fromDrive: true,
+      fallbackTimestamp: conflict.file.modifiedTime,
+      mergeWithLocal: false,
+    });
   };
 
   const handleResetToPointA = () => {
@@ -2046,10 +2847,20 @@ export default function App() {
                 }, 60);
               }}
               className="btn-3d-navy min-h-[38px] px-2.5 sm:px-3 rounded-lg text-xs text-slate-200 hover:text-[#f5d77f] flex items-center gap-1.5 whitespace-nowrap shrink-0"
-              title="Открыть Google Drive (облачные бэкапы и файлы)"
+              title="Открыть Google Drive (облачные бэкапы и автосинхронизация)"
             >
-              <Cloud className="w-4 h-4 text-[#d4af37]" />
-              <span className="hidden sm:inline">Drive</span>
+              <Cloud
+                className={`w-4 h-4 ${
+                  driveAutoSyncInfo.status === 'syncing'
+                    ? 'text-[#f5d77f] animate-pulse'
+                    : driveAutoSyncInfo.confirmedInSession
+                      ? 'text-emerald-400'
+                      : 'text-[#d4af37]'
+                }`}
+              />
+              <span className="hidden sm:inline">
+                {driveAutoSyncInfo.status === 'syncing' ? 'Drive...' : 'Drive'}
+              </span>
             </button>
 
             <button
@@ -2127,10 +2938,13 @@ export default function App() {
         </div>
       )}
 
-      {/* Optional Startup Google Drive Backup Fetch Banner */}
+      {/* Startup Google Drive Sync Banner (enabled by default with timestamp protection) */}
       <StartupDriveSyncBanner
         localLastSavedAt={state.lastSavedAt}
+        autoSyncInfo={driveAutoSyncInfo}
         onImportBackup={handleImportBackup}
+        onPushLocalToDrive={(opts) => pushLocalToDriveNow(latestStateRef.current, opts)}
+        onConfirmSessionAutoSync={handleConfirmSessionAutoSync}
         onOpenDriveSettings={() => {
           setActiveTab('goals_lore');
           window.setTimeout(() => {
@@ -2140,6 +2954,92 @@ export default function App() {
           }, 60);
         }}
       />
+
+      {/* Drive Auto-Overwrite Protection Modal (Blocks accidental cloud data loss) */}
+      {blockedDriveConflict && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="drive-regression-guard-title"
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div className="deco-panel w-full max-w-lg rounded-xl p-4 sm:p-5 space-y-4 border-amber-400/70">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2 text-amber-300">
+                <AlertTriangle className="w-5 h-5 shrink-0" />
+                <h4 id="drive-regression-guard-title" className="font-display text-lg font-bold">
+                  Автоперезапись Google Drive заблокирована
+                </h4>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBlockedDriveConflict(null)}
+                className="w-8 h-8 rounded-md bg-slate-800/80 text-slate-300 hover:text-white flex items-center justify-center"
+                aria-label="Закрыть предупреждение"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs text-slate-200 leading-relaxed">
+              <p>
+                Защита прогресса остановила запись в{' '}
+                <strong className="text-[#f5d77f]">{DRIVE_SYNC_FILENAME}</strong>, потому что в
+                облачном файле сейчас больше данных, чем в локальном состоянии:
+              </p>
+
+              <ul className="rounded-lg bg-amber-950/40 border border-amber-500/40 p-3 space-y-1 text-amber-100 list-disc pl-6">
+                {blockedDriveConflict.risk.reasons.map((reason) => (
+                  <li key={reason}>{reason}</li>
+                ))}
+              </ul>
+
+              <div className="grid grid-cols-2 gap-2 font-mono text-[11px]">
+                <div className="rounded-lg bg-[#060a14]/85 border border-slate-800 p-2.5 space-y-1">
+                  <div className="text-slate-400 font-sans font-semibold">Локально сейчас</div>
+                  <div>Питание сегодня: {blockedDriveConflict.risk.localSummary.foodToday}</div>
+                  <div>4 Столпа сегодня: {blockedDriveConflict.risk.localSummary.pillarsToday}/4</div>
+                  <div>Хроника: {blockedDriveConflict.risk.localSummary.chronicleTotal}</div>
+                  <div>Опыт: {blockedDriveConflict.risk.localSummary.totalXp} XP</div>
+                </div>
+                <div className="rounded-lg bg-emerald-950/30 border border-emerald-500/40 p-2.5 space-y-1 text-emerald-100">
+                  <div className="text-emerald-300 font-sans font-semibold">В Google Drive</div>
+                  <div>Питание сегодня: {blockedDriveConflict.risk.cloudSummary.foodToday}</div>
+                  <div>4 Столпа сегодня: {blockedDriveConflict.risk.cloudSummary.pillarsToday}/4</div>
+                  <div>Хроника: {blockedDriveConflict.risk.cloudSummary.chronicleTotal}</div>
+                  <div>Опыт: {blockedDriveConflict.risk.cloudSummary.totalXp} XP</div>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setBlockedDriveConflict(null)}
+                className="btn-3d-navy min-h-[38px] px-3 rounded-lg text-xs text-slate-200"
+              >
+                Отмена
+              </button>
+              <button
+                type="button"
+                onClick={handleResolveBlockedDriveRestore}
+                className="btn-3d-navy min-h-[38px] px-3.5 rounded-lg text-xs text-[#f5d77f] flex items-center gap-1.5"
+              >
+                <CloudDownload className="w-3.5 h-3.5" />
+                <span>Восстановить из облака</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleResolveBlockedDriveMerge()}
+                className="btn-3d-emerald min-h-[38px] px-4 rounded-lg text-xs font-bold flex items-center gap-1.5"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>Объединить данные (без потерь)</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Main Adaptive Workspace: Mobile-First (iPhone SE 2020) & Full 1440px Desktop */}
       <main className="relative z-10 max-w-[1440px] mx-auto px-3 sm:px-6 py-4 sm:py-6">
@@ -2162,6 +3062,8 @@ export default function App() {
               onLogPillarToggle={handleLogPillarToggle}
               onToggleMainStep={handleToggleMainStep}
               onCompleteBlackoutAction={handleCompleteBlackoutAction}
+              onUpdateCustomPillarTasks={handleUpdateCustomPillarTasks}
+              onSaveMainStepText={handleSaveMainStepText}
             />
           </div>
 
@@ -2179,6 +3081,7 @@ export default function App() {
               <DaySeasonTab
                 state={state}
                 onCompleteQuest={handleCompleteQuest}
+                onLogQuickAction={handleLogQuickAction}
                 onLogWalkingSession={handleLogWalkingSession}
                 onCompleteMeditation={handleCompleteMeditation}
                 onGenerateQuest={handleGenerateQuest}
@@ -2213,8 +3116,7 @@ export default function App() {
               <ProfessionBooksTab
                 state={state}
                 onTrainSkill={handleTrainSkill}
-                onUpdateBookProgress={handleUpdateBookProgress}
-                onToggleBookCompleted={handleToggleBookCompleted}
+                onSaveBookState={handleSaveBookState}
                 onAddBook={handleAddBook}
               />
             )}
@@ -2222,13 +3124,48 @@ export default function App() {
             {activeTab === 'trainer_food' && (
               <TrainerFoodTab
                 state={state}
-                onSetSleepHours={(hours) =>
-                  setState((prev) => ({
-                    ...prev,
-                    owner: { ...prev.owner, sleepHours: hours },
-                    lastSavedAt: new Date().toISOString(),
-                  }))
-                }
+                onSetSleepHours={(hours, commitToLog = false) => {
+                  const exactHours = Number(Math.max(0.5, Math.min(14, hours)).toFixed(1));
+                  const todayKey = getTodayIso();
+                  saveDailySleep(todayKey, exactHours);
+                  if (commitToLog) {
+                    soundEngine.playClick();
+                  }
+                  setState((prev) => {
+                    const sleepMeta = getSleepMultiplier(exactHours);
+                    const nowIso = new Date().toISOString();
+                    const nextEventLog: EventLogEntry[] = commitToLog
+                      ? [
+                          {
+                            id: `ev_sleep_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+                            timestamp: formatNow(),
+                            isoDate: todayKey,
+                            title: `Сон зафиксирован: ${exactHours.toFixed(1)} ч`,
+                            detail: `${sleepMeta.label} · Множитель сна ${sleepMeta.multiplier}×`,
+                            type: 'stat',
+                          },
+                          ...prev.eventLog.slice(0, 249),
+                        ]
+                      : prev.eventLog;
+                    const next: PlayerState = {
+                      ...prev,
+                      owner: { ...prev.owner, sleepHours: exactHours },
+                      sleepByDate: {
+                        ...(prev.sleepByDate ?? {}),
+                        [todayKey]: exactHours,
+                      },
+                      sleepManuallySetAt: nowIso,
+                      eventLog: nextEventLog,
+                      lastSavedAt: nowIso,
+                    };
+                    try {
+                      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+                    } catch {
+                      // Autosave effect handles warning on quota failure
+                    }
+                    return next;
+                  });
+                }}
                 onSetWeightKg={(weight) =>
                   setState((prev) => ({
                     ...prev,
@@ -2260,6 +3197,7 @@ export default function App() {
                 }}
                 onPlayScanSound={() => soundEngine.playScan()}
                 onPlayErrorSound={() => soundEngine.playError()}
+                driveAutoSyncActive={driveAutoSyncInfo.confirmedInSession}
               />
             )}
 
@@ -2279,6 +3217,8 @@ export default function App() {
             {activeTab === 'goals_lore' && (
               <GoalsLoreTab
                 state={state}
+                driveAutoSyncInfo={driveAutoSyncInfo}
+                onConfirmSessionAutoSync={handleConfirmSessionAutoSync}
                 onUpdatePersonalProfile={handleUpdatePersonalProfile}
                 onUpdateYoutube={handleUpdateYoutube}
                 onExportBackup={handleExportBackup}

@@ -62,7 +62,7 @@ export interface StructuredWorkoutPayload {
 
 interface TrainerFoodTabProps {
   state: PlayerState;
-  onSetSleepHours: (hours: number) => void;
+  onSetSleepHours: (hours: number, commitToLog?: boolean) => void;
   onSetWeightKg: (weight: number) => void;
   onRecordWeightMeasurement: (
     weightKg: number,
@@ -88,6 +88,7 @@ interface TrainerFoodTabProps {
   onClearTodayFood: () => void;
   onPlayScanSound: () => void;
   onPlayErrorSound: () => void;
+  driveAutoSyncActive?: boolean;
 }
 
 const FEELING_OPTIONS: { id: WorkoutFeeling; label: string; hint: string }[] = [
@@ -135,11 +136,14 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
   onClearTodayFood,
   onPlayScanSound,
   onPlayErrorSound,
+  driveAutoSyncActive = false,
 }) => {
   const [isScanningFood, setIsScanningFood] = useState(false);
   const [foodError, setFoodError] = useState<string | null>(null);
   const [lastScannedNote, setLastScannedNote] = useState<string | null>(null);
-  const foodInputRef = useRef<HTMLInputElement | null>(null);
+  const [sleepSavedNotice, setSleepSavedNotice] = useState<string | null>(null);
+  const foodCameraInputRef = useRef<HTMLInputElement | null>(null);
+  const foodGalleryInputRef = useRef<HTMLInputElement | null>(null);
 
   // Weight & progress photo states
   const [weightNote, setWeightNote] = useState('');
@@ -337,7 +341,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
     onPlayScanSound();
 
     try {
-      const compressed = await compressImageFile(file, 1024, 0.82);
+      const compressed = await compressImageFile(file, 960, 0.78);
 
       const response = await fetch('/api/vision/food', {
         method: 'POST',
@@ -364,11 +368,15 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
         photoDataUrl: compressed.dataUrl,
       };
 
-      if (entry.coachNote) {
-        setLastScannedNote(
-          `${entry.name} (${entry.calories} ккал, Б:${entry.protein}г): ${entry.coachNote}`
-        );
-      }
+      const syncSuffix = driveAutoSyncActive
+        ? ' · Сохранено в localStorage и отправлено в greedy-games-rpg-sync.json'
+        : ' · Сохранено в localStorage';
+
+      setLastScannedNote(
+        `${entry.name} (${entry.calories} ккал, Б:${entry.protein}г, Ж:${entry.fat}г, У:${entry.carbs}г)${
+          entry.coachNote ? `: ${entry.coachNote}` : ''
+        }${syncSuffix}`
+      );
 
       onAddFood(entry, {
         x: window.innerWidth / 2,
@@ -441,18 +449,46 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
           </div>
         </div>
 
-        {/* Sleep Slider */}
-        <div className="rounded-lg bg-[#060a14]/80 border border-[#d4af37]/25 p-3.5 space-y-2">
+        {/* Sleep Slider (manual precision lock — never auto-resets) */}
+        <div className="rounded-lg bg-[#060a14]/80 border border-[#d4af37]/25 p-3.5 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <label
               htmlFor="sleep-slider"
               className="text-xs sm:text-sm font-semibold text-slate-100 flex items-center gap-1.5"
             >
               <Moon className="w-4 h-4 text-sky-300" />
-              Слайдер сна (влияет на 7-слойный движок и Нутрициолога)
+              Фактический сон за сегодня (ручная фиксация)
             </label>
-            <div className="font-mono text-xs sm:text-sm tabular-nums">
-              <span className="font-bold text-white">{state.owner.sleepHours.toFixed(1)} ч</span>{' '}
+            <div className="flex items-center gap-1.5 font-mono text-xs sm:text-sm tabular-nums">
+              <button
+                type="button"
+                onClick={() =>
+                  onSetSleepHours(
+                    Math.max(4.0, Number((state.owner.sleepHours - 0.5).toFixed(1))),
+                    false
+                  )
+                }
+                className="w-7 h-7 rounded bg-slate-800 text-slate-200 flex items-center justify-center hover:bg-slate-700"
+                aria-label="Уменьшить сон на 0.5 ч"
+              >
+                <Minus className="w-3 h-3" />
+              </button>
+              <span className="font-bold text-white min-w-[44px] text-center">
+                {state.owner.sleepHours.toFixed(1)} ч
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  onSetSleepHours(
+                    Math.min(12.0, Number((state.owner.sleepHours + 0.5).toFixed(1))),
+                    false
+                  )
+                }
+                className="w-7 h-7 rounded bg-slate-800 text-slate-200 flex items-center justify-center hover:bg-slate-700"
+                aria-label="Увеличить сон на 0.5 ч"
+              >
+                <Plus className="w-3 h-3" />
+              </button>
               <span
                 className={
                   sleepInfo.isDebuff ? 'text-rose-400 font-bold' : 'text-emerald-300 font-bold'
@@ -466,16 +502,39 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
             id="sleep-slider"
             type="range"
             min={4.0}
-            max={9.5}
+            max={12.0}
             step={0.5}
             value={state.owner.sleepHours}
-            onChange={(e) => onSetSleepHours(Number(e.target.value))}
+            onChange={(e) => onSetSleepHours(Number(e.target.value), false)}
             className="deco-slider w-full"
           />
-          <div className="flex flex-wrap items-center justify-between text-[11px] text-slate-400 gap-1">
-            <span>{sleepInfo.label}</span>
-            <span className="font-mono tabular-nums">Текущее окно: {state.owner.sleepWindow}</span>
+          <div className="flex flex-wrap items-center justify-between text-[11px] text-slate-400 gap-2">
+            <span>
+              {sleepInfo.label} · <span className="font-mono tabular-nums">Окно: {state.owner.sleepWindow}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                const exact = Number(state.owner.sleepHours.toFixed(1));
+                onSetSleepHours(exact, true);
+                setSleepSavedNotice(
+                  `Зафиксировано: ${exact.toFixed(1)} ч (${sleepInfo.multiplier}×) · сохранено в localStorage`
+                );
+                window.setTimeout(() => {
+                  setSleepSavedNotice(null);
+                }, 3000);
+              }}
+              className="btn-3d-gold min-h-[30px] px-3 rounded-md text-[11px] font-bold flex items-center gap-1 whitespace-nowrap"
+            >
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              <span>Зафиксировать сон ({state.owner.sleepHours.toFixed(1)} ч)</span>
+            </button>
           </div>
+          {sleepSavedNotice && (
+            <div className="rounded-md bg-emerald-950/50 border border-emerald-500/45 px-2.5 py-1.5 text-[11px] text-emerald-200">
+              {sleepSavedNotice}
+            </div>
+          )}
         </div>
       </div>
 
@@ -498,7 +557,6 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
               ref={weightPhotoInputRef}
               type="file"
               accept="image/*"
-              capture="environment"
               onChange={handleWeightPhotoSelected}
               className="hidden"
             />
@@ -1345,34 +1403,59 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
               Питание, КБЖУ и Нутрициолог
             </h3>
             <p className="text-xs text-slate-400">
-              Быстрые пресеты рациона или распознавание порции по фото с камеры iPhone
+              Быстрые пресеты рациона или распознавание порции по фото с камеры / из галереи iPhone
             </p>
           </div>
 
-          <div>
+          <div className="grid grid-cols-2 sm:flex sm:items-center gap-2">
             <input
-              ref={foodInputRef}
+              ref={foodCameraInputRef}
               type="file"
               accept="image/*"
               capture="environment"
               onChange={handleFoodPhoto}
               className="hidden"
             />
+            <input
+              ref={foodGalleryInputRef}
+              type="file"
+              accept="image/*"
+              onChange={handleFoodPhoto}
+              className="hidden"
+            />
             <button
               type="button"
               disabled={isScanningFood}
-              onClick={() => foodInputRef.current?.click()}
-              className="btn-3d-gold w-full sm:w-auto min-h-[44px] px-4 rounded-lg text-xs sm:text-sm flex items-center justify-center gap-2 whitespace-nowrap disabled:opacity-60"
+              onClick={() => foodCameraInputRef.current?.click()}
+              className="btn-3d-gold min-h-[44px] px-3 sm:px-3.5 rounded-lg text-xs sm:text-sm flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-60"
             >
               {isScanningFood ? (
                 <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Считаем КБЖУ...</span>
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                  <span>Считаем...</span>
                 </>
               ) : (
                 <>
-                  <Camera className="w-4 h-4" />
-                  <span>+ Фото еды</span>
+                  <Camera className="w-4 h-4 shrink-0" />
+                  <span>Снять фото</span>
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              disabled={isScanningFood}
+              onClick={() => foodGalleryInputRef.current?.click()}
+              className="btn-3d-navy min-h-[44px] px-3 sm:px-3.5 rounded-lg text-xs sm:text-sm text-[#f5d77f] flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-60"
+            >
+              {isScanningFood ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                  <span>Анализ...</span>
+                </>
+              ) : (
+                <>
+                  <ImagePlus className="w-4 h-4 shrink-0 text-[#f5d77f]" />
+                  <span>Из галереи</span>
                 </>
               )}
             </button>
@@ -1549,13 +1632,13 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
 
           {state.foodLog.length === 0 ? (
             <div className="rounded-lg bg-[#060a14]/60 border border-slate-800/90 p-4 text-center text-xs text-slate-400">
-              Рацион за сегодня пока пуст. Нажмите на быстрый пресет выше или сфотографируйте еду через «+ Фото еды».
+              Рацион за сегодня пока пуст. Нажмите на быстрый пресет выше или добавьте фото через «Снять фото» / «Из галереи».
             </div>
           ) : (
             <div className="divide-y divide-slate-800/80 rounded-lg bg-[#060a14]/70 border border-slate-800 px-3">
               {state.foodLog.map((item) => (
                 <div key={item.id} className="py-2.5 flex items-center justify-between gap-2.5">
-                  <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="flex items-start gap-2.5 min-w-0">
                     {item.photoDataUrl && (
                       <img
                         src={item.photoDataUrl}
@@ -1565,16 +1648,27 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                       />
                     )}
                     <div className="min-w-0">
-                      <div className="text-xs sm:text-sm font-semibold text-slate-100 truncate">
-                        {item.name}{' '}
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs sm:text-sm font-semibold text-slate-100">
+                        <span className="truncate">{item.name}</span>
                         <span className="text-[11px] font-mono text-slate-400">
                           ({item.grams}г)
                         </span>
+                        {item.isEstimated && (
+                          <span className="px-1.5 py-[1px] rounded border border-amber-400/50 bg-amber-950/50 text-[10px] font-mono text-amber-200 whitespace-nowrap">
+                            ~оценочно
+                          </span>
+                        )}
                       </div>
                       <div className="text-[11px] font-mono text-slate-400 tabular-nums">
+                        {item.isEstimated ? '~' : ''}
                         {item.calories} ккал · Б {item.protein}г · Ж {item.fat}г · У {item.carbs}г ·{' '}
                         {item.timestamp}
                       </div>
+                      {item.isEstimated && item.coachNote && (
+                        <div className="text-[10px] text-amber-200/85 mt-0.5 leading-snug">
+                          {item.coachNote}
+                        </div>
+                      )}
                     </div>
                   </div>
                   <button

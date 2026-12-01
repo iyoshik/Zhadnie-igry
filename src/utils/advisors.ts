@@ -4,7 +4,7 @@ import type {
   WorkoutFeeling,
   WorkoutProgramDay,
 } from '../types/rpg';
-import { getSleepMultiplier } from './engine';
+import { getSleepMultiplier, resolveBookStatus } from './engine';
 
 export interface CoachRecommendationResult {
   headline: string;
@@ -354,8 +354,21 @@ export function buildSkillMentorAdvice(state: PlayerState): SkillMentorAdvice {
     (a, b) => a.level - b.level || a.xp / a.maxXp - b.xp / b.maxXp
   );
   const weakest = sortedSkills[0];
-  const unreadBooks = state.books.filter((b) => !b.completed);
-  const nextBook = unreadBooks.sort((a, b) => b.progress - a.progress)[0];
+  const inProgressBooks = state.books
+    .filter((b) => resolveBookStatus(b) === 'in_progress')
+    .sort((a, b) => b.progress - a.progress);
+  const summaryBooks = state.books.filter((b) => resolveBookStatus(b) === 'summary');
+  const notStartedBooks = state.books.filter((b) => resolveBookStatus(b) === 'not_started');
+
+  let booksNote =
+    'Все добавленные книги/статьи прочитаны полностью! Добавь следующий прикладной источник по AI-продажам или системности.';
+  if (inProgressBooks[0]) {
+    booksNote = `В процессе чтения: «${inProgressBooks[0].title}» (${inProgressBooks[0].progress}%). Добей до 100% с практическим выводом, чтобы активировать постоянный бафф статов.`;
+  } else if (summaryBooks[0]) {
+    booksNote = `По «${summaryBooks[0].title}» зафиксирован конспект (${summaryBooks[0].progress}% полного текста). Прочтение целиком откроет постоянный бафф статов.`;
+  } else if (notStartedBooks[0]) {
+    booksNote = `Готово к старту: «${notStartedBooks[0].title}» (0%). Начни с первых глав или зафиксируй краткий конспект с выводом.`;
+  }
 
   const artifactHints: Record<string, string> = {
     sk_prompt: 'Собери 1 переиспользуемый системный промпт под реальную нишу (кафе, СТО, салон) и проверь на 3 тестовых диалогах.',
@@ -372,8 +385,6 @@ export function buildSkillMentorAdvice(state: PlayerState): SkillMentorAdvice {
     artifactPrompt:
       (weakest && artifactHints[weakest.id]) ||
       'Фиксируй не «почитал/посмотрел», а осязаемый артефакт: скрипт, промпт, отправленное КП или заметка с внедрением.',
-    booksNote: nextBook
-      ? `Ближе всего к завершению: «${nextBook.title}» (${nextBook.progress}%). Добей до 100% с практическим выводом, чтобы активировать постоянный бафф статов.`
-      : 'Все добавленные книги/статьи изучены! Добавь следующий прикладной источник по AI-продажам или системности.',
+    booksNote,
   };
 }

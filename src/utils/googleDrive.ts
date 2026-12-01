@@ -7,6 +7,23 @@ import {
   type User,
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
+import type {
+  BookItem,
+  EventLogEntry,
+  FoodEntry,
+  InventoryItem,
+  PlayerState,
+  Quest,
+  StatKey,
+  WeightMeasurement,
+} from '../types/rpg';
+import {
+  DAILY_PILLARS,
+  DEFAULT_MAIN_STEP_TEXT,
+  extractEventDateKey,
+  getLocalDateKey,
+  inferPillarIdFromEvent,
+} from './pillarsCalendar';
 
 export const SCOPES = [
   'https://www.googleapis.com/auth/drive',
@@ -31,23 +48,35 @@ export const DRIVE_AUTH_EVENT = 'rpg-os-drive-auth-sync';
 const DRIVE_STARTUP_SYNC_KEY = 'rpg_os_drive_startup_sync';
 const DRIVE_SYNC_META_KEY = 'rpg_os_drive_sync_meta';
 
+/**
+ * Non-sensitive Drive sync metadata persisted in localStorage.
+ * OAuth access tokens are NEVER stored here — they live strictly in memory.
+ */
 export interface DriveSyncMeta {
-  lastSyncedAt: string;
+  lastSyncedAt?: string;
   lastFileName: string;
   folderName: string;
+  folderId?: string;
+  fileId?: string;
+  accountEmail?: string;
+  accountName?: string;
 }
 
 export function loadDriveStartupSyncEnabled(): boolean {
   try {
-    return localStorage.getItem(DRIVE_STARTUP_SYNC_KEY) === 'true';
+    const raw = localStorage.getItem(DRIVE_STARTUP_SYNC_KEY);
+    // Enabled by default unless the user explicitly disabled it
+    if (raw === null) return true;
+    return raw !== 'false';
   } catch {
-    return false;
+    return true;
   }
 }
 
 export function saveDriveStartupSyncEnabled(enabled: boolean): void {
   try {
     localStorage.setItem(DRIVE_STARTUP_SYNC_KEY, enabled ? 'true' : 'false');
+    broadcastDriveAuthChange();
   } catch {
     // Ignore storage quota/privacy failures
   }
@@ -58,21 +87,28 @@ export function loadDriveSyncMeta(): DriveSyncMeta | null {
     const raw = localStorage.getItem(DRIVE_SYNC_META_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<DriveSyncMeta>;
-    if (
-      parsed &&
-      typeof parsed.lastSyncedAt === 'string' &&
-      typeof parsed.lastFileName === 'string'
-    ) {
-      return {
-        lastSyncedAt: parsed.lastSyncedAt,
-        lastFileName: parsed.lastFileName,
-        folderName:
-          typeof parsed.folderName === 'string' && parsed.folderName.trim()
-            ? parsed.folderName
-            : DRIVE_BACKUP_FOLDER_NAME,
-      };
-    }
-    return null;
+    if (!parsed || typeof parsed !== 'object') return null;
+    return {
+      lastSyncedAt: typeof parsed.lastSyncedAt === 'string' ? parsed.lastSyncedAt : undefined,
+      lastFileName:
+        typeof parsed.lastFileName === 'string' && parsed.lastFileName.trim()
+          ? parsed.lastFileName
+          : DRIVE_SYNC_FILENAME,
+      folderName:
+        typeof parsed.folderName === 'string' && parsed.folderName.trim()
+          ? parsed.folderName
+          : DRIVE_BACKUP_FOLDER_NAME,
+      folderId: typeof parsed.folderId === 'string' && parsed.folderId ? parsed.folderId : undefined,
+      fileId: typeof parsed.fileId === 'string' && parsed.fileId ? parsed.fileId : undefined,
+      accountEmail:
+        typeof parsed.accountEmail === 'string' && parsed.accountEmail
+          ? parsed.accountEmail
+          : undefined,
+      accountName:
+        typeof parsed.accountName === 'string' && parsed.accountName
+          ? parsed.accountName
+          : undefined,
+    };
   } catch {
     return null;
   }
@@ -81,25 +117,56 @@ export function loadDriveSyncMeta(): DriveSyncMeta | null {
 export function saveDriveSyncMeta(meta: DriveSyncMeta): void {
   try {
     localStorage.setItem(DRIVE_SYNC_META_KEY, JSON.stringify(meta));
+    broadcastDriveAuthChange();
   } catch {
     // Ignore storage quota/privacy failures
   }
 }
 
+export function updateDriveSyncMeta(patch: Partial<DriveSyncMeta>): DriveSyncMeta {
+  const existing = loadDriveSyncMeta();
+  const next: DriveSyncMeta = {
+    lastFileName: existing?.lastFileName ?? DRIVE_SYNC_FILENAME,
+    folderName: existing?.folderName ?? DRIVE_BACKUP_FOLDER_NAME,
+    ...existing,
+    ...patch,
+  };
+  saveDriveSyncMeta(next);
+  return next;
+}
+
+export function clearDriveAccountMeta(): void {
+  const existing = loadDriveSyncMeta();
+  if (!existing) return;
+  saveDriveSyncMeta({
+    lastSyncedAt: existing.lastSyncedAt,
+    lastFileName: existing.lastFileName,
+    folderName: existing.folderName,
+  });
+}
+
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 const auth = getAuth(app);
 
-const provider = new GoogleAuthProvider();
-for (const scope of SCOPES) {
-  provider.addScope(scope);
+function createGoogleProvider(loginHint?: string): GoogleAuthProvider {
+  const provider = new GoogleAuthProvider();
+  for (const scope of SCOPES) {
+    provider.addScope(scope);
+  }
+  if (loginHint) {
+    provider.setCustomParameters({ login_hint: loginHint });
+  }
+  return provider;
 }
 
 // Flag to indicate if we are in the middle of a sign-in flow.
 let isSigningIn = false;
 // Cache the OAuth access token strictly in memory (never in localStorage/sessionStorage).
 let cachedAccessToken: string | null = null;
+// Session-only explicit confirmation for automatic Drive updates after changes.
+let autoSyncConfirmedInSession = false;
 
-function broadcastDriveAuthChange(): void {
+export function broadcastDriveAuthChange(): void {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent(DRIVE_AUTH_EVENT));
   }
@@ -107,21 +174,43 @@ function broadcastDriveAuthChange(): void {
 
 export const getCurrentAuthUser = (): User | null => auth.currentUser;
 
+export const isDriveAutoSyncConfirmed = (): boolean =>
+  autoSyncConfirmedInSession && Boolean(cachedAccessToken);
+
+export const setDriveAutoSyncConfirmed = (confirmed: boolean): void => {
+  autoSyncConfirmedInSession = confirmed && Boolean(cachedAccessToken);
+  broadcastDriveAuthChange();
+};
+
 export const initAuth = (
   onAuthSuccess?: (user: User, token: string) => void,
-  onAuthFailure?: () => void
+  onAuthFailure?: (persistedUser: User | null) => void
 ) => {
   const syncCurrentState = (user: User | null) => {
     if (user) {
+      // Keep remembered account email/name synchronized (non-sensitive metadata only)
+      const currentMeta = loadDriveSyncMeta();
+      if (
+        (user.email && currentMeta?.accountEmail !== user.email) ||
+        (user.displayName && currentMeta?.accountName !== user.displayName)
+      ) {
+        updateDriveSyncMeta({
+          accountEmail: user.email ?? currentMeta?.accountEmail,
+          accountName: user.displayName ?? currentMeta?.accountName,
+        });
+      }
+
       if (cachedAccessToken) {
         onAuthSuccess?.(user, cachedAccessToken);
       } else if (!isSigningIn) {
         cachedAccessToken = null;
-        onAuthFailure?.();
+        autoSyncConfirmedInSession = false;
+        onAuthFailure?.(user);
       }
     } else {
       cachedAccessToken = null;
-      onAuthFailure?.();
+      autoSyncConfirmedInSession = false;
+      onAuthFailure?.(null);
     }
   };
 
@@ -149,6 +238,9 @@ export const initAuth = (
 export const googleSignIn = async (): Promise<{ user: User; accessToken: string }> => {
   try {
     isSigningIn = true;
+    const savedMeta = loadDriveSyncMeta();
+    const loginHint = auth.currentUser?.email ?? savedMeta?.accountEmail;
+    const provider = createGoogleProvider(loginHint);
     const result = await signInWithPopup(auth, provider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
@@ -156,6 +248,10 @@ export const googleSignIn = async (): Promise<{ user: User; accessToken: string 
     }
 
     cachedAccessToken = credential.accessToken;
+    updateDriveSyncMeta({
+      accountEmail: result.user.email ?? savedMeta?.accountEmail,
+      accountName: result.user.displayName ?? savedMeta?.accountName,
+    });
     broadcastDriveAuthChange();
     return { user: result.user, accessToken: cachedAccessToken };
   } finally {
@@ -169,6 +265,8 @@ export const getAccessToken = async (): Promise<string | null> => {
 
 export const logoutGoogle = async (): Promise<void> => {
   cachedAccessToken = null;
+  autoSyncConfirmedInSession = false;
+  clearDriveAccountMeta();
   await auth.signOut();
   broadcastDriveAuthChange();
 };
@@ -183,14 +281,67 @@ export interface DriveFileItem {
 
 export class DriveAuthExpiredError extends Error {
   constructor() {
-    super('Сессия Google Drive истекла. Войдите через Google повторно.');
+    super('Сессия Google Drive истекла. Нажмите «Обновить доступ Google Drive» (локальные данные сохранены).');
     this.name = 'DriveAuthExpiredError';
   }
+}
+
+export interface TimestampComparisonResult {
+  relation: 'local_newer' | 'drive_newer' | 'equal' | 'unknown';
+  localMs: number | null;
+  driveMs: number | null;
+  effectiveDriveIso?: string;
+}
+
+/**
+ * Compares local lastSavedAt with Drive file timestamps so older cloud files
+ * never silently overwrite newer local progress.
+ */
+export function compareLocalVsDriveTimestamps(
+  localLastSavedAt?: string,
+  driveModifiedTime?: string,
+  drivePayloadLastSavedAt?: string
+): TimestampComparisonResult {
+  const parseMs = (iso?: string): number | null => {
+    if (!iso) return null;
+    const ms = Date.parse(iso);
+    return Number.isFinite(ms) ? ms : null;
+  };
+
+  const localMs = parseMs(localLastSavedAt);
+  const payloadMs = parseMs(drivePayloadLastSavedAt);
+  const modifiedMs = parseMs(driveModifiedTime);
+
+  const driveMs =
+    payloadMs !== null && modifiedMs !== null
+      ? Math.max(payloadMs, modifiedMs)
+      : (payloadMs ?? modifiedMs);
+
+  const effectiveDriveIso =
+    payloadMs !== null && (modifiedMs === null || payloadMs >= modifiedMs)
+      ? drivePayloadLastSavedAt
+      : driveModifiedTime;
+
+  if (localMs === null || driveMs === null) {
+    return { relation: 'unknown', localMs, driveMs, effectiveDriveIso };
+  }
+
+  const diff = localMs - driveMs;
+  if (Math.abs(diff) <= 2500) {
+    return { relation: 'equal', localMs, driveMs, effectiveDriveIso };
+  }
+  return {
+    relation: diff > 0 ? 'local_newer' : 'drive_newer',
+    localMs,
+    driveMs,
+    effectiveDriveIso,
+  };
 }
 
 async function ensureOkResponse(res: Response): Promise<Response> {
   if (res.status === 401) {
     cachedAccessToken = null;
+    autoSyncConfirmedInSession = false;
     broadcastDriveAuthChange();
     throw new DriveAuthExpiredError();
   }
@@ -229,7 +380,11 @@ export async function findBackupFolder(accessToken: string): Promise<DriveFileIt
   });
   await ensureOkResponse(res);
   const data = (await res.json()) as { files?: DriveFileItem[] };
-  return Array.isArray(data.files) && data.files.length > 0 ? data.files[0] : null;
+  const folder = Array.isArray(data.files) && data.files.length > 0 ? data.files[0] : null;
+  if (folder) {
+    updateDriveSyncMeta({ folderId: folder.id, folderName: folder.name });
+  }
+  return folder;
 }
 
 export async function findOrCreateBackupFolder(accessToken: string): Promise<DriveFileItem> {
@@ -252,7 +407,9 @@ export async function findOrCreateBackupFolder(accessToken: string): Promise<Dri
     }
   );
   await ensureOkResponse(res);
-  return (await res.json()) as DriveFileItem;
+  const created = (await res.json()) as DriveFileItem;
+  updateDriveSyncMeta({ folderId: created.id, folderName: created.name });
+  return created;
 }
 
 export async function listDriveFiles(
@@ -311,7 +468,15 @@ export async function findLatestSyncBackupInFolder(
 
   // Prefer the canonical sync file if it is among the files, otherwise return the most recently modified JSON backup.
   const canonical = jsonFiles.find((f) => f.name === DRIVE_SYNC_FILENAME);
-  return canonical ?? jsonFiles[0];
+  const chosen = canonical ?? jsonFiles[0];
+  if (chosen) {
+    updateDriveSyncMeta({
+      folderId,
+      fileId: chosen.id,
+      lastFileName: chosen.name,
+    });
+  }
+  return chosen;
 }
 
 export async function uploadJsonBackupToDrive(
@@ -380,6 +545,578 @@ export async function updateDriveFileContent(
   );
   await ensureOkResponse(res);
   return (await res.json()) as DriveFileItem;
+}
+
+export interface DayProgressSnapshot {
+  foodToday: number;
+  foodTotal: number;
+  pillarsToday: number;
+  chronicleToday: number;
+  chronicleTotal: number;
+  totalXp: number;
+}
+
+export interface CloudRegressionRisk {
+  hasRisk: boolean;
+  reasons: string[];
+  localSummary: DayProgressSnapshot;
+  cloudSummary: DayProgressSnapshot;
+}
+
+function summarizeStateForDate(
+  state: Partial<PlayerState>,
+  dateKey: string
+): DayProgressSnapshot {
+  const foodLog = Array.isArray(state.foodLog) ? state.foodLog : [];
+  const foodToday = foodLog.filter((f) => !f.isoDate || f.isoDate === dateKey).length;
+
+  const eventLog = Array.isArray(state.eventLog) ? state.eventLog : [];
+  const chronicleToday = eventLog.filter((ev) => extractEventDateKey(ev) === dateKey).length;
+
+  const pillarsMap: Record<string, boolean> = {
+    ...(state.dailyPillarsByDate?.[dateKey] ?? {}),
+  };
+  const chronological = [...eventLog].reverse();
+  for (const ev of chronological) {
+    if (ev.type !== 'pillar_completion' && !(ev.title ?? '').includes('Столп')) continue;
+    const dk = extractEventDateKey(ev);
+    if (dk !== dateKey) continue;
+    const pid = inferPillarIdFromEvent(ev);
+    if (!pid) continue;
+    if ((ev.title ?? '').toLowerCase().includes('снята отметка')) {
+      pillarsMap[pid] = false;
+    } else {
+      pillarsMap[pid] = true;
+    }
+  }
+  const pillarsToday = DAILY_PILLARS.filter((p) => Boolean(pillarsMap[p.id])).length;
+
+  return {
+    foodToday,
+    foodTotal: foodLog.length,
+    pillarsToday,
+    chronicleToday,
+    chronicleTotal: eventLog.length,
+    totalXp: typeof state.totalXp === 'number' ? state.totalXp : 0,
+  };
+}
+
+/**
+ * Checks whether overwriting the cloud sync file with localState would lose today's food logs,
+ * completed 4 Pillars, chronicle events, or accumulated XP.
+ */
+export function detectCloudDataLossRisk(
+  localState: Partial<PlayerState>,
+  cloudState: Partial<PlayerState>,
+  todayDateKey: string = getLocalDateKey()
+): CloudRegressionRisk {
+  const localSummary = summarizeStateForDate(localState, todayDateKey);
+  const cloudSummary = summarizeStateForDate(cloudState, todayDateKey);
+  const reasons: string[] = [];
+
+  if (localSummary.foodToday < cloudSummary.foodToday) {
+    reasons.push(
+      `Записей питания за сегодня в облаке больше (${cloudSummary.foodToday} против ${localSummary.foodToday} локально)`
+    );
+  } else if (localSummary.foodTotal === 0 && cloudSummary.foodTotal > 0) {
+    reasons.push(
+      `Дневник питания локально пуст (0), а в облаке есть записи (${cloudSummary.foodTotal})`
+    );
+  }
+
+  if (localSummary.pillarsToday < cloudSummary.pillarsToday) {
+    reasons.push(
+      `Выполненных 4 Столпов за сегодня в облаке больше (${cloudSummary.pillarsToday}/4 против ${localSummary.pillarsToday}/4 локально)`
+    );
+  }
+
+  if (localSummary.chronicleToday < cloudSummary.chronicleToday) {
+    reasons.push(
+      `Записей Хроники за сегодня в облаке больше (${cloudSummary.chronicleToday} против ${localSummary.chronicleToday} локально)`
+    );
+  } else if (localSummary.chronicleTotal < cloudSummary.chronicleTotal) {
+    reasons.push(
+      `В облаке больше записей Хроники (${cloudSummary.chronicleTotal} против ${localSummary.chronicleTotal} локально)`
+    );
+  }
+
+  if (localSummary.totalXp < cloudSummary.totalXp) {
+    reasons.push(
+      `Накопленный XP в облаке выше (${cloudSummary.totalXp} XP против ${localSummary.totalXp} XP локально)`
+    );
+  }
+
+  return {
+    hasRisk: reasons.length > 0,
+    reasons,
+    localSummary,
+    cloudSummary,
+  };
+}
+
+function mergeById<T extends { id: string }>(primary: T[], secondary: T[]): T[] {
+  const map = new Map<string, T>();
+  for (const item of primary) {
+    if (item && typeof item.id === 'string') {
+      map.set(item.id, item);
+    }
+  }
+  for (const item of secondary) {
+    if (item && typeof item.id === 'string' && !map.has(item.id)) {
+      map.set(item.id, item);
+    }
+  }
+  return Array.from(map.values());
+}
+
+function mergeFoodLogs(localList: FoodEntry[], cloudList: FoodEntry[]): FoodEntry[] {
+  const seen = new Set<string>();
+  const result: FoodEntry[] = [];
+  for (const item of [...localList, ...cloudList]) {
+    if (!item) continue;
+    const dedupeKey =
+      item.id || `${item.isoDate ?? ''}|${item.timestamp}|${item.name}|${item.calories}`;
+    const contentKey = `${item.isoDate ?? ''}|${item.timestamp}|${item.name}|${item.calories}`;
+    if (seen.has(dedupeKey) || seen.has(contentKey)) continue;
+    seen.add(dedupeKey);
+    seen.add(contentKey);
+    result.push(item);
+  }
+  return result;
+}
+
+function mergeEventLogs(localList: EventLogEntry[], cloudList: EventLogEntry[]): EventLogEntry[] {
+  const seen = new Set<string>();
+  const result: EventLogEntry[] = [];
+  for (const ev of [...localList, ...cloudList]) {
+    if (!ev) continue;
+    const idKey = ev.id;
+    const sigKey = `${ev.isoDate ?? ''}|${ev.timestamp}|${ev.title}`;
+    if ((idKey && seen.has(idKey)) || seen.has(sigKey)) continue;
+    if (idKey) seen.add(idKey);
+    seen.add(sigKey);
+    result.push(ev);
+  }
+  return result.slice(0, 250);
+}
+
+function mergeBooks(localBooks: BookItem[], cloudBooks: BookItem[], localIsNewer: boolean): BookItem[] {
+  const map = new Map<string, BookItem>();
+  const order: string[] = [];
+
+  for (const b of [...localBooks, ...cloudBooks]) {
+    if (!b?.id) continue;
+    if (!map.has(b.id)) {
+      order.push(b.id);
+      map.set(b.id, b);
+      continue;
+    }
+    const existing = map.get(b.id)!;
+    const existingHasProgress =
+      existing.status !== 'not_started' || existing.progress > 0 || Boolean(existing.takeaway?.trim());
+    const incomingHasProgress =
+      b.status !== 'not_started' || b.progress > 0 || Boolean(b.takeaway?.trim());
+
+    if (incomingHasProgress && !existingHasProgress) {
+      map.set(b.id, b);
+    } else if (existingHasProgress && incomingHasProgress) {
+      // Preserve real user progress & takeaway; prefer completed/higher progress or newer timestamp
+      const pickIncoming =
+        (!localIsNewer && b.progress >= existing.progress) ||
+        (b.status === 'completed' && existing.status !== 'completed');
+      const chosen = pickIncoming ? b : existing;
+      const fallback = pickIncoming ? existing : b;
+      map.set(b.id, {
+        ...chosen,
+        takeaway: chosen.takeaway?.trim() ? chosen.takeaway : fallback.takeaway,
+      });
+    }
+  }
+
+  return order.map((id) => map.get(id)!);
+}
+
+/**
+ * Non-destructive deep field-level merge of local and cloud PlayerState objects.
+ * Preserves all food entries, completed 4 Pillars, chronicle events, higher XP/stats, and books.
+ */
+export function deepMergePlayerStates(
+  localState: PlayerState,
+  cloudState: PlayerState
+): PlayerState {
+  const cmp = compareLocalVsDriveTimestamps(localState.lastSavedAt, undefined, cloudState.lastSavedAt);
+  const localIsNewer = cmp.relation !== 'drive_newer';
+  const primary = localIsNewer ? localState : cloudState;
+  const secondary = localIsNewer ? cloudState : localState;
+
+  const mergedBaseStats = { ...primary.baseStats };
+  for (const k of Object.keys(mergedBaseStats) as StatKey[]) {
+    mergedBaseStats[k] = Math.max(
+      Number(localState.baseStats?.[k] ?? 0),
+      Number(cloudState.baseStats?.[k] ?? 0)
+    );
+  }
+
+  const mergedDailyPillars: Record<string, Record<string, boolean>> = {};
+  const allPillarDates = new Set<string>([
+    ...Object.keys(localState.dailyPillarsByDate ?? {}),
+    ...Object.keys(cloudState.dailyPillarsByDate ?? {}),
+  ]);
+  for (const dk of allPillarDates) {
+    const a = localState.dailyPillarsByDate?.[dk] ?? {};
+    const b = cloudState.dailyPillarsByDate?.[dk] ?? {};
+    const combined: Record<string, boolean> = {};
+    for (const p of DAILY_PILLARS) {
+      combined[p.id] = Boolean(a[p.id] || b[p.id]);
+    }
+    mergedDailyPillars[dk] = combined;
+  }
+
+  const mergedMainStep: Record<string, { text: string; completed: boolean }> = {};
+  const allMainStepDates = new Set<string>([
+    ...Object.keys(localState.mainStepByDate ?? {}),
+    ...Object.keys(cloudState.mainStepByDate ?? {}),
+  ]);
+  for (const dk of allMainStepDates) {
+    const a = localState.mainStepByDate?.[dk];
+    const b = cloudState.mainStepByDate?.[dk];
+    if (a && b) {
+      const customText =
+        a.text && a.text !== DEFAULT_MAIN_STEP_TEXT
+          ? a.text
+          : b.text || DEFAULT_MAIN_STEP_TEXT;
+      mergedMainStep[dk] = {
+        text: customText,
+        completed: Boolean(a.completed || b.completed),
+      };
+    } else if (a || b) {
+      mergedMainStep[dk] = (a ?? b)!;
+    }
+  }
+
+  const mergedWeightHistory: WeightMeasurement[] = (() => {
+    const byKey = new Map<string, WeightMeasurement>();
+    for (const item of [...(secondary.weightHistory ?? []), ...(primary.weightHistory ?? [])]) {
+      const k = item.date || item.id;
+      const prev = byKey.get(k);
+      byKey.set(k, {
+        ...(prev ?? item),
+        ...item,
+        photoDataUrl: item.photoDataUrl ?? prev?.photoDataUrl,
+      });
+    }
+    return Array.from(byKey.values()).slice(-30);
+  })();
+
+  const mergedInventory: InventoryItem[] = (() => {
+    const map = new Map<string, InventoryItem>();
+    for (const it of [...(secondary.inventory ?? []), ...(primary.inventory ?? [])]) {
+      const prev = map.get(it.id);
+      map.set(it.id, {
+        ...(prev ?? it),
+        ...it,
+        owned: Boolean(prev?.owned || it.owned),
+        photoDataUrl: it.photoDataUrl ?? prev?.photoDataUrl,
+      });
+    }
+    return Array.from(map.values());
+  })();
+
+  const mergedQuests: Quest[] = (() => {
+    const map = new Map<string, Quest>();
+    for (const q of [...(secondary.quests ?? []), ...(primary.quests ?? [])]) {
+      const prev = map.get(q.id);
+      map.set(q.id, {
+        ...(prev ?? q),
+        ...q,
+        completedCount: Math.max(prev?.completedCount ?? 0, q.completedCount ?? 0),
+        completedToday: Boolean(prev?.completedToday || q.completedToday),
+      });
+    }
+    return Array.from(map.values());
+  })();
+
+  const mergedEventLog = mergeEventLogs(primary.eventLog ?? [], secondary.eventLog ?? []);
+  const mergedFoodLog = mergeFoodLogs(primary.foodLog ?? [], secondary.foodLog ?? []);
+
+  const mergedSleepByDate: Record<string, number> = {
+    ...(secondary.sleepByDate ?? {}),
+    ...(primary.sleepByDate ?? {}),
+  };
+  const todayKey = getLocalDateKey();
+  const resolvedSleepHours =
+    mergedSleepByDate[todayKey] ??
+    (primary.sleepManuallySetAt && !secondary.sleepManuallySetAt
+      ? primary.owner.sleepHours
+      : !primary.sleepManuallySetAt && secondary.sleepManuallySetAt
+        ? secondary.owner.sleepHours
+        : primary.owner.sleepHours);
+
+  const mergedQuickActionStreaks: Record<string, { count: number; lastDate: string }> = {};
+  const allStreakKeys = new Set<string>([
+    ...Object.keys(localState.quickActionStreaks ?? {}),
+    ...Object.keys(cloudState.quickActionStreaks ?? {}),
+  ]);
+  for (const key of allStreakKeys) {
+    const a = localState.quickActionStreaks?.[key];
+    const b = cloudState.quickActionStreaks?.[key];
+    if (a && b) {
+      mergedQuickActionStreaks[key] =
+        a.lastDate > b.lastDate
+          ? a
+          : b.lastDate > a.lastDate
+            ? b
+            : { count: Math.max(a.count, b.count), lastDate: a.lastDate };
+    } else if (a || b) {
+      mergedQuickActionStreaks[key] = (a ?? b)!;
+    }
+  }
+
+  const mergedQuickActionTodayCounts: Record<string, { date: string; count: number }> = {};
+  const allTodayCountKeys = new Set<string>([
+    ...Object.keys(localState.quickActionTodayCounts ?? {}),
+    ...Object.keys(cloudState.quickActionTodayCounts ?? {}),
+  ]);
+  for (const key of allTodayCountKeys) {
+    const a = localState.quickActionTodayCounts?.[key];
+    const b = cloudState.quickActionTodayCounts?.[key];
+    if (a && b) {
+      mergedQuickActionTodayCounts[key] =
+        a.date > b.date
+          ? a
+          : b.date > a.date
+            ? b
+            : { date: a.date, count: Math.max(a.count, b.count) };
+    } else if (a || b) {
+      mergedQuickActionTodayCounts[key] = (a ?? b)!;
+    }
+  }
+
+  return {
+    ...primary,
+    owner: {
+      ...primary.owner,
+      sleepHours: resolvedSleepHours,
+    },
+    version: Math.max(localState.version ?? 1, cloudState.version ?? 1),
+    totalXp: Math.max(localState.totalXp ?? 0, cloudState.totalXp ?? 0),
+    streakDays: Math.max(localState.streakDays ?? 0, cloudState.streakDays ?? 0),
+    todayWalkingMinutes: Math.max(
+      localState.todayWalkingMinutes ?? 0,
+      cloudState.todayWalkingMinutes ?? 0
+    ),
+    baseStats: mergedBaseStats,
+    benchmarks: {
+      pullups: Math.max(localState.benchmarks.pullups, cloudState.benchmarks.pullups),
+      pullupsGoal: primary.benchmarks.pullupsGoal,
+      pushups: Math.max(localState.benchmarks.pushups, cloudState.benchmarks.pushups),
+      squats60s: Math.max(localState.benchmarks.squats60s, cloudState.benchmarks.squats60s),
+    },
+    foodLog: mergedFoodLog,
+    eventLog: mergedEventLog,
+    thoughts: mergeById(primary.thoughts ?? [], secondary.thoughts ?? []).slice(0, 30),
+    workoutHistory: mergeById(primary.workoutHistory ?? [], secondary.workoutHistory ?? []),
+    weightHistory: mergedWeightHistory,
+    inventory: mergedInventory,
+    quests: mergedQuests,
+    books: mergeBooks(localState.books ?? [], cloudState.books ?? [], localIsNewer),
+    booksHonestResetDone: true,
+    dailyPillarsByDate: mergedDailyPillars,
+    mainStepByDate: mergedMainStep,
+    sleepByDate: mergedSleepByDate,
+    sleepManuallySetAt: primary.sleepManuallySetAt ?? secondary.sleepManuallySetAt,
+    dec1SleepAndFoodApplied: Boolean(
+      localState.dec1SleepAndFoodApplied || cloudState.dec1SleepAndFoodApplied
+    ),
+    quickActionLog: mergeById(
+      primary.quickActionLog ?? [],
+      secondary.quickActionLog ?? []
+    ).slice(0, 100),
+    quickActionStreaks: mergedQuickActionStreaks,
+    quickActionTodayCounts: mergedQuickActionTodayCounts,
+    customPillarTasks: {
+      ...(secondary.customPillarTasks ?? {}),
+      ...(primary.customPillarTasks ?? {}),
+    },
+    relapseControl: {
+      ...primary.relapseControl,
+      history: mergeById(
+        primary.relapseControl?.history ?? [],
+        secondary.relapseControl?.history ?? []
+      ).slice(0, 50),
+    },
+    lastSavedAt: new Date().toISOString(),
+  };
+}
+
+export type CanonicalDriveSyncResult =
+  | {
+      blocked: false;
+      file: DriveFileItem;
+      meta: DriveSyncMeta;
+    }
+  | {
+      blocked: true;
+      file: DriveFileItem;
+      cloudJson: string;
+      cloudState: Partial<PlayerState>;
+      risk: CloudRegressionRisk;
+    };
+
+/**
+ * Updates (or creates if missing) the canonical greedy-games-rpg-sync.json inside
+ * Greedy Games RPG OS Backups and updates non-sensitive metadata in localStorage.
+ * When guardAgainstRegression is enabled, inspects the existing cloud file first and
+ * blocks overwrite if cloud holds more today meals, completed pillars, chronicle events, or XP.
+ */
+export async function syncStateToDriveCanonicalFile(
+  accessToken: string,
+  jsonContent: string,
+  cachedMeta?: DriveSyncMeta | null,
+  options?: {
+    guardAgainstRegression?: boolean;
+    localState?: PlayerState;
+    todayDateKey?: string;
+  }
+): Promise<CanonicalDriveSyncResult> {
+  const metaSnapshot = cachedMeta ?? loadDriveSyncMeta();
+
+  let targetFile: DriveFileItem | null = null;
+  let resolvedFolder: DriveFileItem | null = null;
+
+  if (options?.guardAgainstRegression && options.localState) {
+    // Locate existing canonical file before any overwrite
+    if (metaSnapshot?.fileId && metaSnapshot.lastFileName === DRIVE_SYNC_FILENAME) {
+      targetFile = {
+        id: metaSnapshot.fileId,
+        name: DRIVE_SYNC_FILENAME,
+        mimeType: 'application/json',
+        modifiedTime: metaSnapshot.lastSyncedAt,
+      };
+    } else {
+      resolvedFolder = await findBackupFolder(accessToken);
+      if (resolvedFolder) {
+        const folderFiles = await listDriveFiles(accessToken, {
+          folderId: resolvedFolder.id,
+          pageSize: 25,
+        });
+        targetFile = folderFiles.find((f) => f.name === DRIVE_SYNC_FILENAME) ?? null;
+      }
+    }
+
+    if (targetFile) {
+      try {
+        const cloudJson = await downloadDriveFileText(accessToken, targetFile.id);
+        const cloudParsed = JSON.parse(cloudJson) as Partial<PlayerState>;
+        if (cloudParsed && typeof cloudParsed === 'object' && cloudParsed.owner) {
+          const risk = detectCloudDataLossRisk(
+            options.localState,
+            cloudParsed,
+            options.todayDateKey ?? getLocalDateKey()
+          );
+          if (risk.hasRisk) {
+            return {
+              blocked: true,
+              file: targetFile,
+              cloudJson,
+              cloudState: cloudParsed,
+              risk,
+            };
+          }
+        }
+      } catch (err) {
+        if (err instanceof DriveAuthExpiredError) {
+          throw err;
+        }
+        // If cached fileId no longer exists (404), fall through to folder lookup
+        targetFile = null;
+      }
+    }
+  }
+
+  // Fast path: update cached or verified canonical file ID directly
+  const fastFileId = targetFile?.id ?? (metaSnapshot?.lastFileName === DRIVE_SYNC_FILENAME ? metaSnapshot.fileId : undefined);
+  if (fastFileId) {
+    const res = await fetch(
+      `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(fastFileId)}?uploadType=media&fields=id,name,mimeType,modifiedTime,size`,
+      {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json; charset=UTF-8',
+        },
+        body: jsonContent,
+      }
+    );
+    if (res.status === 401) {
+      cachedAccessToken = null;
+      autoSyncConfirmedInSession = false;
+      broadcastDriveAuthChange();
+      throw new DriveAuthExpiredError();
+    }
+    if (res.ok) {
+      const updated = (await res.json()) as DriveFileItem;
+      const nextMeta = updateDriveSyncMeta({
+        lastSyncedAt: updated.modifiedTime ?? new Date().toISOString(),
+        lastFileName: updated.name,
+        fileId: updated.id,
+        folderName: resolvedFolder?.name ?? metaSnapshot?.folderName ?? DRIVE_BACKUP_FOLDER_NAME,
+        folderId: resolvedFolder?.id ?? metaSnapshot?.folderId,
+      });
+      return { blocked: false, file: updated, meta: nextMeta };
+    }
+    // If file was deleted/moved (404/403), fall through to folder lookup & recreate
+  }
+
+  const folder = resolvedFolder ?? (await findOrCreateBackupFolder(accessToken));
+  const folderFiles = await listDriveFiles(accessToken, {
+    folderId: folder.id,
+    pageSize: 25,
+  });
+  const existingCanonical = folderFiles.find((f) => f.name === DRIVE_SYNC_FILENAME);
+
+  if (existingCanonical && options?.guardAgainstRegression && options.localState && !targetFile) {
+    try {
+      const cloudJson = await downloadDriveFileText(accessToken, existingCanonical.id);
+      const cloudParsed = JSON.parse(cloudJson) as Partial<PlayerState>;
+      if (cloudParsed && typeof cloudParsed === 'object' && cloudParsed.owner) {
+        const risk = detectCloudDataLossRisk(
+          options.localState,
+          cloudParsed,
+          options.todayDateKey ?? getLocalDateKey()
+        );
+        if (risk.hasRisk) {
+          return {
+            blocked: true,
+            file: existingCanonical,
+            cloudJson,
+            cloudState: cloudParsed,
+            risk,
+          };
+        }
+      }
+    } catch (err) {
+      if (err instanceof DriveAuthExpiredError) {
+        throw err;
+      }
+    }
+  }
+
+  const savedFile = existingCanonical
+    ? await updateDriveFileContent(accessToken, existingCanonical.id, jsonContent)
+    : await uploadJsonBackupToDrive(accessToken, DRIVE_SYNC_FILENAME, jsonContent, folder.id);
+
+  const nextMeta = updateDriveSyncMeta({
+    lastSyncedAt: savedFile.modifiedTime ?? new Date().toISOString(),
+    lastFileName: savedFile.name,
+    folderName: folder.name,
+    folderId: folder.id,
+    fileId: savedFile.id,
+    accountEmail: auth.currentUser?.email ?? metaSnapshot?.accountEmail,
+    accountName: auth.currentUser?.displayName ?? metaSnapshot?.accountName,
+  });
+
+  return { blocked: false, file: savedFile, meta: nextMeta };
 }
 
 export async function downloadDriveFileText(

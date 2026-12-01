@@ -65,6 +65,7 @@ import {
   type MainStepState,
 } from '../../utils/pillarsCalendar';
 import { soundEngine } from '../../utils/sound';
+import { QuickActionsPanel, type QuickActionSubmitPayload } from '../QuickActionsPanel';
 
 export interface QuestExecutionPayload {
   quest: Quest;
@@ -78,6 +79,7 @@ export interface QuestExecutionPayload {
 interface DaySeasonTabProps {
   state: PlayerState;
   onCompleteQuest: (payload: QuestExecutionPayload, coords: { x: number; y: number }) => void;
+  onLogQuickAction: (payload: QuickActionSubmitPayload, coords: { x: number; y: number }) => void;
   onLogWalkingSession: (minutes: number, proofText: string, coords: { x: number; y: number }) => void;
   onCompleteMeditation: (durationMinutes: number, proofText: string, coords: { x: number; y: number }) => void;
   onGenerateQuest: () => void;
@@ -145,6 +147,7 @@ function getDefaultDraftForQuest(quest: Quest): QuestFactDraft {
 export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
   state,
   onCompleteQuest,
+  onLogQuickAction,
   onLogWalkingSession,
   onCompleteMeditation,
   onGenerateQuest,
@@ -761,6 +764,9 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
           )}
         </div>
       </div>
+
+      {/* Extended Quick Actions & Facts Catalog with Auto-Classifier */}
+      <QuickActionsPanel state={state} onLogQuickAction={onLogQuickAction} />
 
       {/* Anti-Relapse & Focus Shield Module */}
       <div
