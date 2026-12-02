@@ -1,0 +1,508 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Check,
+  Clapperboard,
+  ClipboardList,
+  Copy,
+  Download,
+  FileEdit,
+  Loader2,
+  Search,
+  Send,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
+import type { AiAdvisorRole, PlayerState } from '../../types/rpg';
+import { getLevelInfo } from '../../utils/engine';
+import {
+  DAILY_PILLARS,
+  DEFAULT_MAIN_STEP_TEXT,
+  getLocalDateKey,
+  resolveFoodEntryDateKey,
+} from '../../utils/pillarsCalendar';
+import { soundEngine } from '../../utils/sound';
+
+interface AiHqTabProps {
+  /** Read-only snapshot of PlayerState — this tab never mutates XP, stats, or storage. */
+  readonly state: Readonly<PlayerState>;
+}
+
+interface AdvisorRoleConfig {
+  id: AiAdvisorRole;
+  title: string;
+  subtitle: string;
+  formatHint: string;
+  placeholder: string;
+  filePrefix: string;
+  icon: React.ComponentType<{ className?: string }>;
+}
+
+const ADVISOR_ROLES: AdvisorRoleConfig[] = [
+  {
+    id: 'scenarist',
+    title: 'Сценарист',
+    subtitle: 'YouTube и Shorts «Усатый ЖИФ»',
+    formatHint:
+      'Формат ответа: рабочее название + 3 заголовка, формат/одна мысль/фактура (Факт / Оценка / Догадка), 3 варианта входа без «всем привет», раскадровка по таймкодам (речь + экран).',
+    placeholder:
+      'Опиши формат (YouTube или вертикалка до 60 сек), одну мысль и реальную фактуру: цифры, тренировка, шаг по «Жадным Играм» или True-Cut, сбой...',
+    filePrefix: 'scenario',
+    icon: Clapperboard,
+  },
+  {
+    id: 'copywriter',
+    title: 'Копирайтер',
+    subtitle: 'Посты и описания без ИИ-штампов',
+    formatHint:
+      'Формат ответа: 2–3 варианта первой строки / крючка, готовый текст живым разговорным языком (без канцелярита и ИИ-клише), короткая проверка Факт / Оценка / Догадка.',
+    placeholder:
+      'Вставь черновик поста, описание видео или сырые тезисы — перепишем в живой прямой голос без воды и штампов...',
+    filePrefix: 'copy',
+    icon: FileEdit,
+  },
+  {
+    id: 'assistant',
+    title: 'Ассистент',
+    subtitle: 'Из хаоса заметок — в действия',
+    formatHint:
+      'Формат ответа: Главное (2–4 тезиса), Факты vs Оценки/Догадки, Задачи (Сегодня: 1 главное + до 5 конкретных / На неделе / Ждут ответа) и Следующий шаг прямо сейчас.',
+    placeholder:
+      'Скинь сырые мысли, заметки, список дел или дневной отчёт — разберём на факты и конкретные шаги без перегруза...',
+    filePrefix: 'plan',
+    icon: ClipboardList,
+  },
+  {
+    id: 'researcher',
+    title: 'Ресерчер',
+    subtitle: 'Факты, боли и проверка гипотез',
+    formatHint:
+      'Формат ответа: вопрос и рамки, короткий вывод, находки по 4 углам с тегами [Факт] / [Оценка] / [Догадка], боли/дыры для ролика или продукта, что проверить руками.',
+    placeholder:
+      'Напиши тему ролика, гипотезу или фичу для проверки: аудитория, платформа и что уже известно...',
+    filePrefix: 'research',
+    icon: Search,
+  },
+];
+
+interface AdvisorResult {
+  role: AiAdvisorRole;
+  text: string;
+  generatedAt: string;
+}
+
+/**
+ * Builds a compact read-only snapshot of today's state strictly at click time.
+ * Never mutates PlayerState or touches IndexedDB / localStorage / Drive.
+ */
+function buildReadOnlyDaySummary(state: Readonly<PlayerState>): string {
+  const todayKey = getLocalDateKey();
+  const levelInfo = getLevelInfo(state.totalXp);
+  const lines: string[] = [
+    `Дата: ${todayKey} · Серия дней: ${state.streakDays} · Ур. ${levelInfo.level} (${state.totalXp} XP)`,
+  ];
+
+  const mainStep = state.mainStepByDate?.[todayKey];
+  if (mainStep && mainStep.text && mainStep.text !== DEFAULT_MAIN_STEP_TEXT) {
+    lines.push(
+      `Главный шаг дня: ${mainStep.completed ? '[выполнен] ' : '[в работе] '}${mainStep.text}`
+    );
+  }
+
+  const todayPillars = state.dailyPillarsByDate?.[todayKey] ?? {};
+  const donePillars = DAILY_PILLARS.filter((p) => Boolean(todayPillars[p.id])).map((p) => p.title);
+  const openPillars = DAILY_PILLARS.filter((p) => !todayPillars[p.id]).map((p) => p.title);
+  lines.push(
+    `4 Столпа: выполнено ${donePillars.length}/${DAILY_PILLARS.length}${
+      donePillars.length > 0 ? ` (${donePillars.join(', ')})` : ''
+    }${openPillars.length > 0 ? ` · осталось: ${openPillars.join(', ')}` : ''}`
+  );
+
+  const todaySleep = state.sleepLogByDate?.[todayKey];
+  if (todaySleep) {
+    lines.push(`Сон: ${todaySleep.hours.toFixed(1)} ч (${todaySleep.bedtime} → ${todaySleep.wakeTime})`);
+  } else {
+    const hours = state.sleepByDate?.[todayKey] ?? state.owner.sleepHours;
+    lines.push(`Сон: ${hours.toFixed(1)} ч`);
+  }
+
+  if (state.todayWalkingMinutes > 0) {
+    lines.push(`Ходьба сегодня: ${state.todayWalkingMinutes} мин`);
+  }
+
+  const todayFoods = state.foodLog.filter((f) => resolveFoodEntryDateKey(f) === todayKey);
+  if (todayFoods.length > 0) {
+    const kcal = todayFoods.reduce((sum, f) => sum + f.calories, 0);
+    const protein = todayFoods.reduce((sum, f) => sum + f.protein, 0);
+    lines.push(`Питание сегодня: ${todayFoods.length} приём., ${kcal} ккал, белок ${protein} г`);
+  }
+
+  if (state.owner.blackoutMode) {
+    lines.push('Режим: Блэкаут / без света');
+  }
+
+  const recentThoughts = state.thoughts.slice(0, 3);
+  if (recentThoughts.length > 0) {
+    lines.push(
+      `Последние мысли: ${recentThoughts.map((t) => t.text.slice(0, 120)).join(' | ')}`
+    );
+  }
+
+  const todayEvents = state.eventLog
+    .filter((ev) => ev.isoDate === todayKey)
+    .slice(0, 5)
+    .map((ev) => ev.title);
+  if (todayEvents.length > 0) {
+    lines.push(`Хроника сегодня: ${todayEvents.join('; ')}`);
+  }
+
+  return lines.join('\n');
+}
+
+function formatGeneratedAt(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+
+export const AiHqTab: React.FC<AiHqTabProps> = ({ state }) => {
+  const [selectedRole, setSelectedRole] = useState<AiAdvisorRole>('scenarist');
+  const [inputText, setInputText] = useState('');
+  const [includeDaySummary, setIncludeDaySummary] = useState(false);
+  const [isLoading, setIsLoading] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [result, setResult] = useState<AdvisorResult | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  const inFlightRef = useRef(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  // Abort any in-flight manual request only on unmount (no automatic fetch on mount)
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, []);
+
+  const activeRoleMeta =
+    ADVISOR_ROLES.find((item) => item.id === selectedRole) ?? ADVISOR_ROLES[0];
+
+  const handleCancelRequest = () => {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    inFlightRef.current = false;
+    setIsLoading(false);
+  };
+
+  const handleRunAdvisor = async () => {
+    if (inFlightRef.current || isLoading) return;
+
+    const trimmed = inputText.trim();
+    if (!trimmed) {
+      soundEngine.playError();
+      setErrorMessage('Введите задачу, заметку или тему перед отправкой советнику.');
+      return;
+    }
+
+    inFlightRef.current = true;
+    setIsLoading(true);
+    setErrorMessage(null);
+    setCopied(false);
+    soundEngine.playClick();
+
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    try {
+      const contextSummary = includeDaySummary ? buildReadOnlyDaySummary(state) : undefined;
+      const response = await fetch('/api/advisors/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          role: selectedRole,
+          input: trimmed,
+          ...(contextSummary ? { contextSummary } : {}),
+        }),
+        signal: controller.signal,
+      });
+
+      const payload = (await response.json().catch(() => null)) as {
+        text?: unknown;
+        role?: unknown;
+        generatedAt?: unknown;
+        error?: unknown;
+      } | null;
+
+      if (!response.ok) {
+        const msg =
+          typeof payload?.error === 'string' && payload.error.trim()
+            ? payload.error
+            : `Ошибка сервера (${response.status}). Попробуйте повторить запрос.`;
+        soundEngine.playError();
+        setErrorMessage(msg);
+        return;
+      }
+
+      const text = typeof payload?.text === 'string' ? payload.text.trim() : '';
+      if (!text) {
+        soundEngine.playError();
+        setErrorMessage('Советник вернул пустой ответ. Уточните запрос и повторите.');
+        return;
+      }
+
+      setResult({
+        role: selectedRole,
+        text,
+        generatedAt:
+          typeof payload?.generatedAt === 'string'
+            ? payload.generatedAt
+            : new Date().toISOString(),
+      });
+      soundEngine.playXpGain();
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return;
+      }
+      soundEngine.playError();
+      setErrorMessage(
+        err instanceof Error && err.message
+          ? `Сетевая ошибка: ${err.message}`
+          : 'Не удалось связаться с сервером советников. Проверьте подключение.'
+      );
+    } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
+      inFlightRef.current = false;
+      setIsLoading(false);
+    }
+  };
+
+  const handleCopyResult = async () => {
+    if (!result?.text) return;
+    try {
+      await navigator.clipboard.writeText(result.text);
+      soundEngine.playClick();
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setErrorMessage('Не удалось скопировать в буфер обмена — выделите текст вручную.');
+    }
+  };
+
+  const handleDownloadMd = () => {
+    if (!result?.text) return;
+    soundEngine.playClick();
+    const roleCfg = ADVISOR_ROLES.find((r) => r.id === result.role) ?? activeRoleMeta;
+    const dateKey = getLocalDateKey();
+    const filename = `${roleCfg.filePrefix}-${dateKey}.md`;
+    const blob = new Blob([result.text], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleClear = () => {
+    soundEngine.playClick();
+    setResult(null);
+    setErrorMessage(null);
+    setCopied(false);
+  };
+
+  const resultRoleMeta = result
+    ? ADVISOR_ROLES.find((item) => item.id === result.role) ?? activeRoleMeta
+    : null;
+
+  return (
+    <div className="space-y-5">
+      {/* Header & Role Selector */}
+      <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h2 className="font-display text-2xl font-bold text-[#f5d77f] flex items-center gap-2">
+              <Sparkles className="w-5 h-5 text-[#d4af37] shrink-0" />
+              <span>AI-Штаб / Советники</span>
+            </h2>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Запросы отправляются только по нажатию кнопки · Чтение состояния read-only (без изменений XP и сохранений)
+            </p>
+          </div>
+        </div>
+
+        {/* 4 Role Switchers */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          {ADVISOR_ROLES.map((role) => {
+            const Icon = role.icon;
+            const isActive = selectedRole === role.id;
+            return (
+              <button
+                key={role.id}
+                type="button"
+                disabled={isLoading}
+                onClick={() => {
+                  soundEngine.playClick();
+                  setSelectedRole(role.id);
+                  setErrorMessage(null);
+                }}
+                className={`text-left rounded-lg border px-3 py-2.5 transition-all disabled:opacity-60 ${
+                  isActive
+                    ? 'bg-[#d4af37]/18 border-[#f5d77f] text-[#f5d77f] shadow-[0_0_16px_rgba(212,175,55,0.16)]'
+                    : 'bg-[#060a14]/80 border-slate-800 text-slate-300 hover:border-[#d4af37]/50 hover:text-slate-100'
+                }`}
+              >
+                <div className="flex items-center gap-1.5 text-xs font-bold">
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span>{role.title}</span>
+                </div>
+                <div className="text-[11px] text-slate-400 mt-1 leading-snug">{role.subtitle}</div>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Role Format Hint */}
+        <div className="rounded-lg bg-[#060a14]/85 border border-[#d4af37]/25 px-3 py-2.5 text-xs text-slate-300 leading-relaxed">
+          <span className="font-semibold text-[#f5d77f]">{activeRoleMeta.title}:</span>{' '}
+          {activeRoleMeta.formatHint}
+        </div>
+
+        {/* Input & Optional Day Context Checkbox */}
+        <div className="space-y-3">
+          <textarea
+            value={inputText}
+            onChange={(e) => setInputText(e.target.value)}
+            placeholder={activeRoleMeta.placeholder}
+            rows={5}
+            maxLength={12000}
+            disabled={isLoading}
+            className="w-full rounded-lg bg-[#060a14] border border-slate-700/90 focus:border-[#d4af37] focus:outline-none px-3 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 resize-y disabled:opacity-60"
+          />
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={includeDaySummary}
+                onChange={(e) => setIncludeDaySummary(e.target.checked)}
+                disabled={isLoading}
+                className="accent-[#d4af37] w-4 h-4 rounded"
+              />
+              <span>Подставить краткую сводку дня (read-only)</span>
+            </label>
+
+            <div className="flex items-center gap-2">
+              {isLoading && (
+                <button
+                  type="button"
+                  onClick={handleCancelRequest}
+                  className="btn-3d-navy min-h-[38px] px-3 rounded-lg text-xs text-slate-200 flex items-center gap-1.5"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>Отменить</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => void handleRunAdvisor()}
+                disabled={isLoading || inputText.trim().length === 0}
+                className="btn-3d-gold min-h-[38px] px-4 rounded-lg text-xs font-bold flex items-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                {isLoading ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Готовим разбор...</span>
+                  </>
+                ) : (
+                  <>
+                    <Send className="w-3.5 h-3.5" />
+                    <span>Спросить: {activeRoleMeta.title}</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Error Notice */}
+        {errorMessage && (
+          <div className="rounded-lg bg-rose-950/45 border border-rose-500/50 px-3 py-2.5 text-xs text-rose-200 flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+            <span className="leading-relaxed">{errorMessage}</span>
+          </div>
+        )}
+      </div>
+
+      {/* Advisor Output (ephemeral local state only — never persisted) */}
+      {result && resultRoleMeta && (
+        <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-3 border-[#d4af37]/45">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
+            <div className="flex items-center gap-2 text-xs">
+              <span className="font-display text-base font-bold text-[#f5d77f]">
+                Ответ: {resultRoleMeta.title}
+              </span>
+              {result.generatedAt && (
+                <span className="font-mono text-[11px] text-slate-400">
+                  · {formatGeneratedAt(result.generatedAt)}
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => void handleCopyResult()}
+                className="btn-3d-navy min-h-[34px] px-2.5 rounded-md text-xs text-slate-200 flex items-center gap-1.5"
+              >
+                {copied ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-300" />
+                    <span className="text-emerald-300">Скопировано</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5 text-[#d4af37]" />
+                    <span>Копировать текст</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleDownloadMd}
+                className="btn-3d-navy min-h-[34px] px-2.5 rounded-md text-xs text-[#f5d77f] flex items-center gap-1.5"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Скачать .md</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleClear}
+                className="btn-3d-navy min-h-[34px] px-2.5 rounded-md text-xs text-slate-300 hover:text-rose-300 flex items-center gap-1.5"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Очистить</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="rounded-lg bg-[#060a14]/90 border border-slate-800 p-3.5 text-xs sm:text-sm text-slate-200 whitespace-pre-wrap leading-relaxed font-sans select-text">
+            {result.text}
+          </div>
+
+          <p className="text-[11px] text-slate-500">
+            Ответ хранится только в памяти этой вкладки до очистки или перезагрузки — данные RPG OS, IndexedDB и Google Drive не изменяются.
+          </p>
+        </div>
+      )}
+    </div>
+  );
+};

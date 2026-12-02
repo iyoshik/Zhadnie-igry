@@ -352,6 +352,40 @@ export function extractEventDateKey(ev: EventLogEntry, fallbackYear?: number): s
   return null;
 }
 
+/**
+ * Resolves the exact local YYYY-MM-DD date of a food entry without EVER silently
+ * reassigning undated historical entries to today's date.
+ */
+export function resolveFoodEntryDateKey(
+  entry: Pick<FoodEntry, 'id' | 'isoDate'>,
+  historicalFallbackDateKey?: string
+): string {
+  if (typeof entry.isoDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(entry.isoDate)) {
+    return entry.isoDate;
+  }
+  const id = typeof entry.id === 'string' ? entry.id : '';
+  // Pattern 1: explicit date inside id, e.g. fd_2026_12_01_mannaya_kasha or fd_2026-12-01_...
+  const explicitDateMatch = id.match(/(\d{4})[_-](\d{2})[_-](\d{2})/);
+  if (explicitDateMatch) {
+    return `${explicitDateMatch[1]}-${explicitDateMatch[2]}-${explicitDateMatch[3]}`;
+  }
+  // Pattern 2: Unix ms timestamp inside id, e.g. fd_1764652800000_abc
+  const epochMatch = id.match(/(\d{13})/);
+  if (epochMatch) {
+    const ms = Number(epochMatch[1]);
+    if (Number.isFinite(ms) && ms > 1_577_836_800_000 && ms < 4_102_444_800_000) {
+      return getLocalDateKey(new Date(ms));
+    }
+  }
+  if (
+    typeof historicalFallbackDateKey === 'string' &&
+    /^\d{4}-\d{2}-\d{2}$/.test(historicalFallbackDateKey)
+  ) {
+    return historicalFallbackDateKey;
+  }
+  return '';
+}
+
 export function inferPillarIdFromEvent(ev: EventLogEntry): DailyPillarItem['id'] | null {
   const hay = `${ev.title ?? ''} ${ev.detail ?? ''} ${ev.proofText ?? ''}`.toLowerCase();
   if (hay.includes('07:30') || hay.includes('тело') || hay.includes('планка 60с')) {
@@ -436,9 +470,7 @@ export function reconcilePillarsFromChronicle(
   }
 
   // 3. Replay chronicle pillar_completion events oldest -> newest
-  const explicitlyUnchecked = new Set<string>();
   const chronological = [...(Array.isArray(eventLog) ? eventLog : [])].reverse();
-  let hasDec1BodyChronicle = false;
 
   for (const ev of chronological) {
     if (ev.type !== 'pillar_completion' && !(ev.title ?? '').includes('Столп')) {
@@ -446,48 +478,19 @@ export function reconcilePillarsFromChronicle(
     }
     const pillarId = inferPillarIdFromEvent(ev);
     if (!pillarId) continue;
-    const dk = extractEventDateKey(ev) ?? todayKey;
+    const dk = extractEventDateKey(ev);
+    if (!dk) continue;
     const target = ensureDate(dk);
     const titleLower = (ev.title ?? '').toLowerCase();
 
     if (titleLower.includes('снята отметка')) {
       target[pillarId] = false;
-      explicitlyUnchecked.add(`${dk}::${pillarId}`);
     } else if (titleLower.includes('выполнен') || ev.type === 'pillar_completion') {
       target[pillarId] = true;
-      explicitlyUnchecked.delete(`${dk}::${pillarId}`);
-      if (dk === VERIFIED_DEC1_DATE_KEY && pillarId === 'body_discipline') {
-        hasDec1BodyChronicle = true;
-      }
     }
   }
 
-  // 4. Restore verified factual completion from 01.12.2026 chronicle (07:30 Тело · Дисциплина)
-  // unless the user explicitly unchecked it on 2026-12-01.
-  let restoredDec1Entry: EventLogEntry | null = null;
-  if (!explicitlyUnchecked.has(`${VERIFIED_DEC1_DATE_KEY}::body_discipline`)) {
-    const dec1Map = ensureDate(VERIFIED_DEC1_DATE_KEY);
-    dec1Map.body_discipline = true;
-
-    // If the user's current local date is 01.12.2026 (or timezone offset puts it on 2026-11-30 late night while chronicle says 01.12.2026)
-    if (todayKey === VERIFIED_DEC1_DATE_KEY) {
-      ensureDate(todayKey).body_discipline = true;
-    }
-
-    if (!hasDec1BodyChronicle) {
-      restoredDec1Entry = {
-        id: 'ev_pillar_2026_12_01_body_discipline',
-        timestamp: '01.12.2026, 07:30',
-        isoDate: VERIFIED_DEC1_DATE_KEY,
-        title: 'Столп дня выполнен: 07:30 · Тело · Дисциплина',
-        detail: 'Факт восстановлен из хроники за 01.12.2026 · Планка 60с / 20 отжиманий + фиксация',
-        proofText: 'Выполнен столп «Тело · Дисциплина» (07:30): Планка 60с / 20 отжиманий + фиксация',
-        type: 'pillar_completion',
-      };
-    }
-  }
-
-  return { pillarsByDate: result, restoredDec1Entry };
+  return { pillarsByDate: result, restoredDec1Entry: null };
 }
 
 function escapeIcsText(value: string): string {
@@ -698,7 +701,7 @@ export function buildDailyPlanReportText(params: {
     }`;
   });
 
-  const todayFoods = foodLog.filter((f) => !f.isoDate || f.isoDate === dateKey);
+  const todayFoods = foodLog.filter((f) => resolveFoodEntryDateKey(f) === dateKey);
   const foodTotals = todayFoods.reduce(
     (acc, item) => ({
       calories: acc.calories + item.calories,

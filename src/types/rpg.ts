@@ -26,7 +26,10 @@ export type TabId =
   | 'profession_books'
   | 'trainer_food'
   | 'finance'
-  | 'goals_lore';
+  | 'goals_lore'
+  | 'ai_hq';
+
+export type AiAdvisorRole = 'scenarist' | 'copywriter' | 'assistant' | 'researcher';
 
 export type ItemRarity = 'gray' | 'green' | 'blue' | 'purple' | 'gold';
 

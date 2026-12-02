@@ -29,6 +29,7 @@ import {
   extractEventDateKey,
   getLocalDateKey,
   inferPillarIdFromEvent,
+  resolveFoodEntryDateKey,
 } from './pillarsCalendar';
 import { normalizeUniqueSortedDates } from './habitsAndBlindSpots';
 
@@ -592,7 +593,7 @@ function summarizeStateForDate(
   dateKey: string
 ): DayProgressSnapshot {
   const foodLog = Array.isArray(state.foodLog) ? state.foodLog : [];
-  const foodToday = foodLog.filter((f) => !f.isoDate || f.isoDate === dateKey).length;
+  const foodToday = foodLog.filter((f) => resolveFoodEntryDateKey(f) === dateKey).length;
 
   const eventLog = Array.isArray(state.eventLog) ? state.eventLog : [];
   const chronicleToday = eventLog.filter((ev) => extractEventDateKey(ev) === dateKey).length;
@@ -734,11 +735,12 @@ function mergeById<T extends { id: string }>(primary: T[], secondary: T[]): T[] 
 
 function sanitizeFoodEntryTextOnly(item: FoodEntry): FoodEntry {
   const { photoDataUrl: _droppedPhoto, ...textOnly } = item;
-  return textOnly;
+  const resolvedDate = resolveFoodEntryDateKey(textOnly);
+  return resolvedDate ? { ...textOnly, isoDate: resolvedDate } : textOnly;
 }
 
 function mergeFoodLogs(localList: FoodEntry[], cloudList: FoodEntry[]): FoodEntry[] {
-  const seenIds = new Set<string>();
+  const byId = new Map<string, number>();
   const seenNoIdSignatures = new Set<string>();
   const result: FoodEntry[] = [];
 
@@ -747,8 +749,19 @@ function mergeFoodLogs(localList: FoodEntry[], cloudList: FoodEntry[]): FoodEntr
     const item = sanitizeFoodEntryTextOnly(raw);
     const id = typeof item.id === 'string' ? item.id.trim() : '';
     if (id) {
-      if (seenIds.has(id)) continue;
-      seenIds.add(id);
+      const existingIdx = byId.get(id);
+      if (existingIdx !== undefined) {
+        const existing = result[existingIdx];
+        result[existingIdx] = {
+          ...existing,
+          isoDate: existing.isoDate || item.isoDate,
+          timestamp: existing.timestamp?.trim() ? existing.timestamp : item.timestamp,
+          name: existing.name?.trim() ? existing.name : item.name,
+          coachNote: existing.coachNote?.trim() ? existing.coachNote : item.coachNote,
+        };
+        continue;
+      }
+      byId.set(id, result.length);
       result.push(item);
       continue;
     }
@@ -761,16 +774,31 @@ function mergeFoodLogs(localList: FoodEntry[], cloudList: FoodEntry[]): FoodEntr
 }
 
 function mergeEventLogs(localList: EventLogEntry[], cloudList: EventLogEntry[]): EventLogEntry[] {
-  const seenIds = new Set<string>();
+  const byId = new Map<string, number>();
   const seenNoIdSignatures = new Set<string>();
   const result: EventLogEntry[] = [];
 
-  for (const ev of [...localList, ...cloudList]) {
-    if (!ev || typeof ev !== 'object') continue;
+  for (const raw of [...localList, ...cloudList]) {
+    if (!raw || typeof raw !== 'object') continue;
+    const extractedDate = extractEventDateKey(raw);
+    const ev: EventLogEntry =
+      extractedDate && !raw.isoDate ? { ...raw, isoDate: extractedDate } : raw;
     const idKey = typeof ev.id === 'string' ? ev.id.trim() : '';
     if (idKey) {
-      if (seenIds.has(idKey)) continue;
-      seenIds.add(idKey);
+      const existingIdx = byId.get(idKey);
+      if (existingIdx !== undefined) {
+        const existing = result[existingIdx];
+        result[existingIdx] = {
+          ...existing,
+          isoDate: existing.isoDate || ev.isoDate,
+          detail: existing.detail?.trim() ? existing.detail : ev.detail,
+          proofText: existing.proofText?.trim() ? existing.proofText : ev.proofText,
+          artifactUrl: existing.artifactUrl?.trim() ? existing.artifactUrl : ev.artifactUrl,
+          artifactLabel: existing.artifactLabel?.trim() ? existing.artifactLabel : ev.artifactLabel,
+        };
+        continue;
+      }
+      byId.set(idKey, result.length);
       result.push(ev);
       continue;
     }
@@ -1060,14 +1088,46 @@ export function deepMergePlayerStates(
           : primary;
   const sleepFallback = sleepWinner === localState ? cloudState : localState;
 
-  const mergedSleepByDate: Record<string, number> = {
-    ...(sleepFallback.sleepByDate ?? {}),
-    ...(sleepWinner.sleepByDate ?? {}),
+  const mergedSleepByDate: Record<string, number> = {};
+  const applyValidSleepHours = (src?: Record<string, number>) => {
+    if (!src || typeof src !== 'object') return;
+    for (const [dk, hrs] of Object.entries(src)) {
+      if (typeof hrs === 'number' && Number.isFinite(hrs) && hrs > 0) {
+        mergedSleepByDate[dk] = Number(hrs.toFixed(1));
+      }
+    }
   };
-  const mergedSleepLogByDate: Record<string, SleepLogEntry> = {
-    ...(sleepFallback.sleepLogByDate ?? {}),
-    ...(sleepWinner.sleepLogByDate ?? {}),
+  applyValidSleepHours(sleepFallback.sleepByDate);
+  applyValidSleepHours(sleepWinner.sleepByDate);
+
+  const mergedSleepLogByDate: Record<string, SleepLogEntry> = {};
+  const applyValidSleepLogs = (src?: Record<string, SleepLogEntry>) => {
+    if (!src || typeof src !== 'object') return;
+    for (const [dk, entry] of Object.entries(src)) {
+      if (
+        entry &&
+        typeof entry === 'object' &&
+        typeof entry.bedtime === 'string' &&
+        entry.bedtime.trim().length > 0 &&
+        typeof entry.wakeTime === 'string' &&
+        entry.wakeTime.trim().length > 0 &&
+        typeof entry.hours === 'number' &&
+        Number.isFinite(entry.hours) &&
+        entry.hours > 0
+      ) {
+        mergedSleepLogByDate[dk] = {
+          bedtime: entry.bedtime,
+          wakeTime: entry.wakeTime,
+          hours: Number(entry.hours.toFixed(1)),
+        };
+        if (mergedSleepByDate[dk] === undefined) {
+          mergedSleepByDate[dk] = Number(entry.hours.toFixed(1));
+        }
+      }
+    }
   };
+  applyValidSleepLogs(sleepFallback.sleepLogByDate);
+  applyValidSleepLogs(sleepWinner.sleepLogByDate);
   const todayKey = getLocalDateKey();
   const winnerTodaySleepLog = sleepWinner.sleepLogByDate?.[todayKey];
   const fallbackTodaySleepLog = sleepFallback.sleepLogByDate?.[todayKey];
@@ -1261,6 +1321,29 @@ export function deepMergePlayerStates(
         '23:30 → 07:30',
     },
     personalProfile: mergedPersonalProfile,
+    finance: {
+      ...secondary.finance,
+      ...primary.finance,
+      debts: preferNonEmptyArray(primary.finance?.debts, secondary.finance?.debts),
+      funds: preferNonEmptyArray(primary.finance?.funds, secondary.finance?.funds),
+      quests: preferNonEmptyArray(primary.finance?.quests, secondary.finance?.quests),
+    },
+    profession: {
+      ...secondary.profession,
+      ...primary.profession,
+      title: preferNonEmptyString(primary.profession?.title, secondary.profession?.title),
+      rank: preferNonEmptyString(primary.profession?.rank, secondary.profession?.rank),
+      skills: preferNonEmptyArray(primary.profession?.skills, secondary.profession?.skills),
+    },
+    youtube: {
+      ...secondary.youtube,
+      ...primary.youtube,
+      channelName: preferNonEmptyString(primary.youtube?.channelName, secondary.youtube?.channelName),
+      deadline: preferNonEmptyString(primary.youtube?.deadline, secondary.youtube?.deadline),
+      subscribers: Math.max(localState.youtube?.subscribers ?? 0, cloudState.youtube?.subscribers ?? 0),
+      watchHours: Math.max(localState.youtube?.watchHours ?? 0, cloudState.youtube?.watchHours ?? 0),
+    },
+    workoutProgram: preferNonEmptyArray(primary.workoutProgram, secondary.workoutProgram),
     version: Math.max(localState.version ?? 1, cloudState.version ?? 1),
     totalXp: Math.max(localState.totalXp ?? 0, cloudState.totalXp ?? 0),
     streakDays: Math.max(localState.streakDays ?? 0, cloudState.streakDays ?? 0),

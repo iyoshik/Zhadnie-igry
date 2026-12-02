@@ -410,6 +410,7 @@ export const NAV_TABS: {
   { id: 'trainer_food', label: 'Тренер и Еда', shortLabel: 'Тренер', icon: Dumbbell },
   { id: 'finance', label: 'Финансы', shortLabel: 'Финансы', icon: Wallet },
   { id: 'goals_lore', label: 'Цели и Лор', shortLabel: 'Цели', icon: Target },
+  { id: 'ai_hq', label: 'AI-Штаб / Советники', shortLabel: 'AI-Штаб', icon: Sparkles },
 ];
 
 export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({

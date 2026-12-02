@@ -15,9 +15,11 @@ import {
 import { MEDIA_PERMISSIONS_STORAGE_KEY } from './habitsAndBlindSpots';
 
 const IDB_NAME = 'greedy_games_rpg_os_db';
-const IDB_VERSION = 1;
+const IDB_VERSION = 2;
 const IDB_STORE = 'kv';
 const IDB_PLAYER_STATE_KEY = 'player_state';
+const IDB_BACKUP_STATE_KEY = 'player_state_prev_backup';
+const IDB_SCHEMA_META_KEY = 'schema_meta';
 const IDB_RECOVERY_RAW_KEY = 'recovery_raw';
 
 const LEGACY_FOOD_LOG_MIRROR_KEY = 'rpg_os_food_log_v1';
@@ -26,6 +28,10 @@ const LEGACY_FINANCE_FUNNEL_KEY = 'rpg_os_finance_funnel_weekly';
 
 let cachedDbPromise: Promise<IDBDatabase | null> | null = null;
 let memoryFallbackState: PlayerState | null = null;
+let lastBackupSchemaVersion: number | null = null;
+let activeWritePromise: Promise<StateWriteResult> | null = null;
+let queuedWriteState: PlayerState | null = null;
+let queuedWaiters: Array<(res: StateWriteResult) => void> = [];
 
 function isIndexedDbSupported(): boolean {
   return typeof window !== 'undefined' && typeof window.indexedDB !== 'undefined';
@@ -81,33 +87,48 @@ export interface StateWriteResult {
   error?: string;
 }
 
+function isValidPlayerStateObject(val: unknown): val is PlayerState {
+  return Boolean(val && typeof val === 'object' && 'owner' in (val as Record<string, unknown>));
+}
+
+function readKeyFromDb(db: IDBDatabase, key: string): Promise<unknown> {
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const req = tx.objectStore(IDB_STORE).get(key);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
 export async function readPlayerStateFromIdb(): Promise<PlayerState | null> {
   const db = await openAppDatabase();
   if (!db) {
     return memoryFallbackState;
   }
 
-  return new Promise<PlayerState | null>((resolve) => {
-    try {
-      const tx = db.transaction(IDB_STORE, 'readonly');
-      const store = tx.objectStore(IDB_STORE);
-      const req = store.get(IDB_PLAYER_STATE_KEY);
-      req.onsuccess = () => {
-        const val = req.result as unknown;
-        if (val && typeof val === 'object' && 'owner' in (val as Record<string, unknown>)) {
-          resolve(val as PlayerState);
-        } else {
-          resolve(memoryFallbackState);
-        }
-      };
-      req.onerror = () => resolve(memoryFallbackState);
-    } catch {
-      resolve(memoryFallbackState);
-    }
-  });
+  const primary = await readKeyFromDb(db, IDB_PLAYER_STATE_KEY);
+  if (isValidPlayerStateObject(primary)) {
+    lastBackupSchemaVersion = typeof primary.version === 'number' ? primary.version : 1;
+    memoryFallbackState = primary;
+    return primary;
+  }
+
+  // Fallback to automatic pre-upgrade backup slot inside IndexedDB if primary key is missing/corrupt
+  const backup = await readKeyFromDb(db, IDB_BACKUP_STATE_KEY);
+  if (isValidPlayerStateObject(backup)) {
+    lastBackupSchemaVersion = typeof backup.version === 'number' ? backup.version : 1;
+    memoryFallbackState = backup;
+    return backup;
+  }
+
+  return memoryFallbackState;
 }
 
-export async function writePlayerStateToIdb(state: PlayerState): Promise<StateWriteResult> {
+async function performSingleIdbWrite(state: PlayerState): Promise<StateWriteResult> {
   memoryFallbackState = state;
   const db = await openAppDatabase();
   if (!db) {
@@ -119,12 +140,34 @@ export async function writePlayerStateToIdb(state: PlayerState): Promise<StateWr
     };
   }
 
+  const nextVersion = typeof state.version === 'number' ? state.version : 1;
+  const shouldRotateBackup =
+    lastBackupSchemaVersion === null || lastBackupSchemaVersion !== nextVersion;
+
+  let prevSnapshotForBackup: PlayerState | null = null;
+  if (shouldRotateBackup) {
+    const existing = await readKeyFromDb(db, IDB_PLAYER_STATE_KEY);
+    if (isValidPlayerStateObject(existing)) {
+      prevSnapshotForBackup = existing;
+    }
+  }
+
   return new Promise<StateWriteResult>((resolve) => {
     try {
       const tx = db.transaction(IDB_STORE, 'readwrite');
       const store = tx.objectStore(IDB_STORE);
+      if (prevSnapshotForBackup) {
+        store.put(prevSnapshotForBackup, IDB_BACKUP_STATE_KEY);
+      }
       store.put(state, IDB_PLAYER_STATE_KEY);
-      tx.oncomplete = () => resolve({ ok: true, backend: 'indexeddb' });
+      store.put(
+        { schemaVersion: nextVersion, updatedAt: new Date().toISOString() },
+        IDB_SCHEMA_META_KEY
+      );
+      tx.oncomplete = () => {
+        lastBackupSchemaVersion = nextVersion;
+        resolve({ ok: true, backend: 'indexeddb' });
+      };
       tx.onerror = () =>
         resolve({
           ok: false,
@@ -145,6 +188,52 @@ export async function writePlayerStateToIdb(state: PlayerState): Promise<StateWr
       });
     }
   });
+}
+
+/**
+ * Serialized latest-wins IndexedDB write queue:
+ * guarantees concurrent React updates can never race or let an older snapshot overwrite a newer one.
+ */
+export function writePlayerStateToIdb(state: PlayerState): Promise<StateWriteResult> {
+  memoryFallbackState = state;
+
+  if (!activeWritePromise) {
+    activeWritePromise = (async () => {
+      let currentTarget: PlayerState = state;
+      let lastResult: StateWriteResult = { ok: true, backend: 'indexeddb' };
+      while (true) {
+        lastResult = await performSingleIdbWrite(currentTarget);
+        if (queuedWriteState) {
+          currentTarget = queuedWriteState;
+          queuedWriteState = null;
+          continue;
+        }
+        break;
+      }
+      const waiters = queuedWaiters;
+      queuedWaiters = [];
+      activeWritePromise = null;
+      for (const resolveWaiter of waiters) {
+        resolveWaiter(lastResult);
+      }
+      return lastResult;
+    })();
+    return activeWritePromise;
+  }
+
+  queuedWriteState = state;
+  return new Promise<StateWriteResult>((resolve) => {
+    queuedWaiters.push(resolve);
+  });
+}
+
+/**
+ * Best-effort immediate write kick on pagehide / visibilitychange(hidden).
+ */
+export function flushPendingIdbWrite(latestState?: PlayerState): void {
+  const target = latestState ?? queuedWriteState ?? memoryFallbackState;
+  if (!target) return;
+  void writePlayerStateToIdb(target);
 }
 
 export async function saveCorruptRecoveryRawToIdb(raw: string): Promise<void> {

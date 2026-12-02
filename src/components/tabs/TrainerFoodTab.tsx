@@ -50,7 +50,7 @@ import {
 } from '../../utils/engine';
 import { analyzeNutritionDay, buildCoachRecommendation } from '../../utils/advisors';
 import { compressImageFile, sanitizePhotoForStorage } from '../../utils/imageCompress';
-import { getLocalDateKey } from '../../utils/pillarsCalendar';
+import { getLocalDateKey, resolveFoodEntryDateKey } from '../../utils/pillarsCalendar';
 import {
   calculateSleepDuration,
   inferSleepTimesFromFallback,
@@ -225,6 +225,11 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
   const foodCameraInputRef = useRef<HTMLInputElement | null>(null);
   const foodGalleryInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Reset manual sleep edit unlock whenever the user switches to another date
+  useEffect(() => {
+    setSleepManualUnlock(false);
+  }, [sleepDateKey]);
+
   // Sync bedtime/wakeTime inputs when user changes sleep date or external restore updates sleepLogByDate
   useEffect(() => {
     const savedForDate = state.sleepLogByDate?.[sleepDateKey] ?? null;
@@ -285,10 +290,15 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
   const isSleepCommittedForCurrentInputs = Boolean(
     !sleepManualUnlock &&
       sleepCalc.valid &&
-      savedSleepForSelectedDate &&
-      savedSleepForSelectedDate.bedtime === sleepCalc.bedtime &&
-      savedSleepForSelectedDate.wakeTime === sleepCalc.wakeTime &&
-      Math.abs(savedSleepForSelectedDate.hours - sleepCalc.hours) < 0.05
+      ((savedSleepForSelectedDate &&
+        savedSleepForSelectedDate.bedtime === sleepCalc.bedtime &&
+        savedSleepForSelectedDate.wakeTime === sleepCalc.wakeTime &&
+        Math.abs(savedSleepForSelectedDate.hours - sleepCalc.hours) < 0.05) ||
+        (!savedSleepForSelectedDate &&
+          typeof savedHoursForSelectedDate === 'number' &&
+          Number.isFinite(savedHoursForSelectedDate) &&
+          savedHoursForSelectedDate > 0 &&
+          Math.abs(savedHoursForSelectedDate - sleepCalc.hours) < 0.05))
   );
 
   const handleOpenFoodCamera = () => {
@@ -320,8 +330,9 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
   const availableFoodDates = useMemo(() => {
     const dateSet = new Set<string>([todayDateKey]);
     for (const item of state.foodLog) {
-      if (item.isoDate && /^\d{4}-\d{2}-\d{2}$/.test(item.isoDate)) {
-        dateSet.add(item.isoDate);
+      const dk = resolveFoodEntryDateKey(item);
+      if (dk) {
+        dateSet.add(dk);
       }
     }
     return Array.from(dateSet).sort((a, b) => b.localeCompare(a)).slice(0, 14);
@@ -333,8 +344,8 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
   const isViewingTodayFood = activeFoodDate === todayDateKey;
 
   const dayFoodLog = useMemo(
-    () => state.foodLog.filter((item) => (item.isoDate || todayDateKey) === activeFoodDate),
-    [state.foodLog, activeFoodDate, todayDateKey]
+    () => state.foodLog.filter((item) => resolveFoodEntryDateKey(item) === activeFoodDate),
+    [state.foodLog, activeFoodDate]
   );
 
   const totals = useMemo(
@@ -519,10 +530,11 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
     setLastScannedNote(null);
     onPlayScanSound();
 
+    let requestPayload = '';
     try {
       let compressed: Awaited<ReturnType<typeof compressImageFile>> | null =
         await compressImageFile(file, 800, 0.72);
-      const requestPayload = JSON.stringify({
+      requestPayload = JSON.stringify({
         imageBase64: compressed.base64,
         mimeType: compressed.mimeType,
       });
@@ -622,6 +634,8 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
       const raw = err instanceof Error ? err.message : 'Ошибка анализа фото еды.';
       setFoodError(formatFoodVisionErrorMessage(0, raw));
     } finally {
+      // Immediately clear serialized base64 image buffer from memory
+      requestPayload = '';
       setIsScanningFood(false);
       setFoodScanStatus(null);
     }
@@ -2033,7 +2047,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                   dk === todayDateKey
                     ? `Сегодня (${dk.slice(8, 10)}.${dk.slice(5, 7)})`
                     : `${dk.slice(8, 10)}.${dk.slice(5, 7)}.${dk.slice(0, 4)}`;
-                const count = state.foodLog.filter((f) => (f.isoDate || todayDateKey) === dk).length;
+                const count = state.foodLog.filter((f) => resolveFoodEntryDateKey(f) === dk).length;
                 return (
                   <button
                     key={dk}

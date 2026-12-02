@@ -82,9 +82,11 @@ import {
 } from './utils/googleDrive';
 import {
   DAILY_PILLARS,
+  extractEventDateKey,
   getLocalDateKey,
   getTomorrowLocalDateKey,
   reconcilePillarsFromChronicle,
+  resolveFoodEntryDateKey,
 } from './utils/pillarsCalendar';
 import {
   extractArtifactUrlFromText,
@@ -104,6 +106,7 @@ import { soundEngine } from './utils/sound';
 import { sanitizePhotoForStorage } from './utils/imageCompress';
 import {
   cleanupLegacyLocalStorageStateKeys,
+  flushPendingIdbWrite,
   readLegacyLocalStorageSnapshot,
   readPlayerStateFromIdb,
   saveCorruptRecoveryRawToIdb,
@@ -137,6 +140,7 @@ import {
 import { TrainerFoodTab, type StructuredWorkoutPayload } from './components/tabs/TrainerFoodTab';
 import { FinanceTab } from './components/tabs/FinanceTab';
 import { GoalsLoreTab } from './components/tabs/GoalsLoreTab';
+import { AiHqTab } from './components/tabs/AiHqTab';
 
 function formatNow(): string {
   const d = new Date();
@@ -277,7 +281,17 @@ function mergeWithBaseState(
     };
   });
 
-  const rawEventLog = Array.isArray(parsed.eventLog) ? parsed.eventLog : base.eventLog;
+  const rawEventLog = (Array.isArray(parsed.eventLog) ? parsed.eventLog : base.eventLog).map(
+    (ev) => {
+      if (ev && typeof ev === 'object' && !ev.isoDate) {
+        const extracted = extractEventDateKey(ev);
+        if (extracted) {
+          return { ...ev, isoDate: extracted };
+        }
+      }
+      return ev;
+    }
+  );
   const combinedInputPillars: Record<string, Record<string, boolean>> = {
     ...(legacy?.pillarsByDate ?? {}),
   };
@@ -343,14 +357,24 @@ function mergeWithBaseState(
       ? Number(parsed.owner.sleepHours.toFixed(1))
       : null;
 
-  // Strip heavy photoDataUrl from foodLog entries so food stays compact text-only.
-  // Never inject hardcoded demo food entries (e.g. «манная каша»).
+  // Strip heavy photoDataUrl from foodLog entries and lock each entry to its exact local YYYY-MM-DD date.
+  // Never inject hardcoded demo food entries, and never reassign past entries to today's date.
+  const historicalFoodFallbackDate =
+    typeof parsed.lastActiveDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(parsed.lastActiveDate)
+      ? parsed.lastActiveDate
+      : undefined;
+  const normalizeFoodEntry = (entry: FoodEntry): FoodEntry => {
+    const textOnly = stripFoodEntryPhoto(entry);
+    const resolvedDate = resolveFoodEntryDateKey(textOnly, historicalFoodFallbackDate);
+    return resolvedDate ? { ...textOnly, isoDate: resolvedDate } : textOnly;
+  };
+
   let mergedFoodLog: FoodEntry[] = (
     Array.isArray(parsed.foodLog) ? parsed.foodLog : base.foodLog
-  ).map(stripFoodEntryPhoto);
+  ).map(normalizeFoodEntry);
 
   if (legacy && legacy.foodLogMirror.length > 0) {
-    const cleanLegacyFood = legacy.foodLogMirror.map(stripFoodEntryPhoto);
+    const cleanLegacyFood = legacy.foodLogMirror.map(normalizeFoodEntry);
     if (mergedFoodLog.length === 0) {
       mergedFoodLog = cleanLegacyFood;
     } else {
@@ -571,6 +595,7 @@ function mergeWithBaseState(
 
 export default function App() {
   const [state, setState] = useState<PlayerState>(() => createInitialState());
+  const bootPlaceholderStateRef = useRef<PlayerState>(state);
   const [idbHydrated, setIdbHydrated] = useState(false);
   const [storageWarning, setStorageWarning] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<TabId>('day_season');
@@ -663,6 +688,15 @@ export default function App() {
         }
       } else {
         hydrated = mergeWithBaseState({}, true);
+      }
+
+      if (cancelled) return;
+      // If user interacted during the brief IndexedDB boot window, non-destructively merge their action on top
+      if (latestStateRef.current !== bootPlaceholderStateRef.current) {
+        hydrated = mergeWithBaseState(
+          deepMergePlayerStates(latestStateRef.current, hydrated),
+          true
+        );
       }
 
       if (!storageWriteBlockedRef.current) {
@@ -969,23 +1003,30 @@ export default function App() {
     return () => window.removeEventListener(DRIVE_AUTH_EVENT, handleAuthOrReady);
   }, [idbHydrated, pullAndMergeFromDrive]);
 
-  // Automatic background sync on visibilitychange, focus, and online events
+  // Automatic background sync on visibilitychange, pagehide, focus, and online events
   useEffect(() => {
     if (!idbHydrated) return;
 
+    const flushLocalAndCloud = () => {
+      if (!storageWriteBlockedRef.current && isIdbHydratedRef.current) {
+        flushPendingIdbWrite(latestStateRef.current);
+      }
+      if (
+        driveDirtyRef.current &&
+        isDriveAutoSyncConfirmed() &&
+        isInitialDriveSyncCompleted()
+      ) {
+        if (autoSyncTimerRef.current !== null) {
+          window.clearTimeout(autoSyncTimerRef.current);
+          autoSyncTimerRef.current = null;
+        }
+        void pushLocalToDriveNow(latestStateRef.current);
+      }
+    };
+
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
-        if (
-          driveDirtyRef.current &&
-          isDriveAutoSyncConfirmed() &&
-          isInitialDriveSyncCompleted()
-        ) {
-          if (autoSyncTimerRef.current !== null) {
-            window.clearTimeout(autoSyncTimerRef.current);
-            autoSyncTimerRef.current = null;
-          }
-          void pushLocalToDriveNow(latestStateRef.current);
-        }
+        flushLocalAndCloud();
         return;
       }
 
@@ -995,6 +1036,10 @@ export default function App() {
           void pullAndMergeFromDrive({ pushIfChanged: driveDirtyRef.current, silent: true });
         }
       }
+    };
+
+    const handlePageHide = () => {
+      flushLocalAndCloud();
     };
 
     const handleFocus = () => {
@@ -1009,10 +1054,12 @@ export default function App() {
     };
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pagehide', handlePageHide);
     window.addEventListener('focus', handleFocus);
     window.addEventListener('online', handleOnline);
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pagehide', handlePageHide);
       window.removeEventListener('focus', handleFocus);
       window.removeEventListener('online', handleOnline);
     };
@@ -4455,7 +4502,7 @@ export default function App() {
                     dateKey && /^\d{4}-\d{2}-\d{2}$/.test(dateKey) ? dateKey : todayKey;
                   setState((prev) => {
                     const nextFoodLog = prev.foodLog.filter(
-                      (f) => (f.isoDate || todayKey) !== targetDateKey
+                      (f) => resolveFoodEntryDateKey(f) !== targetDateKey
                     );
                     const next: PlayerState = {
                       ...prev,
@@ -4503,6 +4550,8 @@ export default function App() {
                 onResetToPointA={handleResetToPointA}
               />
             )}
+
+            {activeTab === 'ai_hq' && <AiHqTab state={state} />}
           </div>
         </div>
       </main>
