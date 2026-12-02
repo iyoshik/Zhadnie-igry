@@ -1,10 +1,11 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Apple,
   Camera,
   CheckCircle2,
   ClipboardCheck,
+  Clock,
   Dumbbell,
   Edit3,
   Flame,
@@ -15,6 +16,7 @@ import {
   Plus,
   Scale,
   Sparkles,
+  Sun,
   Trash2,
   Utensils,
 } from 'lucide-react';
@@ -48,7 +50,11 @@ import {
 } from '../../utils/engine';
 import { analyzeNutritionDay, buildCoachRecommendation } from '../../utils/advisors';
 import { compressImageFile, sanitizePhotoForStorage } from '../../utils/imageCompress';
-import { getLocalDateKey } from '../../utils/pillarsCalendar';
+import { getLocalDateKey, loadDailySleepLog } from '../../utils/pillarsCalendar';
+import {
+  calculateSleepDuration,
+  inferSleepTimesFromFallback,
+} from '../../utils/adaptiveSteps';
 
 type BenchmarkField = 'pullups' | 'pushups' | 'squats60s';
 
@@ -64,12 +70,25 @@ export interface StructuredWorkoutPayload {
 export interface SleepSaveResult {
   ok: boolean;
   hours: number;
+  bedtime?: string;
+  wakeTime?: string;
+  dateKey?: string;
   error?: string;
+}
+
+export interface SleepSaveMeta {
+  bedtime?: string;
+  wakeTime?: string;
+  dateKey?: string;
 }
 
 interface TrainerFoodTabProps {
   state: PlayerState;
-  onSetSleepHours: (hours: number, commitToLog?: boolean) => SleepSaveResult;
+  onSetSleepHours: (
+    hours: number,
+    commitToLog?: boolean,
+    meta?: SleepSaveMeta
+  ) => SleepSaveResult;
   onSetWeightKg: (weight: number) => void;
   onRecordWeightMeasurement: (
     weightKg: number,
@@ -129,6 +148,33 @@ const DEFAULT_WORKOUT_DRAFT: WorkoutFormDraft = {
   proofText: '',
 };
 
+function isTemporaryFoodVisionError(status: number, rawMessage: string): boolean {
+  if (status === 503) return true;
+  const lower = rawMessage.toLowerCase();
+  return (
+    lower.includes('503') ||
+    lower.includes('unavailable') ||
+    lower.includes('high demand') ||
+    lower.includes('overloaded') ||
+    lower.includes('model_overloaded')
+  );
+}
+
+function formatFoodVisionErrorMessage(status: number, rawMessage: string): string {
+  const trimmed = rawMessage.trim();
+  if (isTemporaryFoodVisionError(status, trimmed)) {
+    return 'Сервис распознавания еды сейчас перегружен (временная ошибка 503). После автоповторов модель всё ещё занята — попробуйте ещё раз через 15–30 секунд или добавьте блюдо из быстрых пресетов ниже.';
+  }
+  if (!trimmed || trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    return 'Не удалось распознать блюдо по фото (временный сбой ответа сервиса). Попробуйте снять ближе или выберите блюдо из пресетов ниже.';
+  }
+  return trimmed;
+}
+
+function waitMs(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
 export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
   state,
   onSetSleepHours,
@@ -146,17 +192,52 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
   driveAutoSyncActive = false,
 }) => {
   const [isScanningFood, setIsScanningFood] = useState(false);
+  const [foodScanStatus, setFoodScanStatus] = useState<string | null>(null);
   const [foodError, setFoodError] = useState<string | null>(null);
   const [lastScannedNote, setLastScannedNote] = useState<string | null>(null);
   const [weightPhotoError, setWeightPhotoError] = useState<string | null>(null);
   const todayDateKey = getLocalDateKey();
   const [selectedFoodDate, setSelectedFoodDate] = useState<string>(() => getLocalDateKey());
+  const [sleepDateKey, setSleepDateKey] = useState<string>(() => getLocalDateKey());
+
+  const initialSleepTimes = useMemo(() => {
+    const tKey = getLocalDateKey();
+    const saved = state.sleepLogByDate?.[tKey] ?? loadDailySleepLog(tKey);
+    return inferSleepTimesFromFallback(
+      state.sleepByDate?.[tKey] ?? state.owner.sleepHours,
+      state.owner.sleepWindow,
+      saved
+    );
+  }, []);
+
+  const [bedtimeInput, setBedtimeInput] = useState<string>(initialSleepTimes.bedtime);
+  const [wakeTimeInput, setWakeTimeInput] = useState<string>(initialSleepTimes.wakeTime);
   const [sleepSavedNotice, setSleepSavedNotice] = useState<{
     kind: 'ok' | 'err';
     text: string;
   } | null>(null);
   const foodCameraInputRef = useRef<HTMLInputElement | null>(null);
   const foodGalleryInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Sync bedtime/wakeTime inputs when user changes sleep date or external restore updates sleepLogByDate
+  useEffect(() => {
+    const savedForDate = state.sleepLogByDate?.[sleepDateKey] ?? loadDailySleepLog(sleepDateKey);
+    if (savedForDate) {
+      setBedtimeInput(savedForDate.bedtime);
+      setWakeTimeInput(savedForDate.wakeTime);
+      return;
+    }
+    const hoursForDate = state.sleepByDate?.[sleepDateKey];
+    if (typeof hoursForDate === 'number' && Number.isFinite(hoursForDate) && hoursForDate > 0) {
+      const inferred = inferSleepTimesFromFallback(
+        hoursForDate,
+        sleepDateKey === todayDateKey ? state.owner.sleepWindow : undefined,
+        null
+      );
+      setBedtimeInput(inferred.bedtime);
+      setWakeTimeInput(inferred.wakeTime);
+    }
+  }, [sleepDateKey, state.sleepLogByDate, state.sleepByDate, state.owner.sleepWindow, todayDateKey]);
 
   // Weight & progress photo states
   const [weightNote, setWeightNote] = useState('');
@@ -184,11 +265,17 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
     state.owner.heightCm,
     state.owner.age
   );
-  const alignedSleepHours = Math.max(
-    4.0,
-    Math.min(12.0, Number((Math.round(state.owner.sleepHours * 2) / 2).toFixed(1)))
+  const sleepCalc = useMemo(
+    () => calculateSleepDuration(bedtimeInput, wakeTimeInput),
+    [bedtimeInput, wakeTimeInput]
   );
   const sleepInfo = getSleepMultiplier(state.owner.sleepHours);
+  const previewSleepInfo = useMemo(
+    () => getSleepMultiplier(sleepCalc.valid ? sleepCalc.hours : state.owner.sleepHours),
+    [sleepCalc.valid, sleepCalc.hours, state.owner.sleepHours]
+  );
+  const savedSleepForSelectedDate = state.sleepLogByDate?.[sleepDateKey] ?? null;
+  const savedHoursForSelectedDate = state.sleepByDate?.[sleepDateKey];
 
   const availableFoodDates = useMemo(() => {
     const dateSet = new Set<string>([todayDateKey]);
@@ -387,6 +474,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
     if (!file) return;
 
     setIsScanningFood(true);
+    setFoodScanStatus('Анализ фото...');
     setFoodError(null);
     setLastScannedNote(null);
     onPlayScanSound();
@@ -395,18 +483,68 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
       const compressed = await compressImageFile(file, 800, 0.72);
       const safePhoto = sanitizePhotoForStorage(compressed.dataUrl);
 
-      const response = await fetch('/api/vision/food', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          imageBase64: compressed.base64,
-          mimeType: compressed.mimeType,
-        }),
-      });
+      const clientRetryDelays = [1800, 2400];
+      let data: Record<string, unknown> | null = null;
+      let lastStatus = 0;
+      let lastRawError = '';
 
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data?.error || 'Не удалось распознать КБЖУ через Gemini Vision API.');
+      for (let attempt = 0; attempt <= clientRetryDelays.length; attempt += 1) {
+        try {
+          const response = await fetch('/api/vision/food', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              imageBase64: compressed.base64,
+              mimeType: compressed.mimeType,
+            }),
+          });
+
+          const rawText = await response.text();
+          let parsedBody: Record<string, unknown> = {};
+          try {
+            parsedBody = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : {};
+          } catch {
+            parsedBody = { error: rawText };
+          }
+
+          if (response.ok) {
+            data = parsedBody;
+            break;
+          }
+
+          lastStatus = response.status;
+          lastRawError =
+            typeof parsedBody.error === 'string' && parsedBody.error.trim().length > 0
+              ? parsedBody.error
+              : rawText;
+
+          const serverAlreadyRetried = parsedBody.code === 'MODEL_OVERLOADED';
+          const canRetryClient =
+            !serverAlreadyRetried &&
+            attempt < clientRetryDelays.length &&
+            isTemporaryFoodVisionError(response.status, lastRawError);
+
+          if (canRetryClient) {
+            setFoodScanStatus(`Модель занята (503), повтор ${attempt + 1}/${clientRetryDelays.length}...`);
+            await waitMs(clientRetryDelays[attempt]);
+            continue;
+          }
+
+          throw new Error(formatFoodVisionErrorMessage(response.status, lastRawError));
+        } catch (fetchErr) {
+          const errMsg = fetchErr instanceof Error ? fetchErr.message : String(fetchErr);
+          const alreadyFriendly = errMsg.includes('Сервис распознавания еды');
+          if (!alreadyFriendly && attempt < clientRetryDelays.length && isTemporaryFoodVisionError(lastStatus, errMsg)) {
+            setFoodScanStatus(`Модель занята, повтор ${attempt + 1}/${clientRetryDelays.length}...`);
+            await waitMs(clientRetryDelays[attempt]);
+            continue;
+          }
+          throw fetchErr;
+        }
+      }
+
+      if (!data) {
+        throw new Error(formatFoodVisionErrorMessage(lastStatus || 503, lastRawError));
       }
 
       const entry: Omit<FoodEntry, 'id' | 'timestamp'> = {
@@ -440,9 +578,11 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
       });
     } catch (err) {
       onPlayErrorSound();
-      setFoodError(err instanceof Error ? err.message : 'Ошибка анализа фото еды.');
+      const raw = err instanceof Error ? err.message : 'Ошибка анализа фото еды.';
+      setFoodError(formatFoodVisionErrorMessage(0, raw));
     } finally {
       setIsScanningFood(false);
+      setFoodScanStatus(null);
     }
   };
 
@@ -505,78 +645,138 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
           </div>
         </div>
 
-        {/* Sleep Slider (manual precision lock — never auto-resets) */}
-        <div className="rounded-lg bg-[#060a14]/80 border border-[#d4af37]/25 p-3.5 space-y-2.5">
+        {/* Sleep Tracker by Bedtime & Wake Time (auto-calculates duration across midnight) */}
+        <div className="rounded-lg bg-[#060a14]/80 border border-[#d4af37]/25 p-3.5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <label
-              htmlFor="sleep-slider"
-              className="text-xs sm:text-sm font-semibold text-slate-100 flex items-center gap-1.5"
-            >
-              <Moon className="w-4 h-4 text-sky-300" />
-              Фактический сон за сегодня (ручная фиксация)
-            </label>
-            <div className="flex items-center gap-1.5 font-mono text-xs sm:text-sm tabular-nums">
-              <button
-                type="button"
-                onClick={() =>
-                  onSetSleepHours(
-                    Math.max(4.0, Number((alignedSleepHours - 0.5).toFixed(1))),
-                    false
-                  )
-                }
-                className="w-7 h-7 rounded bg-slate-800 text-slate-200 flex items-center justify-center hover:bg-slate-700"
-                aria-label="Уменьшить сон на 0.5 ч"
-              >
-                <Minus className="w-3 h-3" />
-              </button>
-              <span className="font-bold text-white min-w-[44px] text-center">
-                {alignedSleepHours.toFixed(1)} ч
-              </span>
-              <button
-                type="button"
-                onClick={() =>
-                  onSetSleepHours(
-                    Math.min(12.0, Number((alignedSleepHours + 0.5).toFixed(1))),
-                    false
-                  )
-                }
-                className="w-7 h-7 rounded bg-slate-800 text-slate-200 flex items-center justify-center hover:bg-slate-700"
-                aria-label="Увеличить сон на 0.5 ч"
-              >
-                <Plus className="w-3 h-3" />
-              </button>
-              <span
-                className={
-                  sleepInfo.isDebuff ? 'text-rose-400 font-bold' : 'text-emerald-300 font-bold'
-                }
-              >
-                ({sleepInfo.multiplier}×)
-              </span>
+            <div className="text-xs sm:text-sm font-semibold text-slate-100 flex items-center gap-1.5">
+              <Moon className="w-4 h-4 text-sky-300 shrink-0" />
+              <span>Сон по времени отбоя и подъёма</span>
+            </div>
+            <div className="flex items-center gap-2 text-xs">
+              <label htmlFor="sleep-date-input" className="text-[11px] text-slate-400">
+                Дата:
+              </label>
+              <input
+                id="sleep-date-input"
+                type="date"
+                value={sleepDateKey}
+                max={todayDateKey}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (/^\d{4}-\d{2}-\d{2}$/.test(val)) {
+                    setSleepDateKey(val);
+                  }
+                }}
+                className="min-h-[30px] rounded-md bg-[#0f172a] border border-slate-700 px-2 text-xs font-mono text-slate-100 focus:outline-none focus:border-[#d4af37]"
+              />
             </div>
           </div>
-          <input
-            id="sleep-slider"
-            type="range"
-            min={4.0}
-            max={12.0}
-            step={0.5}
-            value={alignedSleepHours}
-            onChange={(e) => onSetSleepHours(Number(e.target.value), false)}
-            className="deco-slider w-full"
-          />
+
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+            <div className="sm:col-span-4 space-y-1">
+              <label
+                htmlFor="sleep-bedtime"
+                className="text-[11px] font-medium text-slate-300 flex items-center gap-1"
+              >
+                <Moon className="w-3.5 h-3.5 text-sky-300" />
+                <span>Лёг спать</span>
+              </label>
+              <input
+                id="sleep-bedtime"
+                type="time"
+                value={bedtimeInput}
+                onChange={(e) => setBedtimeInput(e.target.value)}
+                className="w-full min-h-[40px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-sm font-mono text-slate-100 tabular-nums focus:outline-none focus:border-[#d4af37]"
+              />
+            </div>
+
+            <div className="sm:col-span-4 space-y-1">
+              <label
+                htmlFor="sleep-waketime"
+                className="text-[11px] font-medium text-slate-300 flex items-center gap-1"
+              >
+                <Sun className="w-3.5 h-3.5 text-amber-300" />
+                <span>Проснулся</span>
+              </label>
+              <input
+                id="sleep-waketime"
+                type="time"
+                value={wakeTimeInput}
+                onChange={(e) => setWakeTimeInput(e.target.value)}
+                className="w-full min-h-[40px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-sm font-mono text-slate-100 tabular-nums focus:outline-none focus:border-[#d4af37]"
+              />
+            </div>
+
+            <div className="sm:col-span-4 rounded-lg bg-[#0f172a]/85 border border-slate-800 px-3 py-2 min-h-[40px] flex flex-col justify-center">
+              <div className="text-[10px] text-slate-400 flex items-center justify-between gap-1">
+                <span className="flex items-center gap-1">
+                  <Clock className="w-3 h-3 text-[#d4af37]" />
+                  Расчёт сна
+                </span>
+                {sleepCalc.valid && sleepCalc.crossedMidnight && (
+                  <span className="text-[9px] font-mono text-sky-300">через полночь</span>
+                )}
+              </div>
+              {sleepCalc.valid ? (
+                <div className="flex items-baseline justify-between gap-1.5 font-mono tabular-nums mt-0.5">
+                  <span className="text-sm font-bold text-white">
+                    {sleepCalc.formattedDuration}{' '}
+                    <span className="text-xs text-[#f5d77f]">({sleepCalc.hours.toFixed(1)} ч)</span>
+                  </span>
+                  <span
+                    className={
+                      previewSleepInfo.isDebuff
+                        ? 'text-xs text-rose-400 font-bold'
+                        : 'text-xs text-emerald-300 font-bold'
+                    }
+                  >
+                    {previewSleepInfo.multiplier}×
+                  </span>
+                </div>
+              ) : (
+                <div className="text-[11px] text-rose-300 mt-0.5">Проверьте время</div>
+              )}
+            </div>
+          </div>
+
+          {!sleepCalc.valid && sleepCalc.error && (
+            <div className="rounded-md bg-amber-950/50 border border-amber-500/45 px-2.5 py-1.5 text-[11px] text-amber-200 flex items-center gap-1.5">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+              <span>{sleepCalc.error}</span>
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center justify-between text-[11px] text-slate-400 gap-2">
-            <span>
-              {sleepInfo.label} · <span className="font-mono tabular-nums">Окно: {state.owner.sleepWindow}</span>
-            </span>
+            <div className="space-y-0.5">
+              <div>
+                {sleepCalc.valid ? previewSleepInfo.label : sleepInfo.label} ·{' '}
+                <span className="font-mono tabular-nums text-slate-300">
+                  {sleepCalc.windowLabel}
+                </span>
+              </div>
+              <div className="text-[10px] text-slate-500 font-mono tabular-nums">
+                {savedSleepForSelectedDate
+                  ? `Сохранено за ${sleepDateKey}: ${savedSleepForSelectedDate.bedtime} → ${savedSleepForSelectedDate.wakeTime} (${savedSleepForSelectedDate.hours.toFixed(1)} ч)`
+                  : typeof savedHoursForSelectedDate === 'number'
+                    ? `Сохранено за ${sleepDateKey}: ${savedHoursForSelectedDate.toFixed(1)} ч`
+                    : `Активный сон дня: ${state.owner.sleepHours.toFixed(1)} ч (${state.owner.sleepWindow})`}
+              </div>
+            </div>
             <button
               type="button"
+              disabled={!sleepCalc.valid}
               onClick={() => {
-                const saveResult = onSetSleepHours(alignedSleepHours, true);
+                if (!sleepCalc.valid) return;
+                const saveResult = onSetSleepHours(sleepCalc.hours, true, {
+                  bedtime: sleepCalc.bedtime,
+                  wakeTime: sleepCalc.wakeTime,
+                  dateKey: sleepDateKey,
+                });
                 const committedMeta = getSleepMultiplier(saveResult.hours);
                 if (saveResult.ok) {
                   setSleepSavedNotice({
                     kind: 'ok',
-                    text: `Зафиксировано: ${saveResult.hours.toFixed(1)} ч (${committedMeta.multiplier}×) · сохранено в localStorage`,
+                    text: `Зафиксировано за ${sleepDateKey}: ${sleepCalc.bedtime} → ${sleepCalc.wakeTime} (${saveResult.hours.toFixed(1)} ч · ${committedMeta.multiplier}×) · сохранено в localStorage`,
                   });
                 } else {
                   setSleepSavedNotice({
@@ -588,12 +788,16 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                 }
                 window.setTimeout(() => {
                   setSleepSavedNotice(null);
-                }, 4000);
+                }, 4500);
               }}
-              className="btn-3d-gold min-h-[30px] px-3 rounded-md text-[11px] font-bold flex items-center gap-1 whitespace-nowrap"
+              className="btn-3d-gold min-h-[34px] px-3.5 rounded-md text-[11px] font-bold flex items-center gap-1.5 whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
             >
               <CheckCircle2 className="w-3.5 h-3.5" />
-              <span>Зафиксировать сон ({alignedSleepHours.toFixed(1)} ч)</span>
+              <span>
+                {sleepCalc.valid
+                  ? `Зафиксировать сон (${sleepCalc.hours.toFixed(1)} ч)`
+                  : 'Зафиксировать сон'}
+              </span>
             </button>
           </div>
           {sleepSavedNotice && (
@@ -1610,6 +1814,13 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
             </div>
           </div>
         </div>
+
+        {isScanningFood && foodScanStatus && (
+          <div className="rounded-lg bg-sky-950/45 border border-sky-500/40 px-3.5 py-2 text-xs text-sky-200 flex items-center gap-2">
+            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+            <span>{foodScanStatus}</span>
+          </div>
+        )}
 
         {foodError && (
           <div className="rounded-lg bg-rose-950/60 border border-rose-500/50 px-3.5 py-2.5 text-xs text-rose-200">

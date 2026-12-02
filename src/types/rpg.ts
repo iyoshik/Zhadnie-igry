@@ -229,6 +229,7 @@ export interface QuickActionRecord {
   repeatTodayCount: number;
   antiFarmMultiplier: number;
   causalFormula: string;
+  artifactUrl?: string;
 }
 
 export interface EventLogEntry {
@@ -238,6 +239,8 @@ export interface EventLogEntry {
   title: string;
   detail: string;
   proofText?: string;
+  artifactUrl?: string;
+  artifactLabel?: string;
   formula?: string;
   classificationLabel?: string;
   xpDelta?: number;
@@ -331,7 +334,24 @@ export interface ActionOutcomeCard {
   resourceDeltas?: ResourceDeltas;
   formulaText?: string;
   highlightText?: string;
+  artifactUrl?: string;
   beforeAfter?: { label: string; before: string; after: string }[];
+}
+
+export interface SleepLogEntry {
+  bedtime: string; // HH:MM
+  wakeTime: string; // HH:MM
+  hours: number; // rounded to 0.1h
+}
+
+export interface GoalArtifact {
+  id: string;
+  url: string;
+  title: string;
+  pillarId?: string;
+  goalRef?: string;
+  dateKey: string;
+  timestamp: string;
 }
 
 export interface EveningReviewSummary {
@@ -435,9 +455,14 @@ export interface PlayerState {
   };
   eventLog: EventLogEntry[];
   dailyPillarsByDate?: Record<string, Record<string, boolean>>;
-  mainStepByDate?: Record<string, { text: string; completed: boolean }>;
+  mainStepByDate?: Record<string, { text: string; completed: boolean; artifactUrl?: string }>;
   customPillarTasks?: Record<string, string>;
+  pillarVariantsByDate?: Record<string, Record<string, number>>;
+  pillarMicroModeByDate?: Record<string, Record<string, boolean>>;
+  pillarArtifactsByDate?: Record<string, Record<string, string>>;
+  goalArtifacts?: GoalArtifact[];
   sleepByDate?: Record<string, number>;
+  sleepLogByDate?: Record<string, SleepLogEntry>;
   sleepManuallySetAt?: string;
   dec1SleepAndFoodApplied?: boolean;
   booksHonestResetDone?: boolean;

@@ -11,9 +11,11 @@ import type {
   BookItem,
   EventLogEntry,
   FoodEntry,
+  GoalArtifact,
   InventoryItem,
   PlayerState,
   Quest,
+  SleepLogEntry,
   StatKey,
   WeightMeasurement,
 } from '../types/rpg';
@@ -772,7 +774,8 @@ export function deepMergePlayerStates(
     mergedDailyPillars[dk] = combined;
   }
 
-  const mergedMainStep: Record<string, { text: string; completed: boolean }> = {};
+  const mergedMainStep: Record<string, { text: string; completed: boolean; artifactUrl?: string }> =
+    {};
   const allMainStepDates = new Set<string>([
     ...Object.keys(localState.mainStepByDate ?? {}),
     ...Object.keys(cloudState.mainStepByDate ?? {}),
@@ -785,9 +788,13 @@ export function deepMergePlayerStates(
         a.text && a.text !== DEFAULT_MAIN_STEP_TEXT
           ? a.text
           : b.text || DEFAULT_MAIN_STEP_TEXT;
+      const resolvedArtifact = localIsNewer
+        ? (a.artifactUrl ?? b.artifactUrl)
+        : (b.artifactUrl ?? a.artifactUrl);
       mergedMainStep[dk] = {
         text: customText,
         completed: Boolean(a.completed || b.completed),
+        ...(resolvedArtifact ? { artifactUrl: resolvedArtifact } : {}),
       };
     } else if (a || b) {
       mergedMainStep[dk] = (a ?? b)!;
@@ -862,9 +869,15 @@ export function deepMergePlayerStates(
     ...(sleepFallback.sleepByDate ?? {}),
     ...(sleepWinner.sleepByDate ?? {}),
   };
+  const mergedSleepLogByDate: Record<string, SleepLogEntry> = {
+    ...(sleepFallback.sleepLogByDate ?? {}),
+    ...(sleepWinner.sleepLogByDate ?? {}),
+  };
   const todayKey = getLocalDateKey();
-  const winnerTodaySleep = sleepWinner.sleepByDate?.[todayKey];
-  const fallbackTodaySleep = sleepFallback.sleepByDate?.[todayKey];
+  const winnerTodaySleepLog = sleepWinner.sleepLogByDate?.[todayKey];
+  const fallbackTodaySleepLog = sleepFallback.sleepLogByDate?.[todayKey];
+  const winnerTodaySleep = sleepWinner.sleepByDate?.[todayKey] ?? winnerTodaySleepLog?.hours;
+  const fallbackTodaySleep = sleepFallback.sleepByDate?.[todayKey] ?? fallbackTodaySleepLog?.hours;
   const resolvedSleepHours =
     typeof winnerTodaySleep === 'number' && Number.isFinite(winnerTodaySleep) && winnerTodaySleep > 0
       ? Number(winnerTodaySleep.toFixed(1))
@@ -875,8 +888,38 @@ export function deepMergePlayerStates(
             fallbackTodaySleep > 0
           ? Number(fallbackTodaySleep.toFixed(1))
           : Number((sleepWinner.owner.sleepHours ?? primary.owner.sleepHours).toFixed(1));
+  const resolvedTodaySleepEntry = winnerTodaySleepLog ?? fallbackTodaySleepLog;
+  const resolvedSleepWindow = resolvedTodaySleepEntry
+    ? `${resolvedTodaySleepEntry.bedtime} → ${resolvedTodaySleepEntry.wakeTime}`
+    : sleepWinner.sleepManuallySetAt
+      ? sleepWinner.owner.sleepWindow
+      : primary.owner.sleepWindow;
   const resolvedSleepManuallySetAt =
     sleepWinner.sleepManuallySetAt ?? sleepFallback.sleepManuallySetAt;
+
+  const mergedPillarVariantsByDate: Record<string, Record<string, number>> = {
+    ...(secondary.pillarVariantsByDate ?? {}),
+    ...(primary.pillarVariantsByDate ?? {}),
+  };
+  const mergedPillarMicroModeByDate: Record<string, Record<string, boolean>> = {
+    ...(secondary.pillarMicroModeByDate ?? {}),
+    ...(primary.pillarMicroModeByDate ?? {}),
+  };
+  const mergedPillarArtifactsByDate: Record<string, Record<string, string>> = {};
+  const allArtDates = new Set<string>([
+    ...Object.keys(secondary.pillarArtifactsByDate ?? {}),
+    ...Object.keys(primary.pillarArtifactsByDate ?? {}),
+  ]);
+  for (const dk of allArtDates) {
+    mergedPillarArtifactsByDate[dk] = {
+      ...(secondary.pillarArtifactsByDate?.[dk] ?? {}),
+      ...(primary.pillarArtifactsByDate?.[dk] ?? {}),
+    };
+  }
+  const mergedGoalArtifacts: GoalArtifact[] = mergeById(
+    primary.goalArtifacts ?? [],
+    secondary.goalArtifacts ?? []
+  ).slice(0, 100);
 
   const mergedQuickActionStreaks: Record<string, { count: number; lastDate: string }> = {};
   const allStreakKeys = new Set<string>([
@@ -946,6 +989,7 @@ export function deepMergePlayerStates(
     owner: {
       ...primary.owner,
       sleepHours: resolvedSleepHours,
+      sleepWindow: resolvedSleepWindow,
     },
     version: Math.max(localState.version ?? 1, cloudState.version ?? 1),
     totalXp: Math.max(localState.totalXp ?? 0, cloudState.totalXp ?? 0),
@@ -972,7 +1016,16 @@ export function deepMergePlayerStates(
     booksHonestResetDone: true,
     dailyPillarsByDate: mergedDailyPillars,
     mainStepByDate: mergedMainStep,
+    pillarVariantsByDate:
+      Object.keys(mergedPillarVariantsByDate).length > 0 ? mergedPillarVariantsByDate : undefined,
+    pillarMicroModeByDate:
+      Object.keys(mergedPillarMicroModeByDate).length > 0 ? mergedPillarMicroModeByDate : undefined,
+    pillarArtifactsByDate:
+      Object.keys(mergedPillarArtifactsByDate).length > 0 ? mergedPillarArtifactsByDate : undefined,
+    goalArtifacts: mergedGoalArtifacts.length > 0 ? mergedGoalArtifacts : undefined,
     sleepByDate: mergedSleepByDate,
+    sleepLogByDate:
+      Object.keys(mergedSleepLogByDate).length > 0 ? mergedSleepLogByDate : undefined,
     sleepManuallySetAt: resolvedSleepManuallySetAt,
     dec1SleepAndFoodApplied: Boolean(
       localState.dec1SleepAndFoodApplied || cloudState.dec1SleepAndFoodApplied

@@ -55,6 +55,7 @@ import { buildPsychologistGuidance, buildYoutubeProducerIdeas } from '../../util
 import {
   DAILY_PILLARS,
   DAILY_SYNC_EVENT,
+  DEFAULT_MAIN_STEP_TEXT,
   downloadPillarsIcs,
   getLocalDateKey,
   getPillarMicroAction,
@@ -64,6 +65,7 @@ import {
   loadMainStep,
   type MainStepState,
 } from '../../utils/pillarsCalendar';
+import { resolveAdaptiveMainStep, resolveAllAdaptivePillars } from '../../utils/adaptiveSteps';
 import { soundEngine } from '../../utils/sound';
 import { QuickActionsPanel, type QuickActionSubmitPayload } from '../QuickActionsPanel';
 
@@ -471,9 +473,31 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
     setMedClaimProof('');
   };
 
+  const adaptivePillarsToday = resolveAllAdaptivePillars(state, DAILY_PILLARS, todayLocalKey, {
+    customTasks: customPillarTasks,
+  });
+  const adaptiveMainToday = resolveAdaptiveMainStep(state, todayLocalKey, 0);
+  const resolvedTodayMainText =
+    todayMainStep.text && todayMainStep.text !== DEFAULT_MAIN_STEP_TEXT
+      ? todayMainStep.text
+      : adaptiveMainToday.text;
+
   const handleSyncPillarsCalendar = () => {
     soundEngine.playClick();
-    const filename = downloadPillarsIcs();
+    const resolvedTasks: Partial<Record<(typeof DAILY_PILLARS)[number]['id'], string>> = {};
+    const resolvedReasons: Partial<Record<(typeof DAILY_PILLARS)[number]['id'], string>> = {};
+    for (const p of DAILY_PILLARS) {
+      resolvedTasks[p.id] = adaptivePillarsToday[p.id]?.text ?? getPillarMicroAction(p, customPillarTasks);
+      resolvedReasons[p.id] = adaptivePillarsToday[p.id]?.reason;
+    }
+    const filename = downloadPillarsIcs({
+      completedMap: todayPillarsMap,
+      customTasks: customPillarTasks,
+      resolvedTasks,
+      resolvedReasons,
+      artifactUrls: state.pillarArtifactsByDate?.[todayLocalKey],
+      mainStep: { ...todayMainStep, text: resolvedTodayMainText },
+    });
     setIcsExportedFile(filename);
     window.setTimeout(() => {
       setIcsExportedFile((prev) => (prev === filename ? null : prev));
@@ -486,13 +510,16 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
   const closedPillarsSummary =
     closedPillarsList.length > 0
       ? closedPillarsList
-          .map((p) => `${p.title} (${getPillarMicroAction(p, customPillarTasks)})`)
+          .map(
+            (p) =>
+              `${p.title} (${adaptivePillarsToday[p.id]?.text ?? getPillarMicroAction(p, customPillarTasks)})`
+          )
           .join('; ')
       : 'пока 0 столпов отмечено — собираю первый шаг';
 
   const frame1Fact = [
     `Сегодня (${todayLocalKey}): закрыто ${closedPillarsList.length}/${DAILY_PILLARS.length} столпов (${closedPillarsSummary}).`,
-    `Главный шаг дня: ${todayMainStep.completed ? 'ВЫПОЛНЕН' : 'в работе'} — «${todayMainStep.text}».`,
+    `Главный шаг дня: ${todayMainStep.completed ? 'ВЫПОЛНЕН' : 'в работе'} — «${resolvedTodayMainText}».`,
     `Чистых дней подряд: ${state.relapseControl.cleanDaysStreak}, ходьба: ${state.todayWalkingMinutes} мин.`,
     eveningMoved.trim()
       ? `Сдвиг: ${eveningMoved.trim()}.`
@@ -654,7 +681,7 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
 
         {icsExportedFile && (
           <div className="rounded-lg bg-emerald-950/45 border border-emerald-500/45 px-3 py-2 text-[11px] text-emerald-200 leading-relaxed">
-            Файл <span className="font-mono text-emerald-100">{icsExportedFile}</span> скачан (4 Столпа с ежедневным повтором и напоминанием за 5 мин). Импорт: Google Календарь → Настройки → Импорт и экспорт.
+            Файл <span className="font-mono text-emerald-100">{icsExportedFile}</span> скачан (актуальные 4 Столпа на сегодня с напоминанием за 5 мин, без зацикливания одного текста на месяцы вперёд). Импорт: Google Календарь → Настройки → Импорт и экспорт.
           </div>
         )}
 

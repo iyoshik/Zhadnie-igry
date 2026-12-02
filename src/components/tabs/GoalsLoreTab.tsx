@@ -7,7 +7,9 @@ import {
   Compass,
   Download,
   Edit3,
+  ExternalLink,
   History,
+  Link2,
   Plus,
   RotateCcw,
   Save,
@@ -21,6 +23,11 @@ import {
 import type { EventLogEntry, PersonalBeacon, PersonalProfile, PlayerState, StatKey } from '../../types/rpg';
 import { MIN_PROOF_LENGTH, STAT_META, validateProofText } from '../../utils/engine';
 import { buildYoutubeProducerIdeas } from '../../utils/advisors';
+import {
+  extractArtifactUrlFromText,
+  formatArtifactLabel,
+  normalizeArtifactUrl,
+} from '../../utils/adaptiveSteps';
 import { GoogleDrivePanel } from '../GoogleDrivePanel';
 import type { DriveAutoSyncInfo } from '../StartupDriveSyncBanner';
 
@@ -35,6 +42,8 @@ interface GoalsLoreTabProps {
     proofText: string,
     coords: { x: number; y: number }
   ) => void;
+  onAddGoalArtifact?: (payload: { url: string; title: string; goalRef?: string }) => void;
+  onRemoveGoalArtifact?: (artifactId: string) => void;
   onExportBackup: () => void;
   onImportBackup: (
     jsonText: string,
@@ -65,6 +74,8 @@ export const GoalsLoreTab: React.FC<GoalsLoreTabProps> = ({
   onConfirmSessionAutoSync,
   onUpdatePersonalProfile,
   onUpdateYoutube,
+  onAddGoalArtifact,
+  onRemoveGoalArtifact,
   onExportBackup,
   onImportBackup,
   onResetToPointA,
@@ -92,6 +103,30 @@ export const GoalsLoreTab: React.FC<GoalsLoreTabProps> = ({
 
   // Chronicle Filter
   const [chronicleFilter, setChronicleFilter] = useState<ChronicleFilter>('all');
+
+  // Goal Artifact Links form
+  const [artifactTitle, setArtifactTitle] = useState('');
+  const [artifactUrl, setArtifactUrl] = useState('');
+  const [artifactGoalRef, setArtifactGoalRef] = useState('Продукт / GitHub');
+  const [artifactFormError, setArtifactFormError] = useState<string | null>(null);
+
+  const handleSubmitGoalArtifact = (e: React.FormEvent) => {
+    e.preventDefault();
+    const normalized = normalizeArtifactUrl(artifactUrl);
+    if (!normalized) {
+      setArtifactFormError('Укажите корректный URL (https://github.com/..., docs.google.com/...)');
+      return;
+    }
+    const cleanTitle = artifactTitle.trim() || formatArtifactLabel(normalized);
+    onAddGoalArtifact?.({
+      url: normalized,
+      title: cleanTitle,
+      goalRef: artifactGoalRef.trim() || undefined,
+    });
+    setArtifactTitle('');
+    setArtifactUrl('');
+    setArtifactFormError(null);
+  };
 
   const producer = buildYoutubeProducerIdeas(state);
 
@@ -778,6 +813,113 @@ export const GoalsLoreTab: React.FC<GoalsLoreTabProps> = ({
         </div>
       </div>
 
+      {/* Saved Goal Proof Artifacts (GitHub repos, docs, demos) */}
+      <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-3.5 border-sky-500/30">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="font-display text-xl font-bold text-[#f5d77f] flex items-center gap-2">
+              <Link2 className="w-5 h-5 text-sky-300" />
+              Артефакты и ссылки по целям
+            </h3>
+            <p className="text-xs text-slate-400">
+              Доказательства выполненных шагов: GitHub-репозитории, коммиты, Google Docs, демо — синхронизируются с Хроникой и Google Drive
+            </p>
+          </div>
+          <span className="text-xs font-mono text-sky-300 tabular-nums">
+            {(state.goalArtifacts ?? []).length} ссылок
+          </span>
+        </div>
+
+        <form onSubmit={handleSubmitGoalArtifact} className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+          <input
+            type="text"
+            value={artifactTitle}
+            onChange={(e) => setArtifactTitle(e.target.value)}
+            placeholder="Что сделано (напр.: Пакет 3 коммит / Оффер v1)"
+            className="sm:col-span-4 min-h-[38px] rounded-lg bg-[#060a14]/90 border border-slate-700 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
+          />
+          <input
+            type="url"
+            value={artifactUrl}
+            onChange={(e) => {
+              setArtifactUrl(e.target.value);
+              setArtifactFormError(null);
+            }}
+            placeholder="https://github.com/... или ссылка на документ"
+            className="sm:col-span-4 min-h-[38px] rounded-lg bg-[#060a14]/90 border border-slate-700 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
+          />
+          <select
+            value={artifactGoalRef}
+            onChange={(e) => setArtifactGoalRef(e.target.value)}
+            className="sm:col-span-2 min-h-[38px] rounded-lg bg-[#060a14]/90 border border-slate-700 px-2 text-xs text-slate-200 focus:outline-none focus:border-sky-400"
+            aria-label="Цель или ветка артефакта"
+          >
+            <option value="Продукт / GitHub">Продукт / GitHub</option>
+            <option value="Финансы / Оффер">Финансы / Оффер</option>
+            <option value="Английский / Книги">Английский / Книги</option>
+            <option value="YouTube «Усатый.ЖиФ»">YouTube</option>
+            <option value="Тело / Форма">Тело / Форма</option>
+          </select>
+          <button
+            type="submit"
+            disabled={!artifactUrl.trim()}
+            className="sm:col-span-2 btn-3d-gold min-h-[38px] px-3 rounded-lg text-xs font-bold whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
+          >
+            + Сохранить
+          </button>
+        </form>
+
+        {artifactFormError && (
+          <div className="text-[11px] text-rose-300">{artifactFormError}</div>
+        )}
+
+        {(state.goalArtifacts ?? []).length === 0 ? (
+          <div className="rounded-lg bg-[#060a14]/65 border border-slate-800 p-3 text-xs text-slate-400">
+            Пока нет сохранённых ссылок-артефактов. Прикрепите ссылку здесь, в карточке 4 Столпов или в «Быстрых действиях».
+          </div>
+        ) : (
+          <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+            {(state.goalArtifacts ?? []).slice(0, 20).map((art) => (
+              <div
+                key={art.id}
+                className="rounded-lg bg-[#060a14]/80 border border-slate-800 px-3 py-2 flex items-center justify-between gap-2 text-xs"
+              >
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                    <span className="font-semibold text-slate-100 truncate">{art.title}</span>
+                    {art.goalRef && (
+                      <span className="px-1.5 py-0.5 rounded bg-sky-950/60 border border-sky-500/35 text-[10px] text-sky-200">
+                        {art.goalRef}
+                      </span>
+                    )}
+                    <span className="text-[10px] font-mono text-slate-500">{art.dateKey}</span>
+                  </div>
+                  <a
+                    href={art.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[11px] text-sky-300 hover:text-sky-200 underline underline-offset-2 max-w-full"
+                  >
+                    <ExternalLink className="w-3 h-3 shrink-0" />
+                    <span className="truncate">{formatArtifactLabel(art.url)}</span>
+                  </a>
+                </div>
+                {onRemoveGoalArtifact && (
+                  <button
+                    type="button"
+                    onClick={() => onRemoveGoalArtifact(art.id)}
+                    className="w-7 h-7 rounded bg-slate-900 hover:bg-rose-950/60 text-slate-400 hover:text-rose-300 flex items-center justify-center shrink-0"
+                    aria-label="Удалить ссылку-артефакт"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
       {/* Google Drive Cloud Backup & Files Integration */}
       <GoogleDrivePanel
         state={state}
@@ -1001,6 +1143,27 @@ export const GoalsLoreTab: React.FC<GoalsLoreTabProps> = ({
                         {ev.proofText}
                       </div>
                     )}
+
+                    {(() => {
+                      const resolvedUrl =
+                        ev.artifactUrl ?? extractArtifactUrlFromText(ev.proofText ?? ev.detail);
+                      if (!resolvedUrl) return null;
+                      return (
+                        <div>
+                          <a
+                            href={resolvedUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-950/60 border border-sky-500/40 text-[10px] text-sky-200 hover:border-sky-300 hover:text-white transition-colors max-w-full"
+                          >
+                            <ExternalLink className="w-3 h-3 shrink-0" />
+                            <span className="truncate">
+                              {ev.artifactLabel ?? formatArtifactLabel(resolvedUrl)}
+                            </span>
+                          </a>
+                        </div>
+                      );
+                    })()}
 
                     {ev.formula && (
                       <div className="font-mono text-[10px] text-slate-400 leading-snug break-words">

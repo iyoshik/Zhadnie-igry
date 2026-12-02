@@ -44,6 +44,62 @@ function validateImagePayload(body: unknown): { data: string; mimeType: string }
   return { data: cleanData, mimeType };
 }
 
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isTemporaryOverloadError(err: unknown): boolean {
+  if (!err) return false;
+  const record = err as { status?: unknown; code?: unknown; message?: unknown };
+  if (record.status === 503 || record.code === 503) return true;
+  const text = [
+    typeof record.message === 'string' ? record.message : '',
+    err instanceof Error ? err.message : String(err),
+  ]
+    .join(' ')
+    .toLowerCase();
+  return (
+    text.includes('503') ||
+    text.includes('unavailable') ||
+    text.includes('high demand') ||
+    text.includes('overloaded') ||
+    text.includes('temporarily unavailable')
+  );
+}
+
+function formatVisionErrorForClient(err: unknown, context: 'food' | 'item'): {
+  status: number;
+  error: string;
+  code?: string;
+  retryable?: boolean;
+} {
+  if (isTemporaryOverloadError(err)) {
+    return {
+      status: 503,
+      code: 'MODEL_OVERLOADED',
+      retryable: true,
+      error:
+        context === 'food'
+          ? 'Сервис распознавания еды сейчас перегружен (временная ошибка 503). Мы сделали 2 автоповтора — попробуйте снова через 15–30 секунд или добавьте блюдо из быстрых пресетов.'
+          : 'Сервис распознавания сейчас перегружен (временная ошибка 503). Попробуйте повторить через 15–30 секунд.',
+    };
+  }
+
+  const rawMsg = err instanceof Error ? err.message : '';
+  const trimmed = rawMsg.trim();
+  const looksLikeRawJson = trimmed.startsWith('{') || trimmed.startsWith('[');
+  if (!trimmed || looksLikeRawJson) {
+    return {
+      status: 500,
+      error:
+        context === 'food'
+          ? 'Не удалось распознать блюдо через Gemini Vision. Попробуйте снять фото ближе или выберите пресет.'
+          : 'Не удалось распознать предмет через Gemini Vision. Попробуйте другое фото.',
+    };
+  }
+  return { status: 500, error: trimmed };
+}
+
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '12mb' }));
@@ -144,36 +200,60 @@ async function startServer() {
         'Распознай еду/блюдо на фотографии, оцени примерный вес порции в граммах и рассчитай реалистичные КБЖУ (калории, белки, жиры, углеводы). ' +
         'Дай короткий, конкретный совет тренера (1 предложение) на русском языке.';
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: {
-          parts: [
-            {
-              inlineData: {
-                mimeType: payload.mimeType,
-                data: payload.data,
+      const retryDelaysMs = [1800, 2400];
+      let response: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
+      let lastErr: unknown = null;
+
+      for (let attempt = 0; attempt <= retryDelaysMs.length; attempt += 1) {
+        try {
+          response = await ai.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents: {
+              parts: [
+                {
+                  inlineData: {
+                    mimeType: payload.mimeType,
+                    data: payload.data,
+                  },
+                },
+                { text: prompt },
+              ],
+            },
+            config: {
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  name: { type: Type.STRING, description: 'Название блюда или продуктов на русском' },
+                  grams: { type: Type.INTEGER, description: 'Примерный вес порции в граммах' },
+                  calories: { type: Type.INTEGER, description: 'Калорийность порции (ккал)' },
+                  protein: { type: Type.INTEGER, description: 'Белки в граммах' },
+                  fat: { type: Type.INTEGER, description: 'Жиры в граммах' },
+                  carbs: { type: Type.INTEGER, description: 'Углеводы в граммах' },
+                  coachNote: { type: Type.STRING, description: 'Краткий практичный совет тренера на русском' },
+                },
+                required: ['name', 'grams', 'calories', 'protein', 'fat', 'carbs', 'coachNote'],
               },
             },
-            { text: prompt },
-          ],
-        },
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              name: { type: Type.STRING, description: 'Название блюда или продуктов на русском' },
-              grams: { type: Type.INTEGER, description: 'Примерный вес порции в граммах' },
-              calories: { type: Type.INTEGER, description: 'Калорийность порции (ккал)' },
-              protein: { type: Type.INTEGER, description: 'Белки в граммах' },
-              fat: { type: Type.INTEGER, description: 'Жиры в граммах' },
-              carbs: { type: Type.INTEGER, description: 'Углеводы в граммах' },
-              coachNote: { type: Type.STRING, description: 'Краткий практичный совет тренера на русском' },
-            },
-            required: ['name', 'grams', 'calories', 'protein', 'fat', 'carbs', 'coachNote'],
-          },
-        },
-      });
+          });
+          lastErr = null;
+          break;
+        } catch (err) {
+          lastErr = err;
+          if (attempt < retryDelaysMs.length && isTemporaryOverloadError(err)) {
+            console.warn(
+              `[Vision Food] Temporary 503/overload on attempt ${attempt + 1}, retrying in ${retryDelaysMs[attempt]}ms...`
+            );
+            await sleepMs(retryDelaysMs[attempt]);
+            continue;
+          }
+          throw err;
+        }
+      }
+
+      if (!response) {
+        throw lastErr ?? new Error('Пустой ответ Gemini Vision');
+      }
 
       const rawText = (response.text ?? '').trim();
       if (!rawText) {
@@ -184,9 +264,13 @@ async function startServer() {
       const parsed = JSON.parse(rawText);
       res.json(parsed);
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Ошибка распознавания еды через Gemini Vision API';
       console.error('[Vision Food Error]', err);
-      res.status(500).json({ error: message });
+      const formatted = formatVisionErrorForClient(err, 'food');
+      res.status(formatted.status).json({
+        error: formatted.error,
+        ...(formatted.code ? { code: formatted.code } : {}),
+        ...(formatted.retryable ? { retryable: formatted.retryable } : {}),
+      });
     }
   });
 

@@ -21,6 +21,7 @@ import type {
   EventLogEntry,
   FinanceWeeklyFunnelState,
   FoodEntry,
+  GoalArtifact,
   InventoryItem,
   MoodState,
   PersonalProfile,
@@ -30,6 +31,7 @@ import type {
   QuickActionRecord,
   RelapseCategory,
   RelapseRecord,
+  SleepLogEntry,
   StatKey,
   TabId,
   WorkoutProgramDay,
@@ -74,14 +76,22 @@ import {
   getTomorrowLocalDateKey,
   loadCustomPillarTasks,
   loadDailySleep,
+  loadDailySleepLog,
   loadMainStep,
   reconcilePillarsFromChronicle,
   saveCustomPillarTasks,
   saveDailyPillars,
   saveDailySleep,
+  saveDailySleepLog,
   saveMainStep,
   VERIFIED_DEC1_DATE_KEY,
 } from './utils/pillarsCalendar';
+import {
+  extractArtifactUrlFromText,
+  formatArtifactLabel,
+  isValidTimeHHMM,
+  normalizeArtifactUrl,
+} from './utils/adaptiveSteps';
 import { soundEngine } from './utils/sound';
 import { sanitizePhotoForStorage, savePlayerStateSafely } from './utils/imageCompress';
 import {
@@ -131,13 +141,28 @@ function getTodayIso(): string {
 }
 
 const STORAGE_RECOVERY_KEY = `${STORAGE_KEY}_recovery`;
-const SLEEP_MIN_HOURS = 4.0;
-const SLEEP_MAX_HOURS = 12.0;
-const SLEEP_STEP_HOURS = 0.5;
+const SLEEP_MIN_HOURS = 0.5;
+const SLEEP_MAX_HOURS = 16.0;
 
 function normalizeSleepHours(hours: number): number {
   const clamped = Math.max(SLEEP_MIN_HOURS, Math.min(SLEEP_MAX_HOURS, hours));
-  return Number((Math.round(clamped / SLEEP_STEP_HOURS) * SLEEP_STEP_HOURS).toFixed(1));
+  return Number(clamped.toFixed(1));
+}
+
+function upsertGoalArtifactList(
+  existing: GoalArtifact[] | undefined,
+  artifact: GoalArtifact
+): GoalArtifact[] {
+  const list = Array.isArray(existing) ? existing : [];
+  const filtered = list.filter(
+    (item) =>
+      !(
+        item.url === artifact.url &&
+        item.dateKey === artifact.dateKey &&
+        (item.pillarId ?? '') === (artifact.pillarId ?? '')
+      )
+  );
+  return [artifact, ...filtered].slice(0, 100);
 }
 
 function mirrorDailyKeysToLocalStorage(st: PlayerState): void {
@@ -155,6 +180,14 @@ function mirrorDailyKeysToLocalStorage(st: PlayerState): void {
     for (const [dk, hours] of Object.entries(st.sleepByDate)) {
       if (typeof hours === 'number' && Number.isFinite(hours) && hours > 0) {
         saveDailySleep(dk, hours);
+      }
+    }
+  }
+
+  if (st.sleepLogByDate) {
+    for (const [dk, entry] of Object.entries(st.sleepLogByDate)) {
+      if (entry && isValidTimeHHMM(entry.bedtime) && isValidTimeHHMM(entry.wakeTime) && entry.hours > 0) {
+        saveDailySleepLog(dk, entry);
       }
     }
   }
@@ -294,11 +327,41 @@ function mergeWithBaseState(
     ? [restoredDec1Entry, ...rawEventLog].slice(0, 250)
     : [...rawEventLog];
 
-  // Reconcile per-day sleep hours (read per-day localStorage keys only during local hydration)
+  // Reconcile per-day sleep hours & bedtime/wakeTime logs (read per-day localStorage keys only during local hydration)
   const mergedSleepByDate: Record<string, number> = {
     ...(parsed.sleepByDate ?? {}),
   };
+  const mergedSleepLogByDate: Record<string, SleepLogEntry> = {};
+  if (parsed.sleepLogByDate && typeof parsed.sleepLogByDate === 'object') {
+    for (const [dk, entry] of Object.entries(parsed.sleepLogByDate)) {
+      if (
+        entry &&
+        typeof entry === 'object' &&
+        isValidTimeHHMM(entry.bedtime) &&
+        isValidTimeHHMM(entry.wakeTime) &&
+        typeof entry.hours === 'number' &&
+        Number.isFinite(entry.hours) &&
+        entry.hours > 0
+      ) {
+        mergedSleepLogByDate[dk] = {
+          bedtime: entry.bedtime,
+          wakeTime: entry.wakeTime,
+          hours: Number(entry.hours.toFixed(1)),
+        };
+        if (mergedSleepByDate[dk] === undefined) {
+          mergedSleepByDate[dk] = Number(entry.hours.toFixed(1));
+        }
+      }
+    }
+  }
   if (hydrateFromLocalStorage) {
+    const storedTodaySleepLog = loadDailySleepLog(todayKey);
+    if (storedTodaySleepLog && !mergedSleepLogByDate[todayKey]) {
+      mergedSleepLogByDate[todayKey] = storedTodaySleepLog;
+      if (mergedSleepByDate[todayKey] === undefined) {
+        mergedSleepByDate[todayKey] = storedTodaySleepLog.hours;
+      }
+    }
     const storedTodaySleep = loadDailySleep(todayKey);
     if (storedTodaySleep !== null && mergedSleepByDate[todayKey] === undefined) {
       mergedSleepByDate[todayKey] = storedTodaySleep;
@@ -413,7 +476,18 @@ function mergeWithBaseState(
     return base.owner.sleepHours;
   })();
 
-  const mergedMainStepByDate: Record<string, { text: string; completed: boolean }> = {
+  const resolvedSleepWindow: string = (() => {
+    const todayLog = mergedSleepLogByDate[todayKey];
+    if (todayLog) {
+      return `${todayLog.bedtime} → ${todayLog.wakeTime}`;
+    }
+    if (typeof parsed.owner?.sleepWindow === 'string' && parsed.owner.sleepWindow.trim()) {
+      return parsed.owner.sleepWindow;
+    }
+    return base.owner.sleepWindow;
+  })();
+
+  const mergedMainStepByDate: Record<string, { text: string; completed: boolean; artifactUrl?: string }> = {
     ...(parsed.mainStepByDate ?? {}),
   };
   if (hydrateFromLocalStorage) {
@@ -421,11 +495,14 @@ function mergeWithBaseState(
     if (!mergedMainStepByDate[todayKey]) {
       mergedMainStepByDate[todayKey] = todayMainStepFromStorage;
     } else {
+      const mergedArt =
+        mergedMainStepByDate[todayKey].artifactUrl ?? todayMainStepFromStorage.artifactUrl;
       mergedMainStepByDate[todayKey] = {
         text: mergedMainStepByDate[todayKey].text || todayMainStepFromStorage.text,
         completed: Boolean(
           mergedMainStepByDate[todayKey].completed || todayMainStepFromStorage.completed
         ),
+        ...(mergedArt ? { artifactUrl: mergedArt } : {}),
       };
     }
   }
@@ -508,6 +585,7 @@ function mergeWithBaseState(
       ...base.owner,
       ...parsed.owner,
       sleepHours: resolvedSleepHours,
+      sleepWindow: resolvedSleepWindow,
     },
     personalProfile: mergedPersonalProfile,
     relapseControl: mergedRelapseControl,
@@ -539,7 +617,22 @@ function mergeWithBaseState(
     eventLog: finalEventLog.slice(0, 250),
     dailyPillarsByDate: pillarsByDate,
     mainStepByDate: mergedMainStepByDate,
+    pillarVariantsByDate:
+      parsed.pillarVariantsByDate && typeof parsed.pillarVariantsByDate === 'object'
+        ? { ...parsed.pillarVariantsByDate }
+        : undefined,
+    pillarMicroModeByDate:
+      parsed.pillarMicroModeByDate && typeof parsed.pillarMicroModeByDate === 'object'
+        ? { ...parsed.pillarMicroModeByDate }
+        : undefined,
+    pillarArtifactsByDate:
+      parsed.pillarArtifactsByDate && typeof parsed.pillarArtifactsByDate === 'object'
+        ? { ...parsed.pillarArtifactsByDate }
+        : undefined,
+    goalArtifacts: Array.isArray(parsed.goalArtifacts) ? parsed.goalArtifacts.slice(0, 100) : undefined,
     sleepByDate: mergedSleepByDate,
+    sleepLogByDate:
+      Object.keys(mergedSleepLogByDate).length > 0 ? mergedSleepLogByDate : undefined,
     sleepManuallySetAt: parsed.sleepManuallySetAt,
     dec1SleepAndFoodApplied: true,
     quickActionLog: Array.isArray(parsed.quickActionLog) ? parsed.quickActionLog.slice(0, 100) : [],
@@ -885,6 +978,7 @@ export default function App() {
         eventType?: EventLogEntry['type'];
         outcomeKind?: ActionOutcomeCard['kind'];
         highlightText?: string;
+        artifactUrl?: string;
         beforeAfter?: ActionOutcomeCard['beforeAfter'];
         extraUpdater?: (draft: PlayerState, earnedXp: number) => PlayerState;
       }
@@ -944,6 +1038,9 @@ export default function App() {
                 ? 'stat'
                 : 'quest');
 
+        const resolvedArtifactUrl =
+          normalizeArtifactUrl(options?.artifactUrl) ?? extractArtifactUrlFromText(proofCheck.trimmed);
+
         const outcomeCard: ActionOutcomeCard = {
           id: `out_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
           timestamp: nowLabel,
@@ -959,14 +1056,27 @@ export default function App() {
             (nextLevel > prevLevel
               ? `Новый уровень: Ур. ${prevLevel} → Ур. ${nextLevel}!`
               : undefined),
+          ...(resolvedArtifactUrl ? { artifactUrl: resolvedArtifactUrl } : {}),
           beforeAfter: options?.beforeAfter,
         };
+
+        const todayKeyNow = getTodayIso();
+        const nextGoalArtifacts = resolvedArtifactUrl
+          ? upsertGoalArtifactList(prev.goalArtifacts, {
+              id: `art_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+              url: resolvedArtifactUrl,
+              title,
+              dateKey: todayKeyNow,
+              timestamp: nowLabel,
+            })
+          : prev.goalArtifacts;
 
         let next: PlayerState = {
           ...prev,
           totalXp: nextTotalXp,
           baseStats: nextBaseStats,
           lastOutcomeCard: outcomeCard,
+          goalArtifacts: nextGoalArtifacts,
           lastAutoDifficulty: {
             factSummary: autoResult.factSummary,
             c: autoResult.c,
@@ -987,10 +1097,16 @@ export default function App() {
             {
               id: `ev_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
               timestamp: nowLabel,
-              isoDate: getTodayIso(),
+              isoDate: todayKeyNow,
               title,
               detail: `Факт: ${autoResult.factSummary} → Авто-C ${autoResult.c.toFixed(1)}× (${autoResult.tierLabel}) · Множитель ×${score.totalMultiplier}`,
               proofText: proofCheck.trimmed,
+              ...(resolvedArtifactUrl
+                ? {
+                    artifactUrl: resolvedArtifactUrl,
+                    artifactLabel: formatArtifactLabel(resolvedArtifactUrl),
+                  }
+                : {}),
               formula: score.formulaText,
               xpDelta: score.finalXp,
               statDeltas: score.statDeltas,
@@ -1131,7 +1247,9 @@ export default function App() {
     }
 
     const cleanNote = payload.note?.trim() ?? '';
-    const submitSig = `${payload.classification.actionKey}|${payload.classification.polarity}|${cleanTitle}|${cleanNote}`;
+    const resolvedArtifactUrl =
+      normalizeArtifactUrl(payload.artifactUrl) ?? extractArtifactUrlFromText(cleanNote);
+    const submitSig = `${payload.classification.actionKey}|${payload.classification.polarity}|${cleanTitle}|${cleanNote}|${resolvedArtifactUrl ?? ''}`;
     const nowMs = Date.now();
     if (
       lastQuickActionSubmitRef.current &&
@@ -1202,6 +1320,7 @@ export default function App() {
         actionKey: evalResult.actionKey,
         title: evalResult.title,
         note: payload.note,
+        ...(resolvedArtifactUrl ? { artifactUrl: resolvedArtifactUrl } : {}),
         domain: evalResult.domain,
         domainLabel: evalResult.domainLabel,
         polarity: evalResult.polarity,
@@ -1267,7 +1386,20 @@ export default function App() {
           nextLevel > prevLevel
             ? `Новый уровень: Ур. ${prevLevel} → Ур. ${nextLevel}!`
             : evalResult.buffDebuffLabel,
+        ...(resolvedArtifactUrl ? { artifactUrl: resolvedArtifactUrl } : {}),
       };
+
+      const nextGoalArtifacts =
+        resolvedArtifactUrl && !isNegative
+          ? upsertGoalArtifactList(prev.goalArtifacts, {
+              id: `art_${recordId}`,
+              url: resolvedArtifactUrl,
+              title: evalResult.title,
+              goalRef: evalResult.domainLabel,
+              dateKey: todayKey,
+              timestamp: nowLabel,
+            })
+          : prev.goalArtifacts;
 
       const nextState: PlayerState = {
         ...prev,
@@ -1278,6 +1410,7 @@ export default function App() {
         quickActionLog: [quickRecord, ...(prev.quickActionLog ?? [])].slice(0, 100),
         quickActionStreaks: nextStreaks,
         quickActionTodayCounts: nextTodayCounts,
+        goalArtifacts: nextGoalArtifacts,
         lastOutcomeCard: outcomeCard,
         lastAutoDifficulty: isNegative
           ? prev.lastAutoDifficulty
@@ -1296,6 +1429,12 @@ export default function App() {
             title: `${isNegative ? '−' : '+'} ${evalResult.title}`,
             detail: detailParts.join(' · '),
             proofText: payload.note,
+            ...(resolvedArtifactUrl
+              ? {
+                  artifactUrl: resolvedArtifactUrl,
+                  artifactLabel: formatArtifactLabel(resolvedArtifactUrl),
+                }
+              : {}),
             formula: evalResult.causalFormula,
             classificationLabel: classificationTag,
             xpDelta: evalResult.xpDelta,
@@ -2576,15 +2715,31 @@ export default function App() {
   const handleSaveMainStepText = (payload: {
     text: string;
     completed: boolean;
+    artifactUrl?: string;
     dateKey: string;
   }) => {
     const dk = payload.dateKey || getTodayIso();
+    const cleanUrl = normalizeArtifactUrl(payload.artifactUrl);
     setState((prev) => ({
       ...prev,
       mainStepByDate: {
         ...(prev.mainStepByDate ?? {}),
-        [dk]: { text: payload.text, completed: payload.completed },
+        [dk]: {
+          text: payload.text,
+          completed: payload.completed,
+          ...(cleanUrl ? { artifactUrl: cleanUrl } : {}),
+        },
       },
+      goalArtifacts: cleanUrl
+        ? upsertGoalArtifactList(prev.goalArtifacts, {
+            id: `art_main_${Date.now()}`,
+            url: cleanUrl,
+            title: `Главный шаг дня: ${payload.text}`,
+            goalRef: 'Главный шаг дня',
+            dateKey: dk,
+            timestamp: formatNow(),
+          })
+        : prev.goalArtifacts,
       lastSavedAt: new Date().toISOString(),
     }));
   };
@@ -2597,13 +2752,138 @@ export default function App() {
     }));
   };
 
+  const handleCyclePillarVariant = (payload: {
+    pillarId: string;
+    dateKey: string;
+    nextOffset: number;
+  }) => {
+    const dk = payload.dateKey || getTodayIso();
+    setState((prev) => ({
+      ...prev,
+      pillarVariantsByDate: {
+        ...(prev.pillarVariantsByDate ?? {}),
+        [dk]: {
+          ...(prev.pillarVariantsByDate?.[dk] ?? {}),
+          [payload.pillarId]: payload.nextOffset,
+        },
+      },
+      lastSavedAt: new Date().toISOString(),
+    }));
+  };
+
+  const handleTogglePillarMicroMode = (payload: {
+    pillarId: string;
+    dateKey: string;
+    microMode: boolean;
+  }) => {
+    const dk = payload.dateKey || getTodayIso();
+    setState((prev) => ({
+      ...prev,
+      pillarMicroModeByDate: {
+        ...(prev.pillarMicroModeByDate ?? {}),
+        [dk]: {
+          ...(prev.pillarMicroModeByDate?.[dk] ?? {}),
+          [payload.pillarId]: payload.microMode,
+        },
+      },
+      lastSavedAt: new Date().toISOString(),
+    }));
+  };
+
+  const handleSavePillarArtifact = (payload: {
+    pillarId: string;
+    dateKey: string;
+    url: string | undefined;
+    title: string;
+    goalRef?: string;
+  }) => {
+    const dk = payload.dateKey || getTodayIso();
+    const cleanUrl = normalizeArtifactUrl(payload.url);
+    setState((prev) => {
+      const nextDayArtifacts = { ...(prev.pillarArtifactsByDate?.[dk] ?? {}) };
+      if (cleanUrl) {
+        nextDayArtifacts[payload.pillarId] = cleanUrl;
+      } else {
+        delete nextDayArtifacts[payload.pillarId];
+      }
+      return {
+        ...prev,
+        pillarArtifactsByDate: {
+          ...(prev.pillarArtifactsByDate ?? {}),
+          [dk]: nextDayArtifacts,
+        },
+        goalArtifacts: cleanUrl
+          ? upsertGoalArtifactList(prev.goalArtifacts, {
+              id: `art_pillar_${payload.pillarId}_${Date.now()}`,
+              url: cleanUrl,
+              title: payload.title,
+              pillarId: payload.pillarId,
+              goalRef: payload.goalRef,
+              dateKey: dk,
+              timestamp: formatNow(),
+            })
+          : prev.goalArtifacts,
+        lastSavedAt: new Date().toISOString(),
+      };
+    });
+  };
+
+  const handleAddGoalArtifact = (payload: { url: string; title: string; goalRef?: string }) => {
+    const cleanUrl = normalizeArtifactUrl(payload.url);
+    if (!cleanUrl) {
+      soundEngine.playError();
+      return;
+    }
+    soundEngine.playClick();
+    const todayKey = getTodayIso();
+    const nowLabel = formatNow();
+    setState((prev) => ({
+      ...prev,
+      goalArtifacts: upsertGoalArtifactList(prev.goalArtifacts, {
+        id: `art_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        url: cleanUrl,
+        title: payload.title.trim() || formatArtifactLabel(cleanUrl),
+        goalRef: payload.goalRef,
+        dateKey: todayKey,
+        timestamp: nowLabel,
+      }),
+      eventLog: [
+        {
+          id: `ev_art_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          timestamp: nowLabel,
+          isoDate: todayKey,
+          title: `Артефакт-ссылка: ${payload.title.trim() || formatArtifactLabel(cleanUrl)}`,
+          detail: payload.goalRef
+            ? `Прикреплено к цели «${payload.goalRef}»`
+            : 'Сохранена ссылка-доказательство по цели',
+          artifactUrl: cleanUrl,
+          artifactLabel: formatArtifactLabel(cleanUrl),
+          type: 'system',
+        },
+        ...prev.eventLog.slice(0, 249),
+      ],
+      lastSavedAt: new Date().toISOString(),
+    }));
+  };
+
+  const handleRemoveGoalArtifact = (artifactId: string) => {
+    soundEngine.playClick();
+    setState((prev) => ({
+      ...prev,
+      goalArtifacts: (prev.goalArtifacts ?? []).filter((a) => a.id !== artifactId),
+      lastSavedAt: new Date().toISOString(),
+    }));
+  };
+
   const handleToggleMainStep = (payload: {
     text: string;
     completed: boolean;
+    artifactUrl?: string;
     dateKey: string;
     coords?: { x: number; y: number };
   }) => {
     const dk = payload.dateKey || getTodayIso();
+    const cleanUrl = normalizeArtifactUrl(payload.artifactUrl);
     if (payload.completed) {
       const coords = payload.coords ?? {
         x: typeof window !== 'undefined' ? window.innerWidth / 2 : 240,
@@ -2625,12 +2905,17 @@ export default function App() {
         {
           eventType: 'pillar_completion',
           outcomeKind: 'quest',
+          artifactUrl: cleanUrl,
           highlightText: 'Главный шаг дня (Деньги / Продукт) выполнен · Приоритет 1.2×',
           extraUpdater: (draft) => ({
             ...draft,
             mainStepByDate: {
               ...(draft.mainStepByDate ?? {}),
-              [dk]: { text: payload.text, completed: true },
+              [dk]: {
+                text: payload.text,
+                completed: true,
+                ...(cleanUrl ? { artifactUrl: cleanUrl } : {}),
+              },
             },
           }),
         }
@@ -2642,7 +2927,11 @@ export default function App() {
       ...prev,
       mainStepByDate: {
         ...(prev.mainStepByDate ?? {}),
-        [dk]: { text: payload.text, completed: false },
+        [dk]: {
+          text: payload.text,
+          completed: false,
+          ...(cleanUrl ? { artifactUrl: cleanUrl } : {}),
+        },
       },
       eventLog: [
         {
@@ -2829,6 +3118,8 @@ export default function App() {
     time: string;
     title: string;
     task: string;
+    reason?: string;
+    artifactUrl?: string;
     completed: boolean;
     completedCount: number;
     totalCount: number;
@@ -2836,6 +3127,7 @@ export default function App() {
     coords?: { x: number; y: number };
   }) => {
     const dk = payload.dateKey || getTodayIso();
+    const cleanArtifactUrl = normalizeArtifactUrl(payload.artifactUrl);
     const pillarCategoryMap: Record<string, ActionCategory> = {
       body: 'strength_workout',
       body_discipline: 'strength_workout',
@@ -2865,7 +3157,9 @@ export default function App() {
         x: typeof window !== 'undefined' ? window.innerWidth / 2 : 240,
         y: typeof window !== 'undefined' ? window.innerHeight / 3 : 240,
       };
-      const proofText = `Выполнен столп «${payload.title}» (${payload.time}): ${payload.task}`;
+      const proofText = `Выполнен столп «${payload.title}» (${payload.time}): ${payload.task}${
+        payload.reason ? ` · ${payload.reason}` : ''
+      }`;
 
       applyScoredAction(
         `Столп дня выполнен: ${payload.time} · ${payload.title}`,
@@ -2881,6 +3175,7 @@ export default function App() {
         {
           eventType: 'pillar_completion',
           outcomeKind: 'quest',
+          artifactUrl: cleanArtifactUrl,
           highlightText: `4 Столпа дня: ${payload.completedCount}/${payload.totalCount}`,
           extraUpdater: (draft) => ({
             ...draft,
@@ -3344,6 +3639,9 @@ export default function App() {
               onCompleteBlackoutAction={handleCompleteBlackoutAction}
               onUpdateCustomPillarTasks={handleUpdateCustomPillarTasks}
               onSaveMainStepText={handleSaveMainStepText}
+              onCyclePillarVariant={handleCyclePillarVariant}
+              onTogglePillarMicroMode={handleTogglePillarMicroMode}
+              onSavePillarArtifact={handleSavePillarArtifact}
             />
           </div>
 
@@ -3404,23 +3702,54 @@ export default function App() {
             {activeTab === 'trainer_food' && (
               <TrainerFoodTab
                 state={state}
-                onSetSleepHours={(hours, commitToLog = false) => {
+                onSetSleepHours={(hours, commitToLog = false, meta) => {
                   const exactHours = normalizeSleepHours(hours);
                   const todayKey = getTodayIso();
+                  const targetDateKey =
+                    meta?.dateKey && /^\d{4}-\d{2}-\d{2}$/.test(meta.dateKey)
+                      ? meta.dateKey
+                      : todayKey;
+                  const hasTimes =
+                    isValidTimeHHMM(meta?.bedtime) && isValidTimeHHMM(meta?.wakeTime);
+                  const sleepEntry: SleepLogEntry | null = hasTimes
+                    ? {
+                        bedtime: meta!.bedtime!,
+                        wakeTime: meta!.wakeTime!,
+                        hours: exactHours,
+                      }
+                    : null;
+                  const windowLabel = sleepEntry
+                    ? `${sleepEntry.bedtime} → ${sleepEntry.wakeTime}`
+                    : undefined;
+                  const isToday = targetDateKey === todayKey;
                   const nowIso = new Date().toISOString();
 
                   if (!commitToLog) {
                     const dailySaved = storageWriteBlockedRef.current
                       ? false
-                      : saveDailySleep(todayKey, exactHours);
+                      : sleepEntry
+                        ? saveDailySleepLog(targetDateKey, sleepEntry)
+                        : saveDailySleep(targetDateKey, exactHours);
                     setState((prev) => {
                       const next: PlayerState = {
                         ...prev,
-                        owner: { ...prev.owner, sleepHours: exactHours },
+                        owner: isToday
+                          ? {
+                              ...prev.owner,
+                              sleepHours: exactHours,
+                              ...(windowLabel ? { sleepWindow: windowLabel } : {}),
+                            }
+                          : prev.owner,
                         sleepByDate: {
                           ...(prev.sleepByDate ?? {}),
-                          [todayKey]: exactHours,
+                          [targetDateKey]: exactHours,
                         },
+                        sleepLogByDate: sleepEntry
+                          ? {
+                              ...(prev.sleepLogByDate ?? {}),
+                              [targetDateKey]: sleepEntry,
+                            }
+                          : prev.sleepLogByDate,
                         sleepManuallySetAt: nowIso,
                         lastSavedAt: nowIso,
                       };
@@ -3430,6 +3759,9 @@ export default function App() {
                     return {
                       ok: !storageWriteBlockedRef.current && dailySaved,
                       hours: exactHours,
+                      bedtime: sleepEntry?.bedtime,
+                      wakeTime: sleepEntry?.wakeTime,
+                      dateKey: targetDateKey,
                     };
                   }
 
@@ -3438,18 +3770,32 @@ export default function App() {
                   const prev = latestStateRef.current;
                   const next: PlayerState = {
                     ...prev,
-                    owner: { ...prev.owner, sleepHours: exactHours },
+                    owner: isToday
+                      ? {
+                          ...prev.owner,
+                          sleepHours: exactHours,
+                          ...(windowLabel ? { sleepWindow: windowLabel } : {}),
+                        }
+                      : prev.owner,
                     sleepByDate: {
                       ...(prev.sleepByDate ?? {}),
-                      [todayKey]: exactHours,
+                      [targetDateKey]: exactHours,
                     },
+                    sleepLogByDate: sleepEntry
+                      ? {
+                          ...(prev.sleepLogByDate ?? {}),
+                          [targetDateKey]: sleepEntry,
+                        }
+                      : prev.sleepLogByDate,
                     sleepManuallySetAt: nowIso,
                     eventLog: [
                       {
                         id: `ev_sleep_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
                         timestamp: formatNow(),
-                        isoDate: todayKey,
-                        title: `Сон зафиксирован: ${exactHours.toFixed(1)} ч`,
+                        isoDate: targetDateKey,
+                        title: windowLabel
+                          ? `Сон зафиксирован: ${exactHours.toFixed(1)} ч (${windowLabel})`
+                          : `Сон зафиксирован: ${exactHours.toFixed(1)} ч`,
                         detail: `${sleepMeta.label} · Множитель сна ${sleepMeta.multiplier}×`,
                         type: 'stat',
                       },
@@ -3464,6 +3810,9 @@ export default function App() {
                     return {
                       ok: false,
                       hours: exactHours,
+                      bedtime: sleepEntry?.bedtime,
+                      wakeTime: sleepEntry?.wakeTime,
+                      dateKey: targetDateKey,
                       error:
                         'Запись в localStorage заблокирована после ошибки чтения при старте — сначала восстановите бэкап из Google Drive или JSON.',
                     };
@@ -3483,12 +3832,17 @@ export default function App() {
                         'Ошибка записи в localStorage (закончилось место или хранилище заблокировано браузером). Прогресс сохранён в памяти текущей вкладки — скачайте JSON-бэкап прямо сейчас.'
                     );
                   }
-                  const dailySaved = saveDailySleep(todayKey, exactHours);
+                  const dailySaved = sleepEntry
+                    ? saveDailySleepLog(targetDateKey, sleepEntry)
+                    : saveDailySleep(targetDateKey, exactHours);
 
                   if (!saveRes.ok) {
                     return {
                       ok: false,
                       hours: exactHours,
+                      bedtime: sleepEntry?.bedtime,
+                      wakeTime: sleepEntry?.wakeTime,
+                      dateKey: targetDateKey,
                       error:
                         `Сон ${exactHours.toFixed(1)} ч зафиксирован в текущей вкладке, но не записан в localStorage (закончилось место или хранилище заблокировано). Скачайте JSON-бэкап.`,
                     };
@@ -3497,6 +3851,9 @@ export default function App() {
                   return {
                     ok: dailySaved,
                     hours: exactHours,
+                    bedtime: sleepEntry?.bedtime,
+                    wakeTime: sleepEntry?.wakeTime,
+                    dateKey: targetDateKey,
                     error: dailySaved
                       ? undefined
                       : `Основное состояние сохранено (${exactHours.toFixed(1)} ч), но отдельный дневной ключ сна не записался в localStorage.`,
@@ -3572,6 +3929,8 @@ export default function App() {
                 onConfirmSessionAutoSync={handleConfirmSessionAutoSync}
                 onUpdatePersonalProfile={handleUpdatePersonalProfile}
                 onUpdateYoutube={handleUpdateYoutube}
+                onAddGoalArtifact={handleAddGoalArtifact}
+                onRemoveGoalArtifact={handleRemoveGoalArtifact}
                 onExportBackup={handleExportBackup}
                 onImportBackup={handleImportBackup}
                 onResetToPointA={handleResetToPointA}

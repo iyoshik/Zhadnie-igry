@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowRight,
   Clapperboard,
+  ExternalLink,
   ShieldCheck,
   Smartphone,
   Sparkles,
@@ -10,6 +11,7 @@ import {
 } from 'lucide-react';
 import type { ActionOutcomeCard, PlayerState, StatKey } from '../types/rpg';
 import { getLevelInfo, STAT_META } from '../utils/engine';
+import { extractArtifactUrlFromText, formatArtifactLabel } from '../utils/adaptiveSteps';
 
 interface BroadcastOutcomeCardProps {
   card: ActionOutcomeCard;
@@ -163,6 +165,23 @@ export const BroadcastOutcomeCard: React.FC<BroadcastOutcomeCardProps> = ({
             <span className="text-[#d4af37] font-semibold">Факт: </span>
             {card.proofText}
           </div>
+          {(() => {
+            const link = card.artifactUrl ?? extractArtifactUrlFromText(card.proofText);
+            if (!link) return null;
+            return (
+              <div>
+                <a
+                  href={link}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-sky-950/60 border border-sky-500/45 text-xs text-sky-200 hover:border-sky-300 hover:text-white transition-colors max-w-full"
+                >
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">Артефакт: {formatArtifactLabel(link)}</span>
+                </a>
+              </div>
+            );
+          })()}
           {card.highlightText && (
             <div className="text-xs text-emerald-300 flex items-start gap-1.5 pt-0.5">
               <Sparkles className="w-3.5 h-3.5 shrink-0 mt-0.5" />

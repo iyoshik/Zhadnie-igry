@@ -2,8 +2,10 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  ExternalLink,
   Flame,
   Info,
+  Link2,
   MinusCircle,
   PenLine,
   PlusCircle,
@@ -21,6 +23,11 @@ import type {
 import { STAT_META } from '../utils/engine';
 import { getLocalDateKey } from '../utils/pillarsCalendar';
 import {
+  extractArtifactUrlFromText,
+  formatArtifactLabel,
+  normalizeArtifactUrl,
+} from '../utils/adaptiveSteps';
+import {
   applyManualClassificationOverride,
   classifyQuickAction,
   evaluateQuickActionOutcome,
@@ -35,6 +42,7 @@ import {
 export interface QuickActionSubmitPayload {
   title: string;
   note?: string;
+  artifactUrl?: string;
   classification: QuickActionClassification;
   manualOverride: boolean;
 }
@@ -67,6 +75,8 @@ export const QuickActionsPanel: React.FC<QuickActionsPanelProps> = ({
   );
   const [customText, setCustomText] = useState('');
   const [factNote, setFactNote] = useState('');
+  const [artifactUrlInput, setArtifactUrlInput] = useState('');
+  const [artifactUrlError, setArtifactUrlError] = useState<string | null>(null);
 
   // Manual override states (null = use automatic classifier)
   const [overrideDomain, setOverrideDomain] = useState<QuickActionDomain | null>(null);
@@ -139,7 +149,17 @@ export const QuickActionsPanel: React.FC<QuickActionsPanelProps> = ({
     if (!canSubmit) return;
 
     const cleanNote = factNote.trim();
-    const submitSig = `${classification.actionKey}|${classification.polarity}|${effectiveTitle}|${cleanNote}`;
+    const rawArtifact = artifactUrlInput.trim();
+    const parsedArtifactUrl = rawArtifact
+      ? normalizeArtifactUrl(rawArtifact)
+      : extractArtifactUrlFromText(cleanNote);
+    if (rawArtifact && !parsedArtifactUrl) {
+      setArtifactUrlError('Некорректная ссылка — укажите URL вида https://github.com/... или docs.google.com/...');
+      return;
+    }
+    setArtifactUrlError(null);
+
+    const submitSig = `${classification.actionKey}|${classification.polarity}|${effectiveTitle}|${cleanNote}|${parsedArtifactUrl ?? ''}`;
     const nowMs = Date.now();
     if (
       lastSubmitRef.current &&
@@ -167,6 +187,7 @@ export const QuickActionsPanel: React.FC<QuickActionsPanelProps> = ({
       {
         title: effectiveTitle,
         note: cleanNote || undefined,
+        artifactUrl: parsedArtifactUrl,
         classification,
         manualOverride,
       },
@@ -177,6 +198,7 @@ export const QuickActionsPanel: React.FC<QuickActionsPanelProps> = ({
       `${effectiveTitle}: ${preview.shortEffectSummary}`
     );
     setFactNote('');
+    setArtifactUrlInput('');
     if (isCustomMode) {
       setCustomText('');
       setOverrideDomain(null);
@@ -477,19 +499,42 @@ export const QuickActionsPanel: React.FC<QuickActionsPanelProps> = ({
           </div>
         </div>
 
-        {/* Optional concrete fact / comment */}
-        <input
-          type="text"
-          value={factNote}
-          onChange={(e) => setFactNote(e.target.value)}
-          placeholder={
-            isNegative
-              ? 'Комментарий / триггер (опционально): почему произошло и сколько времени/денег ушло'
-              : 'Уточнение факта (опционально): сколько минут, что именно сделано или снято'
-          }
-          className="w-full min-h-[38px] rounded-lg bg-[#0f172a]/90 border border-slate-700 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
-          aria-label="Уточнение факта к быстрому действию"
-        />
+        {/* Optional concrete fact / comment + optional artifact URL */}
+        <div className="space-y-2">
+          <input
+            type="text"
+            value={factNote}
+            onChange={(e) => setFactNote(e.target.value)}
+            placeholder={
+              isNegative
+                ? 'Комментарий / триггер (опционально): почему произошло и сколько времени/денег ушло'
+                : 'Уточнение факта (опционально): сколько минут, что именно сделано или снято'
+            }
+            className="w-full min-h-[38px] rounded-lg bg-[#0f172a]/90 border border-slate-700 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
+            aria-label="Уточнение факта к быстрому действию"
+          />
+          {!isNegative && (
+            <div className="space-y-1">
+              <div className="relative">
+                <Link2 className="w-3.5 h-3.5 text-sky-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="url"
+                  value={artifactUrlInput}
+                  onChange={(e) => {
+                    setArtifactUrlInput(e.target.value);
+                    setArtifactUrlError(null);
+                  }}
+                  placeholder="Ссылка-артефакт (опционально): https://github.com/... или документ"
+                  className="w-full min-h-[36px] rounded-lg bg-[#0f172a]/80 border border-slate-700/90 pl-8 pr-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
+                  aria-label="Ссылка-артефакт к быстрому действию"
+                />
+              </div>
+              {artifactUrlError && (
+                <div className="text-[11px] text-rose-300">{artifactUrlError}</div>
+              )}
+            </div>
+          )}
+        </div>
 
         {/* Transparent Causal Preview (No Magic!) */}
         <div className="rounded-lg bg-[#04070f] border border-slate-800/90 p-3 space-y-2 text-xs">
@@ -653,6 +698,20 @@ export const QuickActionsPanel: React.FC<QuickActionsPanelProps> = ({
                     {rec.title}
                     {rec.note ? <span className="font-normal text-slate-300"> — {rec.note}</span> : null}
                   </div>
+
+                  {rec.artifactUrl && (
+                    <div>
+                      <a
+                        href={rec.artifactUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-950/60 border border-sky-500/40 text-[10px] text-sky-200 hover:border-sky-300 hover:text-white transition-colors max-w-full"
+                      >
+                        <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                        <span className="truncate">{formatArtifactLabel(rec.artifactUrl)}</span>
+                      </a>
+                    </div>
+                  )}
 
                   <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 font-mono text-[10px] tabular-nums">
                     {recStats.map((s) => (

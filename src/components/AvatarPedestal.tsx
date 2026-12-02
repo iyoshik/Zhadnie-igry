@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -18,14 +18,18 @@ import {
   Copy,
   Dumbbell,
   Edit3,
+  ExternalLink,
   FileText,
   Flame,
   ImageOff,
   ImagePlus,
+  Link2,
   Loader2,
   Maximize2,
+  Minimize2,
   Moon,
   Package,
+  RefreshCw,
   RotateCcw,
   Save,
   Shield,
@@ -72,6 +76,13 @@ import {
   saveCustomPillarTasks,
   saveMainStep,
 } from '../utils/pillarsCalendar';
+import {
+  formatArtifactLabel,
+  normalizeArtifactUrl,
+  resolveAdaptiveMainStep,
+  resolveAdaptivePillarStep,
+  resolveAllAdaptivePillars,
+} from '../utils/adaptiveSteps';
 import { soundEngine } from '../utils/sound';
 
 export const STARTER_AVATAR_IMG = '/assets/aistudio/IMG_2189_4fc0070d.jpeg';
@@ -212,7 +223,7 @@ const DAILY_SCHEDULE_WINDOWS: DailyScheduleWindow[] = [
     startMinutes: 6 * 60 + 30,
     endMinutes: 8 * 60 + 30,
     label: 'Подъём и тело',
-    hint: 'Зарядка, вода, планка/отжимания и фиксация формы',
+    hint: 'Вода и утренний адаптивный блок на тело по текущим целям дня',
     tab: 'trainer_food',
     tabLabel: 'Тренер',
   },
@@ -347,6 +358,8 @@ interface AvatarPedestalProps {
     time: string;
     title: string;
     task: string;
+    reason?: string;
+    artifactUrl?: string;
     completed: boolean;
     completedCount: number;
     totalCount: number;
@@ -356,6 +369,7 @@ interface AvatarPedestalProps {
   onToggleMainStep?: (payload: {
     text: string;
     completed: boolean;
+    artifactUrl?: string;
     dateKey: string;
     coords?: { x: number; y: number };
   }) => void;
@@ -365,7 +379,29 @@ interface AvatarPedestalProps {
     coords?: { x: number; y: number };
   }) => void;
   onUpdateCustomPillarTasks?: (tasks: Record<string, string>) => void;
-  onSaveMainStepText?: (payload: { text: string; completed: boolean; dateKey: string }) => void;
+  onSaveMainStepText?: (payload: {
+    text: string;
+    completed: boolean;
+    artifactUrl?: string;
+    dateKey: string;
+  }) => void;
+  onCyclePillarVariant?: (payload: {
+    pillarId: DailyPillarItem['id'];
+    dateKey: string;
+    nextOffset: number;
+  }) => void;
+  onTogglePillarMicroMode?: (payload: {
+    pillarId: DailyPillarItem['id'];
+    dateKey: string;
+    microMode: boolean;
+  }) => void;
+  onSavePillarArtifact?: (payload: {
+    pillarId: DailyPillarItem['id'];
+    dateKey: string;
+    url: string | undefined;
+    title: string;
+    goalRef?: string;
+  }) => void;
 }
 
 export const NAV_TABS: {
@@ -401,6 +437,9 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
   onCompleteBlackoutAction,
   onUpdateCustomPillarTasks,
   onSaveMainStepText,
+  onCyclePillarVariant,
+  onTogglePillarMicroMode,
+  onSavePillarArtifact,
 }) => {
   const [mobileExpanded, setMobileExpanded] = useState(true);
   const [activeBuffDetail, setActiveBuffDetail] = useState<string | null>(null);
@@ -446,12 +485,25 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
             ? fromState.text
             : fromStorage.text,
         completed: Boolean(fromState.completed || fromStorage.completed),
+        artifactUrl: fromState.artifactUrl ?? fromStorage.artifactUrl,
       };
     }
     return fromStorage;
   });
   const [isEditingMainStep, setIsEditingMainStep] = useState(false);
   const [mainStepDraft, setMainStepDraft] = useState('');
+  const [mainStepVariantOffset, setMainStepVariantOffset] = useState(0);
+  const [pillarVariantOffsets, setPillarVariantOffsets] = useState<Record<string, number>>(
+    () => ({ ...(state.pillarVariantsByDate?.[getLocalDateKey()] ?? {}) })
+  );
+  const [pillarMicroModes, setPillarMicroModes] = useState<Record<string, boolean>>(
+    () => ({ ...(state.pillarMicroModeByDate?.[getLocalDateKey()] ?? {}) })
+  );
+  const [editingArtifactTarget, setEditingArtifactTarget] = useState<
+    'main_step' | DailyPillarItem['id'] | null
+  >(null);
+  const [artifactUrlDraft, setArtifactUrlDraft] = useState('');
+  const [artifactUrlError, setArtifactUrlError] = useState<string | null>(null);
   const [showMainStepNudge, setShowMainStepNudge] = useState(false);
   const [localBlackoutFallback, setLocalBlackoutFallback] = useState(false);
   const [lastBlackoutDoneId, setLastBlackoutDoneId] = useState<string | null>(null);
@@ -502,7 +554,9 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
       try {
         const targetTab = duePillar.tab;
         const customTasks = loadCustomPillarTasks();
-        const microActionText = getPillarMicroAction(duePillar, customTasks);
+        const microActionText = resolveAdaptivePillarStep(state, duePillar, dateKey, {
+          customTasks,
+        }).text;
         const notification = new window.Notification(
           `4 Столпа · ${duePillar.time} — ${duePillar.title}`,
           {
@@ -529,7 +583,7 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
         return false;
       }
     },
-    [notifyEnabled, onSelectTab]
+    [notifyEnabled, onSelectTab, state]
   );
 
   const handleToggleNotifications = async () => {
@@ -624,12 +678,67 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
             ? stateMain.text
             : prev.text,
         completed: Boolean(stateMain.completed),
+        artifactUrl: stateMain.artifactUrl ?? prev.artifactUrl,
       }));
     }
     if (state.customPillarTasks) {
       setCustomMicroActions((prev) => ({ ...prev, ...state.customPillarTasks }));
     }
-  }, [state.dailyPillarsByDate, state.mainStepByDate, state.customPillarTasks]);
+    if (state.pillarVariantsByDate?.[currentKey]) {
+      setPillarVariantOffsets(state.pillarVariantsByDate[currentKey]);
+    }
+    if (state.pillarMicroModeByDate?.[currentKey]) {
+      setPillarMicroModes(state.pillarMicroModeByDate[currentKey]);
+    }
+  }, [
+    state.dailyPillarsByDate,
+    state.mainStepByDate,
+    state.customPillarTasks,
+    state.pillarVariantsByDate,
+    state.pillarMicroModeByDate,
+  ]);
+
+  const adaptivePillars = useMemo(
+    () =>
+      resolveAllAdaptivePillars(state, DAILY_PILLARS, pillarsDateKey, {
+        customTasks: customMicroActions,
+        variantOffsets: pillarVariantOffsets,
+        microModes: pillarMicroModes,
+      }),
+    [state, pillarsDateKey, customMicroActions, pillarVariantOffsets, pillarMicroModes]
+  );
+
+  const adaptiveMainStep = useMemo(
+    () => resolveAdaptiveMainStep(state, pillarsDateKey, mainStepVariantOffset),
+    [state, pillarsDateKey, mainStepVariantOffset]
+  );
+
+  const hasCustomMainStep =
+    Boolean(mainStep.text.trim()) && mainStep.text.trim() !== DEFAULT_MAIN_STEP_TEXT;
+  const displayedMainStepText = hasCustomMainStep ? mainStep.text : adaptiveMainStep.text;
+  const displayedMainStepReason = hasCustomMainStep
+    ? 'Задано вручную / из вечернего разбора'
+    : adaptiveMainStep.reason;
+
+  const todayPillarArtifacts = state.pillarArtifactsByDate?.[pillarsDateKey] ?? {};
+
+  const resolvedPillarTasksMap = useMemo(() => {
+    const map: Partial<Record<DailyPillarItem['id'], string>> = {};
+    for (const p of DAILY_PILLARS) {
+      map[p.id] = adaptivePillars[p.id]?.text ?? getPillarMicroAction(p, customMicroActions);
+    }
+    return map;
+  }, [adaptivePillars, customMicroActions]);
+
+  const resolvedPillarReasonsMap = useMemo(() => {
+    const map: Partial<Record<DailyPillarItem['id'], string>> = {};
+    for (const p of DAILY_PILLARS) {
+      if (adaptivePillars[p.id]?.reason) {
+        map[p.id] = adaptivePillars[p.id].reason;
+      }
+    }
+    return map;
+  }, [adaptivePillars]);
 
   const completedPillarsCount = DAILY_PILLARS.filter((p) => Boolean(completedPillars[p.id])).length;
   const priorityPillar = getPriorityPillarInfo(currentLocalMinutes, completedPillars);
@@ -642,7 +751,10 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
     downloadPillarsIcs({
       completedMap: completedPillars,
       customTasks: customMicroActions,
-      mainStep,
+      resolvedTasks: resolvedPillarTasksMap,
+      resolvedReasons: resolvedPillarReasonsMap,
+      artifactUrls: todayPillarArtifacts,
+      mainStep: { ...mainStep, text: displayedMainStepText },
     });
     setIcsDownloaded(true);
     window.setTimeout(() => {
@@ -652,7 +764,17 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
 
   const handleDownloadSinglePillarIcs = (pillarId: DailyPillarItem['id']) => {
     soundEngine.playClick();
-    downloadSinglePillarIcs(pillarId, completedPillars, customMicroActions, mainStep);
+    downloadSinglePillarIcs(
+      pillarId,
+      completedPillars,
+      customMicroActions,
+      { ...mainStep, text: displayedMainStepText },
+      {
+        resolvedTasks: resolvedPillarTasksMap,
+        resolvedReasons: resolvedPillarReasonsMap,
+        artifactUrls: todayPillarArtifacts,
+      }
+    );
     setSingleIcsDownloadedId(pillarId);
     window.setTimeout(() => {
       setSingleIcsDownloadedId((prev) => (prev === pillarId ? null : prev));
@@ -666,7 +788,9 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
       dateKey: pillarsDateKey,
       completedMap: completedPillars,
       customTasks: customMicroActions,
-      mainStep,
+      resolvedTasks: resolvedPillarTasksMap,
+      artifactUrls: todayPillarArtifacts,
+      mainStep: { ...mainStep, text: displayedMainStepText },
       foodLog: state.foodLog,
       totalXp: state.totalXp,
       level: levelNow,
@@ -703,7 +827,7 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
   };
 
   const handleOpenEditMainStep = () => {
-    setMainStepDraft(mainStep.text);
+    setMainStepDraft(displayedMainStepText);
     setIsEditingMainStep(true);
     soundEngine.playClick();
   };
@@ -714,16 +838,122 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
     const nextMainStep: MainStepState = {
       text: trimmed,
       completed: mainStep.completed,
+      artifactUrl: mainStep.artifactUrl,
     };
     setMainStep(nextMainStep);
     saveMainStep(currentKey, nextMainStep);
     onSaveMainStepText?.({
       text: nextMainStep.text,
       completed: nextMainStep.completed,
+      artifactUrl: nextMainStep.artifactUrl,
       dateKey: currentKey,
     });
     setIsEditingMainStep(false);
     soundEngine.playClick();
+  };
+
+  const handleCycleMainStepVariant = () => {
+    soundEngine.playClick();
+    const currentKey = getLocalDateKey();
+    // Reset manual override back to adaptive rotation when user asks for "Другой вариант"
+    if (hasCustomMainStep) {
+      const resetMain: MainStepState = {
+        text: DEFAULT_MAIN_STEP_TEXT,
+        completed: mainStep.completed,
+        artifactUrl: mainStep.artifactUrl,
+      };
+      setMainStep(resetMain);
+      saveMainStep(currentKey, resetMain);
+      onSaveMainStepText?.({
+        text: DEFAULT_MAIN_STEP_TEXT,
+        completed: mainStep.completed,
+        artifactUrl: mainStep.artifactUrl,
+        dateKey: currentKey,
+      });
+    }
+    setMainStepVariantOffset((prev) => prev + 1);
+  };
+
+  const handleOpenArtifactEditor = (target: 'main_step' | DailyPillarItem['id']) => {
+    soundEngine.playClick();
+    if (editingArtifactTarget === target) {
+      setEditingArtifactTarget(null);
+      setArtifactUrlError(null);
+      return;
+    }
+    const existing = target === 'main_step' ? mainStep.artifactUrl : todayPillarArtifacts[target];
+    setArtifactUrlDraft(existing ?? '');
+    setArtifactUrlError(null);
+    setEditingArtifactTarget(target);
+  };
+
+  const handleSaveArtifactForTarget = (target: 'main_step' | DailyPillarItem['id']) => {
+    const currentKey = getLocalDateKey();
+    const raw = artifactUrlDraft.trim();
+    const normalized = raw ? normalizeArtifactUrl(raw) : undefined;
+    if (raw && !normalized) {
+      setArtifactUrlError('Введите корректный URL (https://github.com/..., docs.google.com/... и т.п.)');
+      soundEngine.playError();
+      return;
+    }
+
+    if (target === 'main_step') {
+      const nextMainStep: MainStepState = {
+        text: displayedMainStepText,
+        completed: mainStep.completed,
+        artifactUrl: normalized,
+      };
+      setMainStep(nextMainStep);
+      saveMainStep(currentKey, nextMainStep);
+      onSaveMainStepText?.({
+        text: nextMainStep.text,
+        completed: nextMainStep.completed,
+        artifactUrl: normalized,
+        dateKey: currentKey,
+      });
+    } else {
+      const pillar = DAILY_PILLARS.find((p) => p.id === target);
+      const resolved = adaptivePillars[target];
+      onSavePillarArtifact?.({
+        pillarId: target,
+        dateKey: currentKey,
+        url: normalized,
+        title: resolved?.text ?? pillar?.title ?? 'Артефакт столпа',
+        goalRef: resolved?.goalRef ?? pillar?.title,
+      });
+    }
+    setArtifactUrlError(null);
+    setEditingArtifactTarget(null);
+    soundEngine.playClick();
+  };
+
+  const handleCyclePillarVariant = (pillarId: DailyPillarItem['id']) => {
+    soundEngine.playClick();
+    const currentKey = getLocalDateKey();
+    // Clear custom override on this pillar so user sees the next adaptive variant
+    if (customMicroActions[pillarId]) {
+      const nextCustom = { ...customMicroActions };
+      delete nextCustom[pillarId];
+      setCustomMicroActions(nextCustom);
+      saveCustomPillarTasks(nextCustom);
+      onUpdateCustomPillarTasks?.(nextCustom);
+    }
+    const nextOffset = (pillarVariantOffsets[pillarId] ?? 0) + 1;
+    setPillarVariantOffsets((prev) => ({ ...prev, [pillarId]: nextOffset }));
+    // Exit micro mode when switching to another variant
+    if (pillarMicroModes[pillarId]) {
+      setPillarMicroModes((prev) => ({ ...prev, [pillarId]: false }));
+      onTogglePillarMicroMode?.({ pillarId, dateKey: currentKey, microMode: false });
+    }
+    onCyclePillarVariant?.({ pillarId, dateKey: currentKey, nextOffset });
+  };
+
+  const handleTogglePillarMicro = (pillarId: DailyPillarItem['id']) => {
+    soundEngine.playClick();
+    const currentKey = getLocalDateKey();
+    const nextMode = !pillarMicroModes[pillarId];
+    setPillarMicroModes((prev) => ({ ...prev, [pillarId]: nextMode }));
+    onTogglePillarMicroMode?.({ pillarId, dateKey: currentKey, microMode: nextMode });
   };
 
   const handleToggleMainStep = (e?: React.MouseEvent<HTMLElement>) => {
@@ -733,9 +963,12 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
       setPillarsDateKey(currentKey);
     }
     const willComplete = !latest.completed;
+    const effectiveText =
+      latest.text && latest.text !== DEFAULT_MAIN_STEP_TEXT ? latest.text : displayedMainStepText;
     const nextMainStep: MainStepState = {
-      text: latest.text,
+      text: effectiveText,
       completed: willComplete,
+      artifactUrl: latest.artifactUrl,
     };
     setMainStep(nextMainStep);
     saveMainStep(currentKey, nextMainStep);
@@ -757,6 +990,7 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
     onToggleMainStep?.({
       text: nextMainStep.text,
       completed: willComplete,
+      artifactUrl: nextMainStep.artifactUrl,
       dateKey: currentKey,
       coords,
     });
@@ -785,7 +1019,7 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
   const handleOpenEditPillars = () => {
     const initialDrafts: Record<string, string> = {};
     for (const p of DAILY_PILLARS) {
-      initialDrafts[p.id] = getPillarMicroAction(p, customMicroActions);
+      initialDrafts[p.id] = adaptivePillars[p.id]?.text ?? getPillarMicroAction(p, customMicroActions);
     }
     setMicroActionDrafts(initialDrafts);
     setPillarsPanelTab('pillars');
@@ -797,7 +1031,8 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
     const nextCustom: Record<string, string> = {};
     for (const p of DAILY_PILLARS) {
       const trimmed = (microActionDrafts[p.id] ?? '').trim();
-      if (trimmed.length > 0 && trimmed !== p.task) {
+      const adaptiveBase = adaptivePillars[p.id]?.baseText ?? p.task;
+      if (trimmed.length > 0 && trimmed !== p.task && trimmed !== adaptiveBase) {
         nextCustom[p.id] = trimmed;
       }
     }
@@ -812,7 +1047,7 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
   const handleResetPillarMicroActions = () => {
     const defaultDrafts: Record<string, string> = {};
     for (const p of DAILY_PILLARS) {
-      defaultDrafts[p.id] = p.task;
+      defaultDrafts[p.id] = adaptivePillars[p.id]?.baseText ?? p.task;
     }
     setMicroActionDrafts(defaultDrafts);
     setCustomMicroActions({});
@@ -863,12 +1098,15 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
     const toggledPillar = DAILY_PILLARS.find((p) => p.id === pillarId);
     if (toggledPillar && onLogPillarToggle) {
       const nextCompletedCount = DAILY_PILLARS.filter((p) => Boolean(nextState[p.id])).length;
-      const microActionText = getPillarMicroAction(toggledPillar, customMicroActions);
+      const resolved = adaptivePillars[pillarId];
+      const microActionText = resolved?.text ?? getPillarMicroAction(toggledPillar, customMicroActions);
       onLogPillarToggle({
         pillarId: toggledPillar.id,
         time: toggledPillar.time,
         title: toggledPillar.title,
         task: microActionText,
+        reason: resolved?.reason,
+        artifactUrl: todayPillarArtifacts[pillarId],
         completed: willComplete,
         completedCount: nextCompletedCount,
         totalCount: DAILY_PILLARS.length,
@@ -984,16 +1222,17 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
       .map((ev) => `- [${ev.timestamp}] ${ev.title}${ev.xpDelta ? ` (+${ev.xpDelta} XP)` : ''}`)
       .join('\n');
 
-    const pillarsSummary = DAILY_PILLARS.map(
-      (p) =>
-        `${completedPillars[p.id] ? '[✓]' : '[ ]'} ${p.time} ${p.title} (${getPillarMicroAction(p, customMicroActions)})`
-    ).join(' · ');
+    const pillarsSummary = DAILY_PILLARS.map((p) => {
+      const text = adaptivePillars[p.id]?.text ?? getPillarMicroAction(p, customMicroActions);
+      const art = todayPillarArtifacts[p.id];
+      return `${completedPillars[p.id] ? '[✓]' : '[ ]'} ${p.time} ${p.title} (${text}${art ? ` · ${art}` : ''})`;
+    }).join(' · ');
 
     return [
       `=== ОТЧЁТ · ЖАДНЫЕ ИГРЫ — RPG OS ===`,
       `Игрок: ${state.owner.name} (${state.owner.age} лет) · Старт: ${state.owner.startDate}`,
       `Антропометрия: Рост ${state.owner.heightCm} см (база ${BASELINE_HEIGHT_CM}) · Вес ${state.owner.weightKg.toFixed(1)} кг (${weightSign}${weightDelta} кг от ${BASELINE_WEIGHT_KG}, ИМТ ${bmi})`,
-      `Главный шаг дня (${mainStep.completed ? '✓ выполнен' : 'в работе'} · ${pillarsDateKey}): ${mainStep.text}`,
+      `Главный шаг дня (${mainStep.completed ? '✓ выполнен' : 'в работе'} · ${pillarsDateKey}): ${displayedMainStepText}${mainStep.artifactUrl ? ` · Артефакт: ${mainStep.artifactUrl}` : ''}`,
       `4 Столпа · Минимум дня (${completedPillarsCount}/${DAILY_PILLARS.length} · ${pillarsDateKey}): ${pillarsSummary}`,
       `Фото формы: ${progressPhotos.length} шт · Надето вещей: ${equippedItems.length}${featuredEquippedItem ? ` (фокус: ${featuredEquippedItem.name}${featuredEquippedItem.photoDataUrl ? ', реальное фото' : ', без фото'})` : ''}`,
       `Прогресс: Ур. ${levelInfo.level} (${state.totalXp} XP · до Ур. ${levelInfo.level + 1}: ${levelInfo.progressPct}%) · Общий рейтинг: ${effective.confirmedAverageRating}/100`,
@@ -1466,6 +1705,30 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
                   <span className="px-1.5 py-[1px] rounded border border-[#d4af37]/50 bg-[#060a14]/80 text-[9px] font-mono text-[#f5d77f] tabular-nums">
                     +50 XP · 1.2×
                   </span>
+                  {!mainStep.completed && adaptiveMainStep.totalVariants > 1 && (
+                    <button
+                      type="button"
+                      onClick={handleCycleMainStepVariant}
+                      className="h-6 px-1.5 rounded border border-slate-700/80 bg-[#080f20] text-[9px] text-slate-300 hover:border-[#f5d77f] hover:text-[#f5d77f] flex items-center gap-1"
+                      title="Подобрать другой вариант главного шага из открытых целей и задач"
+                    >
+                      <RefreshCw className="w-2.5 h-2.5" />
+                      <span className="hidden sm:inline">Другой</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleOpenArtifactEditor('main_step')}
+                    className={`w-6 h-6 rounded border flex items-center justify-center ${
+                      mainStep.artifactUrl || editingArtifactTarget === 'main_step'
+                        ? 'border-sky-400/70 bg-sky-950/60 text-sky-300'
+                        : 'border-slate-700/80 bg-[#080f20] text-slate-300 hover:border-sky-400 hover:text-sky-300'
+                    }`}
+                    title="Прикрепить ссылку-артефакт (GitHub, документ)"
+                    aria-label="Прикрепить ссылку-артефакт к главному шагу"
+                  >
+                    <Link2 className="w-3 h-3" />
+                  </button>
                   <button
                     type="button"
                     onClick={() =>
@@ -1512,39 +1775,94 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
                   </button>
                 </div>
               ) : (
-                <button
-                  type="button"
-                  role="checkbox"
-                  aria-checked={mainStep.completed}
-                  onClick={(e) => handleToggleMainStep(e)}
-                  className="group w-full flex items-start gap-2.5 text-left cursor-pointer select-none focus:outline-none"
-                >
-                  <span className="relative mt-0.5 flex items-center justify-center shrink-0">
-                    <span
-                      aria-hidden="true"
-                      className={`w-[18px] h-[18px] rounded-[4px] border flex items-center justify-center transition-all duration-200 ease-out group-hover:scale-105 group-active:scale-90 ${
-                        mainStep.completed
-                          ? 'bg-gradient-to-br from-emerald-400 to-teal-300 border-emerald-200 text-[#060a14] shadow-[0_0_10px_rgba(16,185,129,0.45)]'
-                          : 'bg-[#04070f] border-[#f5d77f] group-hover:border-[#fff1b8]'
-                      }`}
-                    >
-                      <Check
-                        className={`w-3 h-3 stroke-[3] transition-all duration-200 ${
-                          mainStep.completed ? 'opacity-100 scale-100' : 'opacity-0 scale-50'
-                        }`}
-                      />
-                    </span>
-                  </span>
-                  <span
-                    className={`text-[11px] leading-snug font-medium ${
-                      mainStep.completed
-                        ? 'text-emerald-200 line-through decoration-emerald-400/60'
-                        : 'text-slate-100'
-                    }`}
+                <div className="space-y-1">
+                  <button
+                    type="button"
+                    role="checkbox"
+                    aria-checked={mainStep.completed}
+                    onClick={(e) => handleToggleMainStep(e)}
+                    className="group w-full flex items-start gap-2.5 text-left cursor-pointer select-none focus:outline-none"
                   >
-                    {mainStep.text}
-                  </span>
-                </button>
+                    <span className="relative mt-0.5 flex items-center justify-center shrink-0">
+                      <span
+                        aria-hidden="true"
+                        className={`w-[18px] h-[18px] rounded-[4px] border flex items-center justify-center transition-all duration-200 ease-out group-hover:scale-105 group-active:scale-90 ${
+                          mainStep.completed
+                            ? 'bg-gradient-to-br from-emerald-400 to-teal-300 border-emerald-200 text-[#060a14] shadow-[0_0_10px_rgba(16,185,129,0.45)]'
+                            : 'bg-[#04070f] border-[#f5d77f] group-hover:border-[#fff1b8]'
+                        }`}
+                      >
+                        <Check
+                          className={`w-3 h-3 stroke-[3] transition-all duration-200 ${
+                            mainStep.completed ? 'opacity-100 scale-100' : 'opacity-0 scale-50'
+                          }`}
+                        />
+                      </span>
+                    </span>
+                    <div className="min-w-0">
+                      <span
+                        className={`block text-[11px] leading-snug font-medium ${
+                          mainStep.completed
+                            ? 'text-emerald-200 line-through decoration-emerald-400/60'
+                            : 'text-slate-100'
+                        }`}
+                      >
+                        {displayedMainStepText}
+                      </span>
+                      <span className="block text-[9.5px] text-slate-400 leading-snug mt-0.5">
+                        ↳ {displayedMainStepReason}
+                      </span>
+                    </div>
+                  </button>
+
+                  {mainStep.artifactUrl && (
+                    <div className="pl-7">
+                      <a
+                        href={mainStep.artifactUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-950/60 border border-sky-500/40 text-[10px] text-sky-200 hover:border-sky-300 hover:text-white transition-colors max-w-full"
+                      >
+                        <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                        <span className="truncate">{formatArtifactLabel(mainStep.artifactUrl)}</span>
+                      </a>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {editingArtifactTarget === 'main_step' && (
+                <div className="space-y-1 pt-1 border-t border-slate-800/80">
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="url"
+                      value={artifactUrlDraft}
+                      onChange={(e) => {
+                        setArtifactUrlDraft(e.target.value);
+                        setArtifactUrlError(null);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleSaveArtifactForTarget('main_step');
+                        }
+                      }}
+                      placeholder="https://github.com/... или ссылка на документ"
+                      aria-label="URL артефакта для главного шага"
+                      className="flex-1 min-w-0 min-h-[28px] rounded bg-[#04070f] border border-sky-500/50 px-2 py-0.5 text-[10px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-300"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleSaveArtifactForTarget('main_step')}
+                      className="btn-3d-gold min-h-[28px] px-2 rounded text-[10px] shrink-0"
+                    >
+                      Сохранить
+                    </button>
+                  </div>
+                  {artifactUrlError && (
+                    <div className="text-[10px] text-rose-300">{artifactUrlError}</div>
+                  )}
+                </div>
               )}
 
               {!mainStep.completed && (showMainStepNudge || completedPillarsCount > 0) && (
@@ -1559,7 +1877,11 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
               const isDone = Boolean(completedPillars[pillar.id]);
               const isPriority = !isDone && priorityPillar?.pillarId === pillar.id;
               const priorityTone = isPriority ? priorityPillar.tone : null;
-              const microActionText = getPillarMicroAction(pillar, customMicroActions);
+              const resolvedStep = adaptivePillars[pillar.id];
+              const microActionText =
+                resolvedStep?.text ?? getPillarMicroAction(pillar, customMicroActions);
+              const pillarArtifactUrl = todayPillarArtifacts[pillar.id];
+              const isEditingThisArtifact = editingArtifactTarget === pillar.id;
 
               const rowHighlightClass = isDone
                 ? 'bg-emerald-950/30 border-emerald-500/40'
@@ -1637,102 +1959,211 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
               return (
                 <div
                   key={pillar.id}
-                  className={`rounded-md border px-2 py-1.5 flex items-start justify-between gap-2 transition-all duration-300 ${rowHighlightClass}`}
+                  className={`rounded-md border px-2 py-1.5 space-y-1.5 transition-all duration-300 ${rowHighlightClass}`}
                 >
-                  <button
-                    type="button"
-                    role="checkbox"
-                    aria-checked={isDone}
-                    onClick={(e) => handleTogglePillar(pillar.id, e)}
-                    className="group flex items-start gap-2.5 min-w-0 flex-1 text-left cursor-pointer select-none focus:outline-none"
-                  >
-                    <span className="relative mt-0.5 flex items-center justify-center shrink-0">
-                      <span
-                        aria-hidden="true"
-                        className={`w-[18px] h-[18px] rounded-[4px] border flex items-center justify-center transition-all duration-200 ease-out group-hover:scale-105 group-active:scale-90 group-focus-visible:ring-2 group-focus-visible:ring-[#f5d77f] group-focus-visible:ring-offset-1 group-focus-visible:ring-offset-[#060a14] ${
-                          isDone
-                            ? 'bg-gradient-to-br from-[#f5d77f] to-[#d4af37] border-[#fff1b8] text-[#060a14] shadow-[0_0_10px_rgba(212,175,55,0.45)] scale-100'
-                            : isPriority
-                              ? 'bg-[#04070f] border-[#f5d77f]/80 group-hover:border-[#fff1b8]'
-                              : 'bg-[#04070f] border-[#d4af37]/50 group-hover:border-[#f5d77f]'
-                        }`}
-                      >
-                        <Check
-                          className={`w-3 h-3 stroke-[3] transition-all duration-200 ease-out ${
-                            isDone ? 'opacity-100 scale-100' : 'opacity-0 scale-50'
+                  <div className="flex items-start justify-between gap-2">
+                    <button
+                      type="button"
+                      role="checkbox"
+                      aria-checked={isDone}
+                      onClick={(e) => handleTogglePillar(pillar.id, e)}
+                      className="group flex items-start gap-2.5 min-w-0 flex-1 text-left cursor-pointer select-none focus:outline-none"
+                    >
+                      <span className="relative mt-0.5 flex items-center justify-center shrink-0">
+                        <span
+                          aria-hidden="true"
+                          className={`w-[18px] h-[18px] rounded-[4px] border flex items-center justify-center transition-all duration-200 ease-out group-hover:scale-105 group-active:scale-90 group-focus-visible:ring-2 group-focus-visible:ring-[#f5d77f] group-focus-visible:ring-offset-1 group-focus-visible:ring-offset-[#060a14] ${
+                            isDone
+                              ? 'bg-gradient-to-br from-[#f5d77f] to-[#d4af37] border-[#fff1b8] text-[#060a14] shadow-[0_0_10px_rgba(212,175,55,0.45)] scale-100'
+                              : isPriority
+                                ? 'bg-[#04070f] border-[#f5d77f]/80 group-hover:border-[#fff1b8]'
+                                : 'bg-[#04070f] border-[#d4af37]/50 group-hover:border-[#f5d77f]'
                           }`}
-                        />
+                        >
+                          <Check
+                            className={`w-3 h-3 stroke-[3] transition-all duration-200 ease-out ${
+                              isDone ? 'opacity-100 scale-100' : 'opacity-0 scale-50'
+                            }`}
+                          />
+                        </span>
                       </span>
-                    </span>
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] leading-snug">
-                        <span className={`font-mono tabular-nums font-semibold ${timeColorClass}`}>
-                          {pillar.time}
-                        </span>
-                        <span className={`font-semibold ${titleColorClass}`}>
-                          {pillar.title}
-                        </span>
-                        {isPriority && priorityPillar && (
-                          <span
-                            className={`px-1.5 py-[1px] rounded border text-[9px] font-mono font-bold uppercase tracking-wider ${badgeColorClass}`}
-                          >
-                            {priorityPillar.label}
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] leading-snug">
+                          <span className={`font-mono tabular-nums font-semibold ${timeColorClass}`}>
+                            {pillar.time}
                           </span>
+                          <span className={`font-semibold ${titleColorClass}`}>
+                            {pillar.title}
+                          </span>
+                          {isPriority && priorityPillar && (
+                            <span
+                              className={`px-1.5 py-[1px] rounded border text-[9px] font-mono font-bold uppercase tracking-wider ${badgeColorClass}`}
+                            >
+                              {priorityPillar.label}
+                            </span>
+                          )}
+                          {resolvedStep?.isMicroMode && !isDone && (
+                            <span className="px-1.5 py-[1px] rounded border border-sky-400/50 bg-sky-950/60 text-sky-200 text-[9px] font-mono">
+                              микро-шаг
+                            </span>
+                          )}
+                        </div>
+                        <p
+                          className={`text-[10.5px] leading-snug mt-0.5 ${
+                            isDone
+                              ? 'text-slate-400 line-through'
+                              : isPriority
+                                ? 'text-slate-100'
+                                : 'text-slate-300'
+                          }`}
+                        >
+                          {microActionText}
+                        </p>
+                        {resolvedStep?.reason && (
+                          <p className="text-[9.5px] text-slate-400/95 leading-snug mt-0.5">
+                            ↳ {resolvedStep.reason}
+                          </p>
                         )}
                       </div>
-                      <p
-                        className={`text-[10px] leading-snug mt-0.5 ${
-                          isDone
-                            ? 'text-slate-400 line-through'
-                            : isPriority
-                              ? 'text-slate-200'
-                              : 'text-slate-400'
-                        }`}
-                      >
-                        {microActionText}
-                      </p>
-                    </div>
-                  </button>
+                    </button>
 
-                  <div className="flex items-center gap-1 shrink-0 self-center">
-                    {isDone && (
+                    <div className="flex items-center gap-1 shrink-0 self-start pt-0.5">
+                      {isDone && (
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadSinglePillarIcs(pillar.id)}
+                          className={`min-h-[26px] px-1.5 rounded border text-[10px] font-medium flex items-center gap-1 whitespace-nowrap transition-all active:scale-95 ${
+                            singleIcsDownloadedId === pillar.id
+                              ? 'bg-emerald-500/30 border-emerald-300 text-emerald-100'
+                              : 'bg-emerald-950/50 border-emerald-500/45 text-emerald-200 hover:border-emerald-300'
+                          }`}
+                          title={`Скачать .ics на сегодня с пометкой [ВЫПОЛНЕНО] для «${pillar.title}»`}
+                        >
+                          {singleIcsDownloadedId === pillar.id ? (
+                            <Check className="w-3 h-3 shrink-0" />
+                          ) : (
+                            <CalendarPlus className="w-3 h-3 shrink-0" />
+                          )}
+                          <span>
+                            {singleIcsDownloadedId === pillar.id ? 'Скачано' : '.ics ✓'}
+                          </span>
+                        </button>
+                      )}
+
+                      {pillar.tab && (
+                        <button
+                          type="button"
+                          onClick={() => onSelectTab(pillar.tab!)}
+                          className={`${
+                            priorityTone === 'gold'
+                              ? 'btn-3d-gold'
+                              : 'btn-3d-navy text-[#f5d77f]'
+                          } min-h-[26px] px-2 rounded text-[10px] flex items-center gap-1 whitespace-nowrap shrink-0`}
+                          title={`Перейти во вкладку «${pillar.tabLabel}»`}
+                        >
+                          <span>{pillar.tabLabel}</span>
+                          <ArrowRight className="w-3 h-3 shrink-0" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Compact adaptive controls: Another Variant, Micro-Step Breakdown, Artifact URL */}
+                  <div className="pl-7 flex flex-wrap items-center gap-1.5">
+                    {!isDone && resolvedStep && resolvedStep.totalVariants > 1 && (
                       <button
                         type="button"
-                        onClick={() => handleDownloadSinglePillarIcs(pillar.id)}
-                        className={`min-h-[28px] px-1.5 rounded border text-[10px] font-medium flex items-center gap-1 whitespace-nowrap transition-all active:scale-95 ${
-                          singleIcsDownloadedId === pillar.id
-                            ? 'bg-emerald-500/30 border-emerald-300 text-emerald-100'
-                            : 'bg-emerald-950/50 border-emerald-500/45 text-emerald-200 hover:border-emerald-300'
-                        }`}
-                        title={`Скачать обновлённый .ics с пометкой [ВЫПОЛНЕНО] для «${pillar.title}»`}
+                        onClick={() => handleCyclePillarVariant(pillar.id)}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-slate-700/80 bg-[#060a14]/90 text-[9.5px] text-slate-300 hover:border-[#d4af37]/60 hover:text-[#f5d77f] transition-colors"
+                        title={`Другой прагматичный вариант (${resolvedStep.variantIndex + 1}/${resolvedStep.totalVariants})`}
                       >
-                        {singleIcsDownloadedId === pillar.id ? (
-                          <Check className="w-3 h-3 shrink-0" />
-                        ) : (
-                          <CalendarPlus className="w-3 h-3 shrink-0" />
-                        )}
-                        <span>
-                          {singleIcsDownloadedId === pillar.id ? 'Скачано' : '.ics ✓'}
-                        </span>
+                        <RefreshCw className="w-2.5 h-2.5 shrink-0" />
+                        <span>Другой вариант</span>
                       </button>
                     )}
 
-                    {pillar.tab && (
+                    {!isDone && resolvedStep?.microVersion && !resolvedStep.isCustomOverride && (
                       <button
                         type="button"
-                        onClick={() => onSelectTab(pillar.tab!)}
-                        className={`${
-                          priorityTone === 'gold'
-                            ? 'btn-3d-gold'
-                            : 'btn-3d-navy text-[#f5d77f]'
-                        } min-h-[28px] px-2 rounded text-[10px] flex items-center gap-1 whitespace-nowrap shrink-0`}
-                        title={`Перейти во вкладку «${pillar.tabLabel}»`}
+                        onClick={() => handleTogglePillarMicro(pillar.id)}
+                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[9.5px] transition-colors ${
+                          resolvedStep.isMicroMode
+                            ? 'bg-sky-950/65 border-sky-400/60 text-sky-200'
+                            : resolvedStep.stalling
+                              ? 'bg-amber-950/50 border-amber-400/50 text-amber-200 hover:border-amber-300'
+                              : 'bg-[#060a14]/90 border-slate-700/80 text-slate-300 hover:border-sky-400/60 hover:text-sky-200'
+                        }`}
+                        title={
+                          resolvedStep.isMicroMode
+                            ? 'Вернуть полный шаг'
+                            : 'Если шаг буксует — разбить на посильное 5–10 мин микро-действие'
+                        }
                       >
-                        <span>{pillar.tabLabel}</span>
-                        <ArrowRight className="w-3 h-3 shrink-0" />
+                        <Minimize2 className="w-2.5 h-2.5 shrink-0" />
+                        <span>{resolvedStep.isMicroMode ? 'Полный шаг' : 'Микро-шаг'}</span>
                       </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => handleOpenArtifactEditor(pillar.id)}
+                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[9.5px] transition-colors ${
+                        pillarArtifactUrl || isEditingThisArtifact
+                          ? 'bg-sky-950/60 border-sky-400/60 text-sky-200'
+                          : 'bg-[#060a14]/90 border-slate-700/80 text-slate-400 hover:border-sky-400/50 hover:text-sky-200'
+                      }`}
+                      title="Прикрепить ссылку-артефакт (GitHub, документ) как доказательство шага"
+                    >
+                      <Link2 className="w-2.5 h-2.5 shrink-0" />
+                      <span>{pillarArtifactUrl ? 'Изменить ссылку' : '+ Ссылка'}</span>
+                    </button>
+
+                    {pillarArtifactUrl && (
+                      <a
+                        href={pillarArtifactUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-950/55 border border-emerald-500/45 text-[9.5px] text-emerald-200 hover:border-emerald-300 hover:text-white transition-colors max-w-[190px]"
+                      >
+                        <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                        <span className="truncate">{formatArtifactLabel(pillarArtifactUrl)}</span>
+                      </a>
                     )}
                   </div>
+
+                  {isEditingThisArtifact && (
+                    <div className="pl-7 space-y-1 pt-1 border-t border-slate-800/70">
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="url"
+                          value={artifactUrlDraft}
+                          onChange={(e) => {
+                            setArtifactUrlDraft(e.target.value);
+                            setArtifactUrlError(null);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleSaveArtifactForTarget(pillar.id);
+                            }
+                          }}
+                          placeholder="https://github.com/... или ссылка на документ"
+                          aria-label={`Ссылка-артефакт для ${pillar.title}`}
+                          className="flex-1 min-w-0 min-h-[28px] rounded bg-[#04070f] border border-sky-500/50 px-2 py-0.5 text-[10px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-300"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleSaveArtifactForTarget(pillar.id)}
+                          className="btn-3d-gold min-h-[28px] px-2 rounded text-[10px] shrink-0"
+                        >
+                          Ок
+                        </button>
+                      </div>
+                      {artifactUrlError && (
+                        <div className="text-[10px] text-rose-300">{artifactUrlError}</div>
+                      )}
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -1819,7 +2250,9 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
                         isActiveSlot ? 'text-slate-200' : 'text-slate-400'
                       }`}
                     >
-                      {slot.hint}
+                      {slot.id === 'wake_body'
+                        ? adaptivePillars.body_discipline?.text || slot.hint
+                        : slot.hint}
                     </p>
                   </div>
 

@@ -1,4 +1,4 @@
-import type { EventLogEntry, FoodEntry, TabId } from '../types/rpg';
+import type { EventLogEntry, FoodEntry, SleepLogEntry, TabId } from '../types/rpg';
 
 export interface DailyPillarItem {
   id: 'body_discipline' | 'english_it' | 'vibe_coding' | 'finance_income';
@@ -18,7 +18,7 @@ export const DAILY_PILLARS: DailyPillarItem[] = [
     startMinutes: 7 * 60 + 30,
     durationMinutes: 25,
     title: 'Тело · Дисциплина',
-    task: 'Планка 60с / 20 отжиманий + фиксация',
+    task: 'Утренний блок тела по целям дня + фиксация',
     tab: 'trainer_food',
     tabLabel: 'Тренер',
   },
@@ -28,7 +28,7 @@ export const DAILY_PILLARS: DailyPillarItem[] = [
     startMinutes: 10 * 60,
     durationMinutes: 30,
     title: 'Английский · IT',
-    task: '10 терминов + 5 мин пересказа вслух',
+    task: 'Прикладной блок English A2→B1 / чтение источника',
     tab: 'profession_books',
     tabLabel: 'Книги',
   },
@@ -38,7 +38,7 @@ export const DAILY_PILLARS: DailyPillarItem[] = [
     startMinutes: 12 * 60,
     durationMinutes: 45,
     title: 'Вайб-кодинг · Продукт',
-    task: '1 микро-фича / коммит в "Жадных Играх"',
+    task: '1 задача по отстающей ветке AI / коммит со ссылкой',
   },
   {
     id: 'finance_income',
@@ -46,7 +46,7 @@ export const DAILY_PILLARS: DailyPillarItem[] = [
     startMinutes: 15 * 60,
     durationMinutes: 30,
     title: 'Финансы · Доход',
-    task: '1 целевое действие на выручку / закрытие долга',
+    task: '1 целевое действие на выручку / воронку / долг',
     tab: 'finance',
     tabLabel: 'Финансы',
   },
@@ -144,9 +144,70 @@ export function saveDailySleep(dateKey: string, hours: number): boolean {
   }
 }
 
+export function getSleepLogStorageKey(dateKey: string): string {
+  return `rpg_os_sleep_log_${dateKey}`;
+}
+
+export function loadDailySleepLog(dateKey: string): SleepLogEntry | null {
+  try {
+    const raw = localStorage.getItem(getSleepLogStorageKey(dateKey));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SleepLogEntry>;
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      typeof parsed.bedtime === 'string' &&
+      /^([01]\d|2[0-3]):([0-5]\d)$/.test(parsed.bedtime) &&
+      typeof parsed.wakeTime === 'string' &&
+      /^([01]\d|2[0-3]):([0-5]\d)$/.test(parsed.wakeTime) &&
+      typeof parsed.hours === 'number' &&
+      Number.isFinite(parsed.hours) &&
+      parsed.hours > 0 &&
+      parsed.hours <= 16
+    ) {
+      return {
+        bedtime: parsed.bedtime,
+        wakeTime: parsed.wakeTime,
+        hours: Number(parsed.hours.toFixed(1)),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveDailySleepLog(dateKey: string, entry: SleepLogEntry): boolean {
+  const hoursSaved = saveDailySleep(dateKey, entry.hours);
+  try {
+    if (
+      !entry ||
+      !/^([01]\d|2[0-3]):([0-5]\d)$/.test(entry.bedtime) ||
+      !/^([01]\d|2[0-3]):([0-5]\d)$/.test(entry.wakeTime) ||
+      !Number.isFinite(entry.hours) ||
+      entry.hours <= 0 ||
+      entry.hours > 16
+    ) {
+      return hoursSaved;
+    }
+    localStorage.setItem(
+      getSleepLogStorageKey(dateKey),
+      JSON.stringify({
+        bedtime: entry.bedtime,
+        wakeTime: entry.wakeTime,
+        hours: Number(entry.hours.toFixed(1)),
+      })
+    );
+    return hoursSaved;
+  } catch {
+    return false;
+  }
+}
+
 export interface MainStepState {
   text: string;
   completed: boolean;
+  artifactUrl?: string;
 }
 
 export const DEFAULT_MAIN_STEP_TEXT = '1 ключевое действие на выручку или продукт «Жадные Игры»';
@@ -169,9 +230,14 @@ export function loadMainStep(dateKey: string): MainStepState {
           typeof obj.text === 'string' && obj.text.trim().length > 0
             ? obj.text.trim()
             : DEFAULT_MAIN_STEP_TEXT;
+        const artifactUrl =
+          typeof obj.artifactUrl === 'string' && obj.artifactUrl.trim().length > 0
+            ? obj.artifactUrl.trim()
+            : undefined;
         return {
           text,
           completed: Boolean(obj.completed),
+          ...(artifactUrl ? { artifactUrl } : {}),
         };
       }
       if (typeof parsed === 'string' && parsed.trim().length > 0) {
@@ -197,6 +263,7 @@ export function saveMainStep(
     const cleaned: MainStepState = {
       text: data.text.trim().length > 0 ? data.text.trim() : DEFAULT_MAIN_STEP_TEXT,
       completed: Boolean(data.completed),
+      ...(data.artifactUrl?.trim() ? { artifactUrl: data.artifactUrl.trim() } : {}),
     };
     localStorage.setItem(getMainStepStorageKey(dateKey), JSON.stringify(cleaned));
     if (!options?.silent) {
@@ -461,13 +528,17 @@ function formatIcsUtcStamp(date: Date): string {
 export interface BuildPillarsIcsOptions {
   completedMap?: Record<string, boolean>;
   customTasks?: Record<string, string>;
+  resolvedTasks?: Partial<Record<DailyPillarItem['id'], string>>;
+  resolvedReasons?: Partial<Record<DailyPillarItem['id'], string>>;
+  artifactUrls?: Partial<Record<DailyPillarItem['id'], string>>;
   mainStep?: MainStepState;
   onlyPillarId?: DailyPillarItem['id'];
 }
 
 /**
- * Generates an RFC 5545 compliant iCalendar (.ics) file for 4 Pillars (or a single pillar).
- * Completed items include [ВЫПОЛНЕНО] in both SUMMARY and DESCRIPTION for calendar sync.
+ * Generates an RFC 5545 compliant iCalendar (.ics) file for today's 4 Pillars (or a single pillar).
+ * Exports concrete date-scoped events (without infinite RRULE:FREQ=DAILY) so each day's
+ * adaptive goals/steps are never frozen in a Groundhog Day loop in Google Calendar.
  */
 export function buildPillarsIcsContent(
   now: Date = new Date(),
@@ -483,8 +554,6 @@ export function buildPillarsIcsContent(
     ? DAILY_PILLARS.filter((p) => p.id === options.onlyPillarId)
     : DAILY_PILLARS;
 
-  const isSingleSnapshot = Boolean(options?.onlyPillarId);
-
   const lines: string[] = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
@@ -498,7 +567,10 @@ export function buildPillarsIcsContent(
     const dtStart = formatIcsLocalDateTime(now, pillar.startMinutes);
     const dtEnd = formatIcsLocalDateTime(now, pillar.startMinutes + pillar.durationMinutes);
     const isDone = Boolean(completedToday[pillar.id]);
-    const microAction = getPillarMicroAction(pillar, customTasks);
+    const microAction =
+      options?.resolvedTasks?.[pillar.id]?.trim() || getPillarMicroAction(pillar, customTasks);
+    const reasonLine = options?.resolvedReasons?.[pillar.id]?.trim();
+    const artifactUrl = options?.artifactUrls?.[pillar.id]?.trim();
 
     const summary = isDone
       ? `[ВЫПОЛНЕНО] 4 Столпа · ${pillar.title}`
@@ -507,15 +579,17 @@ export function buildPillarsIcsContent(
     const statusLine = isDone ? '[ВЫПОЛНЕНО]' : 'В плане на сегодня';
     const descriptionParts = [
       isDone ? `[ВЫПОЛНЕНО] ${microAction}` : microAction,
+      reasonLine ? `Почему сегодня: ${reasonLine}` : null,
+      artifactUrl ? `Артефакт: ${artifactUrl}` : null,
       `Статус (${dateKey}): ${statusLine}`,
-      `Главный шаг дня: ${mainStep.completed ? '[ВЫПОЛНЕНО] ' : ''}${mainStep.text}`,
+      `Главный шаг дня: ${mainStep.completed ? '[ВЫПОЛНЕНО] ' : ''}${mainStep.text}${
+        mainStep.artifactUrl ? ` (${mainStep.artifactUrl})` : ''
+      }`,
       'Жадные Игры — RPG OS',
-    ];
+    ].filter(Boolean) as string[];
     const description = descriptionParts.join('\n');
 
-    const uid = isSingleSnapshot
-      ? `greedy-games-pillar-${pillar.id}-${dateKey}@rpg-os.local`
-      : `greedy-games-pillar-${pillar.id}@rpg-os.local`;
+    const uid = `greedy-games-pillar-${pillar.id}-${dateKey}@rpg-os.local`;
 
     lines.push(
       'BEGIN:VEVENT',
@@ -524,7 +598,6 @@ export function buildPillarsIcsContent(
       `DTSTAMP:${dtStamp}`,
       `DTSTART:${dtStart}`,
       `DTEND:${dtEnd}`,
-      ...(isSingleSnapshot ? [] : ['RRULE:FREQ=DAILY']),
       `SUMMARY:${escapeIcsText(summary)}`,
       `DESCRIPTION:${escapeIcsText(description)}`,
       'STATUS:CONFIRMED',
@@ -569,7 +642,8 @@ export function downloadSinglePillarIcs(
   pillarId: DailyPillarItem['id'],
   completedMap?: Record<string, boolean>,
   customTasks?: Record<string, string>,
-  mainStep?: MainStepState
+  mainStep?: MainStepState,
+  extra?: Pick<BuildPillarsIcsOptions, 'resolvedTasks' | 'resolvedReasons' | 'artifactUrls'>
 ): string {
   const now = new Date();
   const dateKey = getLocalDateKey(now);
@@ -580,6 +654,9 @@ export function downloadSinglePillarIcs(
     completedMap: resolvedCompleted,
     customTasks,
     mainStep,
+    resolvedTasks: extra?.resolvedTasks,
+    resolvedReasons: extra?.resolvedReasons,
+    artifactUrls: extra?.artifactUrls,
     onlyPillarId: pillarId,
   });
   return triggerIcsDownload(filename, content);
@@ -589,12 +666,24 @@ export function buildDailyPlanReportText(params: {
   dateKey: string;
   completedMap: Record<string, boolean>;
   customTasks?: Record<string, string>;
+  resolvedTasks?: Partial<Record<DailyPillarItem['id'], string>>;
+  artifactUrls?: Partial<Record<DailyPillarItem['id'], string>>;
   mainStep: MainStepState;
   foodLog?: FoodEntry[];
   totalXp?: number;
   level?: number;
 }): string {
-  const { dateKey, completedMap, customTasks, mainStep, foodLog = [], totalXp, level } = params;
+  const {
+    dateKey,
+    completedMap,
+    customTasks,
+    resolvedTasks,
+    artifactUrls,
+    mainStep,
+    foodLog = [],
+    totalXp,
+    level,
+  } = params;
   const doneCount = DAILY_PILLARS.filter((p) => Boolean(completedMap[p.id])).length;
 
   const [yyyy, mm, dd] = dateKey.split('-');
@@ -602,8 +691,11 @@ export function buildDailyPlanReportText(params: {
 
   const pillarLines = DAILY_PILLARS.map((p) => {
     const isDone = Boolean(completedMap[p.id]);
-    const action = getPillarMicroAction(p, customTasks);
-    return `${isDone ? '[ВЫПОЛНЕНО]' : '[В ПЛАНЕ]'} ${p.time} · ${p.title} — ${action}`;
+    const action = resolvedTasks?.[p.id]?.trim() || getPillarMicroAction(p, customTasks);
+    const art = artifactUrls?.[p.id]?.trim();
+    return `${isDone ? '[ВЫПОЛНЕНО]' : '[В ПЛАНЕ]'} ${p.time} · ${p.title} — ${action}${
+      art ? ` · Артефакт: ${art}` : ''
+    }`;
   });
 
   const todayFoods = foodLog.filter((f) => !f.isoDate || f.isoDate === dateKey);
@@ -619,7 +711,9 @@ export function buildDailyPlanReportText(params: {
 
   const lines: string[] = [
     `ОТЧЁТ ДНЯ · ЖАДНЫЕ ИГРЫ — RPG OS (${readableDate})`,
-    `Главный шаг дня: ${mainStep.completed ? '[ВЫПОЛНЕНО]' : '[В ПЛАНЕ]'} ${mainStep.text}`,
+    `Главный шаг дня: ${mainStep.completed ? '[ВЫПОЛНЕНО]' : '[В ПЛАНЕ]'} ${mainStep.text}${
+      mainStep.artifactUrl ? ` · Артефакт: ${mainStep.artifactUrl}` : ''
+    }`,
     `4 Столпа · Минимум дня (${doneCount}/${DAILY_PILLARS.length}):`,
     ...pillarLines,
   ];
