@@ -18,9 +18,13 @@ const IDB_NAME = 'greedy_games_rpg_os_db';
 const IDB_VERSION = 2;
 const IDB_STORE = 'kv';
 const IDB_PLAYER_STATE_KEY = 'player_state';
+const IDB_LATEST_GOOD_BACKUP_KEY = 'player_state_latest_good';
 const IDB_BACKUP_STATE_KEY = 'player_state_prev_backup';
 const IDB_SCHEMA_META_KEY = 'schema_meta';
 const IDB_RECOVERY_RAW_KEY = 'recovery_raw';
+
+const EMERGENCY_MIRROR_KEY = 'greedy_games_rpg_os_emergency_mirror_v1';
+const EMERGENCY_MIRROR_MAX_CHARS = 450_000;
 
 const LEGACY_FOOD_LOG_MIRROR_KEY = 'rpg_os_food_log_v1';
 const LEGACY_RECOVERY_KEY = `${STORAGE_KEY}_recovery`;
@@ -30,7 +34,7 @@ let cachedDbPromise: Promise<IDBDatabase | null> | null = null;
 let memoryFallbackState: PlayerState | null = null;
 let lastBackupSchemaVersion: number | null = null;
 let activeWritePromise: Promise<StateWriteResult> | null = null;
-let queuedWriteState: PlayerState | null = null;
+let queuedWriteTask: { state: PlayerState; allowStarterReset: boolean } | null = null;
 let queuedWaiters: Array<(res: StateWriteResult) => void> = [];
 
 function isIndexedDbSupported(): boolean {
@@ -84,11 +88,95 @@ function openAppDatabase(): Promise<IDBDatabase | null> {
 export interface StateWriteResult {
   ok: boolean;
   backend: 'indexeddb' | 'memory';
+  blockedStarterOverwrite?: boolean;
   error?: string;
+}
+
+export interface LocalRecoverySnapshot {
+  source: 'idb_primary' | 'idb_latest_good' | 'idb_prev_backup' | 'emergency_mirror';
+  label: string;
+  state: PlayerState;
 }
 
 function isValidPlayerStateObject(val: unknown): val is PlayerState {
   return Boolean(val && typeof val === 'object' && 'owner' in (val as Record<string, unknown>));
+}
+
+export function isLikelyEmptyDefaultState(st: Partial<PlayerState> | null | undefined): boolean {
+  if (!st || typeof st !== 'object') return true;
+  const xp = typeof st.totalXp === 'number' ? st.totalXp : 0;
+  const foods = Array.isArray(st.foodLog) ? st.foodLog.length : 0;
+  const events = Array.isArray(st.eventLog) ? st.eventLog.length : 0;
+  const quickCount = Array.isArray(st.quickActionLog) ? st.quickActionLog.length : 0;
+  const sleepLogs = st.sleepLogByDate ? Object.keys(st.sleepLogByDate).length : 0;
+  const favs = Array.isArray(st.aiHqFavorites) ? st.aiHqFavorites.length : 0;
+  const habitCheckins = Array.isArray(st.habits)
+    ? st.habits.reduce(
+        (s, h) => s + (Array.isArray(h.completedDates) ? h.completedDates.length : 0),
+        0
+      )
+    : 0;
+  const completedPillarsCount = st.dailyPillarsByDate
+    ? Object.values(st.dailyPillarsByDate).reduce(
+        (acc, dayMap) => acc + Object.values(dayMap ?? {}).filter(Boolean).length,
+        0
+      )
+    : 0;
+
+  return (
+    xp <= 120 &&
+    foods === 0 &&
+    events <= 4 &&
+    quickCount === 0 &&
+    sleepLogs === 0 &&
+    favs === 0 &&
+    habitCheckins === 0 &&
+    completedPillarsCount === 0
+  );
+}
+
+/**
+ * Strips heavy base64 images ONLY for the compact emergency fallback mirror in localStorage.
+ * Main IndexedDB storage keeps full data untouched (no 5 MB limit).
+ */
+function buildCompactEmergencyMirror(state: PlayerState): PlayerState {
+  return {
+    ...state,
+    foodLog: Array.isArray(state.foodLog)
+      ? state.foodLog.map(({ photoDataUrl: _p, ...rest }) => rest)
+      : [],
+    inventory: Array.isArray(state.inventory)
+      ? state.inventory.map(({ photoDataUrl: _p, ...rest }) => rest)
+      : [],
+    weightHistory: Array.isArray(state.weightHistory)
+      ? state.weightHistory.map(({ photoDataUrl: _p, ...rest }) => rest)
+      : [],
+  };
+}
+
+function writeEmergencyMirrorSafely(state: PlayerState): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    const compact = buildCompactEmergencyMirror(state);
+    const json = JSON.stringify(compact);
+    if (json.length <= EMERGENCY_MIRROR_MAX_CHARS) {
+      localStorage.setItem(EMERGENCY_MIRROR_KEY, json);
+    }
+  } catch {
+    // Emergency mirror is strictly best-effort; never interrupt IndexedDB saves
+  }
+}
+
+export function readEmergencyMirrorSnapshot(): PlayerState | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(EMERGENCY_MIRROR_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    return isValidPlayerStateObject(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
 }
 
 function readKeyFromDb(db: IDBDatabase, key: string): Promise<unknown> {
@@ -104,34 +192,70 @@ function readKeyFromDb(db: IDBDatabase, key: string): Promise<unknown> {
   });
 }
 
-export async function readPlayerStateFromIdb(): Promise<PlayerState | null> {
+export async function readAllLocalRecoverySnapshots(): Promise<LocalRecoverySnapshot[]> {
+  const snapshots: LocalRecoverySnapshot[] = [];
   const db = await openAppDatabase();
-  if (!db) {
+  if (db) {
+    const [primary, latestGood, prevBackup] = await Promise.all([
+      readKeyFromDb(db, IDB_PLAYER_STATE_KEY),
+      readKeyFromDb(db, IDB_LATEST_GOOD_BACKUP_KEY),
+      readKeyFromDb(db, IDB_BACKUP_STATE_KEY),
+    ]);
+    if (isValidPlayerStateObject(primary)) {
+      snapshots.push({ source: 'idb_primary', label: 'IndexedDB (основная база)', state: primary });
+    }
+    if (isValidPlayerStateObject(latestGood)) {
+      snapshots.push({
+        source: 'idb_latest_good',
+        label: 'IndexedDB (резервный снимок)',
+        state: latestGood,
+      });
+    }
+    if (isValidPlayerStateObject(prevBackup)) {
+      snapshots.push({
+        source: 'idb_prev_backup',
+        label: 'IndexedDB (архив до обновления)',
+        state: prevBackup,
+      });
+    }
+  }
+
+  const mirror = readEmergencyMirrorSnapshot();
+  if (mirror) {
+    snapshots.push({
+      source: 'emergency_mirror',
+      label: 'Аварийное текстовое зеркало',
+      state: mirror,
+    });
+  }
+
+  return snapshots;
+}
+
+export async function readPlayerStateFromIdb(): Promise<PlayerState | null> {
+  const snapshots = await readAllLocalRecoverySnapshots();
+  if (snapshots.length === 0) {
     return memoryFallbackState;
   }
 
-  const primary = await readKeyFromDb(db, IDB_PLAYER_STATE_KEY);
-  if (isValidPlayerStateObject(primary)) {
-    lastBackupSchemaVersion = typeof primary.version === 'number' ? primary.version : 1;
-    memoryFallbackState = primary;
-    return primary;
-  }
-
-  // Fallback to automatic pre-upgrade backup slot inside IndexedDB if primary key is missing/corrupt
-  const backup = await readKeyFromDb(db, IDB_BACKUP_STATE_KEY);
-  if (isValidPlayerStateObject(backup)) {
-    lastBackupSchemaVersion = typeof backup.version === 'number' ? backup.version : 1;
-    memoryFallbackState = backup;
-    return backup;
-  }
-
-  return memoryFallbackState;
+  // Prefer the first non-empty snapshot so an accidental empty primary never shadows real user data
+  const bestNonEmpty = snapshots.find((s) => !isLikelyEmptyDefaultState(s.state));
+  const chosen = bestNonEmpty ?? snapshots[0];
+  lastBackupSchemaVersion = typeof chosen.state.version === 'number' ? chosen.state.version : 1;
+  memoryFallbackState = chosen.state;
+  return chosen.state;
 }
 
-async function performSingleIdbWrite(state: PlayerState): Promise<StateWriteResult> {
+async function performSingleIdbWrite(
+  state: PlayerState,
+  allowStarterReset = false
+): Promise<StateWriteResult> {
   memoryFallbackState = state;
   const db = await openAppDatabase();
   if (!db) {
+    if (allowStarterReset || !isLikelyEmptyDefaultState(state)) {
+      writeEmergencyMirrorSafely(state);
+    }
     return {
       ok: true,
       backend: 'memory',
@@ -141,31 +265,45 @@ async function performSingleIdbWrite(state: PlayerState): Promise<StateWriteResu
   }
 
   const nextVersion = typeof state.version === 'number' ? state.version : 1;
-  const shouldRotateBackup =
-    lastBackupSchemaVersion === null || lastBackupSchemaVersion !== nextVersion;
+  const nextIsEmptyStarter = isLikelyEmptyDefaultState(state);
 
-  let prevSnapshotForBackup: PlayerState | null = null;
-  if (shouldRotateBackup) {
-    const existing = await readKeyFromDb(db, IDB_PLAYER_STATE_KEY);
-    if (isValidPlayerStateObject(existing)) {
-      prevSnapshotForBackup = existing;
-    }
+  // Guard: NEVER overwrite existing non-empty IndexedDB data with an empty default starter state
+  // unless user explicitly confirmed a full reset.
+  const existing = await readKeyFromDb(db, IDB_PLAYER_STATE_KEY);
+  const existingValid = isValidPlayerStateObject(existing) ? existing : null;
+  if (!allowStarterReset && nextIsEmptyStarter && existingValid && !isLikelyEmptyDefaultState(existingValid)) {
+    return {
+      ok: false,
+      backend: 'indexeddb',
+      blockedStarterOverwrite: true,
+      error: 'Защита данных: пустое стартовое состояние не перезаписало существующий прогресс в IndexedDB.',
+    };
   }
+
+  const shouldRotateBackup =
+    existingValid !== null &&
+    (lastBackupSchemaVersion === null || lastBackupSchemaVersion !== nextVersion);
 
   return new Promise<StateWriteResult>((resolve) => {
     try {
       const tx = db.transaction(IDB_STORE, 'readwrite');
       const store = tx.objectStore(IDB_STORE);
-      if (prevSnapshotForBackup) {
-        store.put(prevSnapshotForBackup, IDB_BACKUP_STATE_KEY);
+      if (shouldRotateBackup && existingValid) {
+        store.put(existingValid, IDB_BACKUP_STATE_KEY);
       }
       store.put(state, IDB_PLAYER_STATE_KEY);
+      if (!nextIsEmptyStarter || allowStarterReset) {
+        store.put(state, IDB_LATEST_GOOD_BACKUP_KEY);
+      }
       store.put(
         { schemaVersion: nextVersion, updatedAt: new Date().toISOString() },
         IDB_SCHEMA_META_KEY
       );
       tx.oncomplete = () => {
         lastBackupSchemaVersion = nextVersion;
+        if (!nextIsEmptyStarter || allowStarterReset) {
+          writeEmergencyMirrorSafely(state);
+        }
         resolve({ ok: true, backend: 'indexeddb' });
       };
       tx.onerror = () =>
@@ -194,18 +332,25 @@ async function performSingleIdbWrite(state: PlayerState): Promise<StateWriteResu
  * Serialized latest-wins IndexedDB write queue:
  * guarantees concurrent React updates can never race or let an older snapshot overwrite a newer one.
  */
-export function writePlayerStateToIdb(state: PlayerState): Promise<StateWriteResult> {
+export function writePlayerStateToIdb(
+  state: PlayerState,
+  options?: { allowStarterReset?: boolean }
+): Promise<StateWriteResult> {
+  const allowStarterReset = Boolean(options?.allowStarterReset);
   memoryFallbackState = state;
 
   if (!activeWritePromise) {
     activeWritePromise = (async () => {
-      let currentTarget: PlayerState = state;
+      let currentTarget = { state, allowStarterReset };
       let lastResult: StateWriteResult = { ok: true, backend: 'indexeddb' };
       while (true) {
-        lastResult = await performSingleIdbWrite(currentTarget);
-        if (queuedWriteState) {
-          currentTarget = queuedWriteState;
-          queuedWriteState = null;
+        lastResult = await performSingleIdbWrite(
+          currentTarget.state,
+          currentTarget.allowStarterReset
+        );
+        if (queuedWriteTask) {
+          currentTarget = queuedWriteTask;
+          queuedWriteTask = null;
           continue;
         }
         break;
@@ -221,7 +366,7 @@ export function writePlayerStateToIdb(state: PlayerState): Promise<StateWriteRes
     return activeWritePromise;
   }
 
-  queuedWriteState = state;
+  queuedWriteTask = { state, allowStarterReset };
   return new Promise<StateWriteResult>((resolve) => {
     queuedWaiters.push(resolve);
   });
@@ -231,8 +376,11 @@ export function writePlayerStateToIdb(state: PlayerState): Promise<StateWriteRes
  * Best-effort immediate write kick on pagehide / visibilitychange(hidden).
  */
 export function flushPendingIdbWrite(latestState?: PlayerState): void {
-  const target = latestState ?? queuedWriteState ?? memoryFallbackState;
+  const target = latestState ?? queuedWriteTask?.state ?? memoryFallbackState;
   if (!target) return;
+  if (!isLikelyEmptyDefaultState(target)) {
+    writeEmergencyMirrorSafely(target);
+  }
   void writePlayerStateToIdb(target);
 }
 

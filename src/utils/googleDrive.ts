@@ -8,6 +8,7 @@ import {
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
 import type {
+  AiHqFavoriteItem,
   BookItem,
   DeferredTaskItem,
   EventLogEntry,
@@ -755,6 +756,7 @@ function mergeFoodLogs(localList: FoodEntry[], cloudList: FoodEntry[]): FoodEntr
         result[existingIdx] = {
           ...existing,
           isoDate: existing.isoDate || item.isoDate,
+          recordedAt: existing.recordedAt || item.recordedAt,
           timestamp: existing.timestamp?.trim() ? existing.timestamp : item.timestamp,
           name: existing.name?.trim() ? existing.name : item.name,
           coachNote: existing.coachNote?.trim() ? existing.coachNote : item.coachNote,
@@ -946,10 +948,27 @@ function isLikelyFreshStarterState(st: Partial<PlayerState>): boolean {
   const foods = Array.isArray(st.foodLog) ? st.foodLog.length : 0;
   const events = Array.isArray(st.eventLog) ? st.eventLog.length : 0;
   const quickCount = Array.isArray(st.quickActionLog) ? st.quickActionLog.length : 0;
+  const sleepLogs = st.sleepLogByDate ? Object.keys(st.sleepLogByDate).length : 0;
+  const favs = Array.isArray(st.aiHqFavorites) ? st.aiHqFavorites.length : 0;
   const habitCheckins = Array.isArray(st.habits)
     ? st.habits.reduce((s, h) => s + (Array.isArray(h.completedDates) ? h.completedDates.length : 0), 0)
     : 0;
-  return xp <= 120 && foods <= 1 && events <= 4 && quickCount === 0 && habitCheckins === 0;
+  const completedPillars = st.dailyPillarsByDate
+    ? Object.values(st.dailyPillarsByDate).reduce(
+        (acc, dayMap) => acc + Object.values(dayMap ?? {}).filter(Boolean).length,
+        0
+      )
+    : 0;
+  return (
+    xp <= 120 &&
+    foods === 0 &&
+    events <= 4 &&
+    quickCount === 0 &&
+    sleepLogs === 0 &&
+    favs === 0 &&
+    habitCheckins === 0 &&
+    completedPillars === 0
+  );
 }
 
 /**
@@ -997,8 +1016,25 @@ export function deepMergePlayerStates(
     mergedDailyPillars[dk] = combined;
   }
 
-  const mergedMainStep: Record<string, { text: string; completed: boolean; artifactUrl?: string }> =
-    {};
+  const mergedDailyRecordedAtByDate: Record<string, string> = {};
+  const allRecordedDates = new Set<string>([
+    ...Object.keys(localState.dailyRecordedAtByDate ?? {}),
+    ...Object.keys(cloudState.dailyRecordedAtByDate ?? {}),
+  ]);
+  for (const dk of allRecordedDates) {
+    const a = localState.dailyRecordedAtByDate?.[dk];
+    const b = cloudState.dailyRecordedAtByDate?.[dk];
+    if (a && b) {
+      mergedDailyRecordedAtByDate[dk] = a >= b ? a : b;
+    } else if (a || b) {
+      mergedDailyRecordedAtByDate[dk] = (a ?? b)!;
+    }
+  }
+
+  const mergedMainStep: Record<
+    string,
+    { text: string; completed: boolean; artifactUrl?: string; recordedAt?: string }
+  > = {};
   const allMainStepDates = new Set<string>([
     ...Object.keys(localState.mainStepByDate ?? {}),
     ...Object.keys(cloudState.mainStepByDate ?? {}),
@@ -1014,10 +1050,17 @@ export function deepMergePlayerStates(
       const resolvedArtifact = localIsNewer
         ? (a.artifactUrl ?? b.artifactUrl)
         : (b.artifactUrl ?? a.artifactUrl);
+      const resolvedRecordedAt =
+        a.recordedAt && b.recordedAt
+          ? a.recordedAt >= b.recordedAt
+            ? a.recordedAt
+            : b.recordedAt
+          : (a.recordedAt ?? b.recordedAt);
       mergedMainStep[dk] = {
         text: customText,
         completed: Boolean(a.completed || b.completed),
         ...(resolvedArtifact ? { artifactUrl: resolvedArtifact } : {}),
+        ...(resolvedRecordedAt ? { recordedAt: resolvedRecordedAt } : {}),
       };
     } else if (a || b) {
       mergedMainStep[dk] = (a ?? b)!;
@@ -1119,6 +1162,11 @@ export function deepMergePlayerStates(
           bedtime: entry.bedtime,
           wakeTime: entry.wakeTime,
           hours: Number(entry.hours.toFixed(1)),
+          ...(typeof entry.recordedAt === 'string' && entry.recordedAt
+            ? { recordedAt: entry.recordedAt }
+            : mergedSleepLogByDate[dk]?.recordedAt
+              ? { recordedAt: mergedSleepLogByDate[dk].recordedAt }
+              : {}),
         };
         if (mergedSleepByDate[dk] === undefined) {
           mergedSleepByDate[dk] = Number(entry.hours.toFixed(1));
@@ -1305,6 +1353,11 @@ export function deepMergePlayerStates(
     secondary.taskImportanceById
   );
 
+  const mergedAiHqFavorites: AiHqFavoriteItem[] = mergeById(
+    primary.aiHqFavorites ?? [],
+    secondary.aiHqFavorites ?? []
+  ).slice(0, 50);
+
   return {
     ...primary,
     owner: {
@@ -1371,6 +1424,8 @@ export function deepMergePlayerStates(
     books: mergeBooks(localState.books ?? [], cloudState.books ?? [], localIsNewer),
     booksHonestResetDone: true,
     dailyPillarsByDate: mergedDailyPillars,
+    dailyRecordedAtByDate:
+      Object.keys(mergedDailyRecordedAtByDate).length > 0 ? mergedDailyRecordedAtByDate : undefined,
     mainStepByDate: mergedMainStep,
     pillarVariantsByDate:
       Object.keys(mergedPillarVariantsByDate).length > 0 ? mergedPillarVariantsByDate : undefined,
@@ -1400,6 +1455,7 @@ export function deepMergePlayerStates(
       Object.keys(mergedTaskImportanceById).length > 0 ? mergedTaskImportanceById : undefined,
     deferredItems: mergedDeferredItems.length > 0 ? mergedDeferredItems : undefined,
     mediaPermissions: mergedMediaPermissions,
+    aiHqFavorites: mergedAiHqFavorites.length > 0 ? mergedAiHqFavorites : undefined,
     customPillarTasks: mergedCustomPillarTasks,
     relapseControl: {
       ...primary.relapseControl,

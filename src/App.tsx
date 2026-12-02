@@ -5,6 +5,7 @@ import {
   Cloud,
   CloudDownload,
   Download,
+  RefreshCw,
   ShieldCheck,
   Volume2,
   VolumeX,
@@ -13,6 +14,7 @@ import {
 import type {
   ActionCategory,
   ActionOutcomeCard,
+  AiHqFavoriteItem,
   AutoDifficultyResult,
   AvatarMode,
   AvatarViewMode,
@@ -107,8 +109,9 @@ import { sanitizePhotoForStorage } from './utils/imageCompress';
 import {
   cleanupLegacyLocalStorageStateKeys,
   flushPendingIdbWrite,
+  isLikelyEmptyDefaultState,
+  readAllLocalRecoverySnapshots,
   readLegacyLocalStorageSnapshot,
-  readPlayerStateFromIdb,
   saveCorruptRecoveryRawToIdb,
   writePlayerStateToIdb,
   type LegacyLocalStorageSnapshot,
@@ -340,6 +343,9 @@ function mergeWithBaseState(
           bedtime: entry.bedtime,
           wakeTime: entry.wakeTime,
           hours: Number(entry.hours.toFixed(1)),
+          ...(typeof entry.recordedAt === 'string' && entry.recordedAt
+            ? { recordedAt: entry.recordedAt }
+            : {}),
         };
         if (mergedSleepByDate[dk] === undefined) {
           mergedSleepByDate[dk] = Number(entry.hours.toFixed(1));
@@ -512,6 +518,10 @@ function mergeWithBaseState(
     foodLog: mergedFoodLog,
     eventLog: finalEventLog.slice(0, 250),
     dailyPillarsByDate: pillarsByDate,
+    dailyRecordedAtByDate:
+      parsed.dailyRecordedAtByDate && typeof parsed.dailyRecordedAtByDate === 'object'
+        ? { ...parsed.dailyRecordedAtByDate }
+        : undefined,
     mainStepByDate: mergedMainStepByDate,
     pillarVariantsByDate:
       parsed.pillarVariantsByDate && typeof parsed.pillarVariantsByDate === 'object'
@@ -556,6 +566,9 @@ function mergeWithBaseState(
       ? (parsed.deferredItems.slice(0, 50) as DeferredTaskItem[])
       : undefined,
     mediaPermissions: mergedMediaPermissions,
+    aiHqFavorites: Array.isArray(parsed.aiHqFavorites)
+      ? (parsed.aiHqFavorites.slice(0, 50) as AiHqFavoriteItem[])
+      : undefined,
     customPillarTasks: mergedCustomPillarTasks,
     lastAutoDifficulty: {
       ...base.lastAutoDifficulty,
@@ -598,6 +611,11 @@ export default function App() {
   const bootPlaceholderStateRef = useRef<PlayerState>(state);
   const [idbHydrated, setIdbHydrated] = useState(false);
   const [storageWarning, setStorageWarning] = useState<string | null>(null);
+  const [restoreNotice, setRestoreNotice] = useState<{
+    kind: 'ok' | 'info' | 'err';
+    text: string;
+  } | null>(null);
+  const [isRestoringData, setIsRestoringData] = useState(false);
   const [activeTab, setActiveTab] = useState<TabId>('day_season');
   const [particles, setParticles] = useState<XpParticle[]>([]);
   const [driveAutoSyncInfo, setDriveAutoSyncInfo] = useState<DriveAutoSyncInfo>(() => ({
@@ -629,64 +647,74 @@ export default function App() {
   const latestStateRef = useRef<PlayerState>(state);
   latestStateRef.current = state;
 
-  const persistStateToIdb = useCallback(async (nextState: PlayerState) => {
-    if (storageWriteBlockedRef.current) return false;
-    const res = await writePlayerStateToIdb(nextState);
-    if (res.ok) {
-      lastPersistedStateRef.current = nextState;
-      if (res.backend === 'memory' && res.error) {
-        setStorageWarning(res.error);
+  const persistStateToIdb = useCallback(
+    async (nextState: PlayerState, options?: { allowStarterReset?: boolean }) => {
+      if (storageWriteBlockedRef.current && !options?.allowStarterReset) return false;
+      const res = await writePlayerStateToIdb(nextState, options);
+      if (res.ok) {
+        lastPersistedStateRef.current = nextState;
+        if (res.backend === 'memory' && res.error) {
+          setStorageWarning(res.error);
+        }
+        return true;
       }
-      return true;
-    }
-    setStorageWarning(
-      res.error ??
-        'Не удалось записать состояние в IndexedDB — прогресс сохранён в памяти вкладки и синхронизируется с Google Drive.'
-    );
-    return false;
-  }, []);
+      if (!res.blockedStarterOverwrite) {
+        setStorageWarning(
+          res.error ??
+            'Не удалось записать состояние в IndexedDB — прогресс сохранён в памяти вкладки и синхронизируется с Google Drive.'
+        );
+      }
+      return false;
+    },
+    []
+  );
 
-  // Primary IndexedDB boot + one-time legacy localStorage migration (Hydration Lock active until finished)
+  // Primary IndexedDB + backup snapshots boot + one-time legacy localStorage migration (Hydration Lock active until finished)
   useEffect(() => {
     if (idbBootStartedRef.current) return;
     idbBootStartedRef.current = true;
     let cancelled = false;
 
     void (async () => {
-      const [idbState, legacy] = await Promise.all([
-        readPlayerStateFromIdb(),
+      const [localSnapshots, legacy] = await Promise.all([
+        readAllLocalRecoverySnapshots(),
         Promise.resolve(readLegacyLocalStorageSnapshot()),
       ]);
       if (cancelled) return;
 
-      let hydrated: PlayerState;
+      let hydrated: PlayerState | null = null;
 
-      if (idbState) {
-        hydrated = mergeWithBaseState(idbState, true);
-        if (legacy.hadLegacyData) {
-          if (legacy.corruptRaw && !legacy.parsedState) {
-            await saveCorruptRecoveryRawToIdb(legacy.corruptRaw);
-          } else {
-            const legacyHydrated = mergeWithBaseState(legacy.parsedState ?? {}, true, {
-              legacySnapshot: legacy,
-            });
-            hydrated = mergeWithBaseState(deepMergePlayerStates(hydrated, legacyHydrated), true);
-          }
+      // Combine all non-empty local recovery snapshots (primary IDB, latest good backup, prev schema backup, emergency mirror)
+      for (const snap of localSnapshots) {
+        const candidate = mergeWithBaseState(snap.state, true);
+        if (!hydrated) {
+          hydrated = candidate;
+        } else if (!isLikelyEmptyDefaultState(candidate)) {
+          hydrated = mergeWithBaseState(deepMergePlayerStates(hydrated, candidate), true);
         }
-      } else if (legacy.hadLegacyData) {
+      }
+
+      if (legacy.hadLegacyData) {
         if (legacy.corruptRaw && !legacy.parsedState) {
           await saveCorruptRecoveryRawToIdb(legacy.corruptRaw);
-          storageWriteBlockedRef.current = true;
-          setStorageWarning(
-            'Сохранённые данные при переносе из localStorage повреждены (сырая копия сохранена в IndexedDB). Автоматическая перезапись заблокирована — восстановите бэкап из Google Drive или JSON.'
-          );
-          hydrated = mergeWithBaseState({}, true, { legacySnapshot: legacy });
+          if (!hydrated) {
+            storageWriteBlockedRef.current = true;
+            setStorageWarning(
+              'Сохранённые данные при переносе из localStorage повреждены (сырая копия сохранена в IndexedDB). Автоматическая перезапись заблокирована — нажмите «Восстановить данные» или загрузите бэкап.'
+            );
+            hydrated = mergeWithBaseState({}, true, { legacySnapshot: legacy });
+          }
         } else {
-          hydrated = mergeWithBaseState(legacy.parsedState ?? {}, true, {
+          const legacyHydrated = mergeWithBaseState(legacy.parsedState ?? {}, true, {
             legacySnapshot: legacy,
           });
+          hydrated = hydrated
+            ? mergeWithBaseState(deepMergePlayerStates(hydrated, legacyHydrated), true)
+            : legacyHydrated;
         }
-      } else {
+      }
+
+      if (!hydrated) {
         hydrated = mergeWithBaseState({}, true);
       }
 
@@ -709,7 +737,7 @@ export default function App() {
           if (writeRes.backend === 'memory' && writeRes.error) {
             setStorageWarning(writeRes.error);
           }
-        } else if (writeRes.error) {
+        } else if (writeRes.error && !writeRes.blockedStarterOverwrite) {
           setStorageWarning(writeRes.error);
         }
       }
@@ -2711,6 +2739,7 @@ export default function App() {
         minute: '2-digit',
       });
       const nowEventLabel = formatNow();
+      const nowIso = new Date().toISOString();
       const baseTs = Date.now();
 
       const createdFoodItems: FoodEntry[] = cleanEntries.map((item, idx) => {
@@ -2721,6 +2750,7 @@ export default function App() {
           id: `fd_${baseTs + idx}_${Math.random().toString(36).slice(2, 5)}`,
           timestamp: nowTimeLabel,
           isoDate: targetDateKey,
+          recordedAt: nowIso,
         };
       });
 
@@ -2974,14 +3004,20 @@ export default function App() {
   }) => {
     const dk = payload.dateKey || getTodayIso();
     const cleanUrl = normalizeArtifactUrl(payload.artifactUrl);
+    const nowIso = new Date().toISOString();
     setState((prev) => ({
       ...prev,
+      dailyRecordedAtByDate: {
+        ...(prev.dailyRecordedAtByDate ?? {}),
+        [dk]: nowIso,
+      },
       mainStepByDate: {
         ...(prev.mainStepByDate ?? {}),
         [dk]: {
           text: payload.text,
           completed: payload.completed,
           ...(cleanUrl ? { artifactUrl: cleanUrl } : {}),
+          recordedAt: nowIso,
         },
       },
       goalArtifacts: cleanUrl
@@ -2994,7 +3030,7 @@ export default function App() {
             timestamp: formatNow(),
           })
         : prev.goalArtifacts,
-      lastSavedAt: new Date().toISOString(),
+      lastSavedAt: nowIso,
     }));
   };
 
@@ -3161,30 +3197,44 @@ export default function App() {
           outcomeKind: 'quest',
           artifactUrl: cleanUrl,
           highlightText: 'Главный шаг дня (Деньги / Продукт) выполнен · Приоритет 1.2×',
-          extraUpdater: (draft) => ({
-            ...draft,
-            mainStepByDate: {
-              ...(draft.mainStepByDate ?? {}),
-              [dk]: {
-                text: payload.text,
-                completed: true,
-                ...(cleanUrl ? { artifactUrl: cleanUrl } : {}),
+          extraUpdater: (draft) => {
+            const nowIso = new Date().toISOString();
+            return {
+              ...draft,
+              dailyRecordedAtByDate: {
+                ...(draft.dailyRecordedAtByDate ?? {}),
+                [dk]: nowIso,
               },
-            },
-          }),
+              mainStepByDate: {
+                ...(draft.mainStepByDate ?? {}),
+                [dk]: {
+                  text: payload.text,
+                  completed: true,
+                  ...(cleanUrl ? { artifactUrl: cleanUrl } : {}),
+                  recordedAt: nowIso,
+                },
+              },
+            };
+          },
         }
       );
       return;
     }
 
+    const nowIso = new Date().toISOString();
     setState((prev) => ({
       ...prev,
+      dailyRecordedAtByDate: {
+        ...(prev.dailyRecordedAtByDate ?? {}),
+        [dk]: nowIso,
+      },
       mainStepByDate: {
         ...(prev.mainStepByDate ?? {}),
         [dk]: {
           text: payload.text,
           completed: false,
           ...(cleanUrl ? { artifactUrl: cleanUrl } : {}),
+          recordedAt: nowIso,
         },
       },
       eventLog: [
@@ -3198,7 +3248,7 @@ export default function App() {
         },
         ...prev.eventLog.slice(0, 249),
       ],
-      lastSavedAt: new Date().toISOString(),
+      lastSavedAt: nowIso,
     }));
   };
 
@@ -3865,15 +3915,24 @@ export default function App() {
           extraUpdater: (draft) => ({
             ...draft,
             dailyPillarsByDate: withUpdatedPillarMap(draft),
+            dailyRecordedAtByDate: {
+              ...(draft.dailyRecordedAtByDate ?? {}),
+              [dk]: new Date().toISOString(),
+            },
           }),
         }
       );
       return;
     }
 
+    const nowIso = new Date().toISOString();
     setState((prev) => ({
       ...prev,
       dailyPillarsByDate: withUpdatedPillarMap(prev),
+      dailyRecordedAtByDate: {
+        ...(prev.dailyRecordedAtByDate ?? {}),
+        [dk]: nowIso,
+      },
       eventLog: [
         {
           id: `ev_pillar_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -3885,7 +3944,7 @@ export default function App() {
         },
         ...prev.eventLog.slice(0, 249),
       ],
-      lastSavedAt: new Date().toISOString(),
+      lastSavedAt: nowIso,
     }));
   };
 
@@ -4015,12 +4074,197 @@ export default function App() {
     });
   };
 
+  const handleSaveAiHqFavorite = useCallback(
+    (payload: { role: AiHqFavoriteItem['role']; promptPreview: string; text: string }) => {
+      const cleanText = payload.text.trim();
+      if (!cleanText) return;
+      soundEngine.playClick();
+      const nowIso = new Date().toISOString();
+      const todayKey = getTodayIso();
+      const newFav: AiHqFavoriteItem = {
+        id: `ai_fav_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        role: payload.role,
+        promptPreview: payload.promptPreview.trim().slice(0, 140),
+        text: cleanText,
+        isoDate: todayKey,
+        recordedAt: nowIso,
+      };
+      setState((prev) => {
+        const next: PlayerState = {
+          ...prev,
+          aiHqFavorites: [newFav, ...(prev.aiHqFavorites ?? [])].slice(0, 50),
+          lastSavedAt: nowIso,
+        };
+        if (!storageWriteBlockedRef.current && isIdbHydratedRef.current) {
+          void persistStateToIdb(next);
+        }
+        return next;
+      });
+    },
+    [persistStateToIdb]
+  );
+
+  const handleRemoveAiHqFavorite = useCallback(
+    (favoriteId: string) => {
+      soundEngine.playClick();
+      const nowIso = new Date().toISOString();
+      setState((prev) => {
+        const next: PlayerState = {
+          ...prev,
+          aiHqFavorites: (prev.aiHqFavorites ?? []).filter((item) => item.id !== favoriteId),
+          lastSavedAt: nowIso,
+        };
+        if (!storageWriteBlockedRef.current && isIdbHydratedRef.current) {
+          void persistStateToIdb(next);
+        }
+        return next;
+      });
+    },
+    [persistStateToIdb]
+  );
+
+  const handleRestoreLatestData = useCallback(async (): Promise<{
+    ok: boolean;
+    message: string;
+  }> => {
+    if (isRestoringData) {
+      return { ok: false, message: 'Восстановление уже выполняется...' };
+    }
+    soundEngine.playClick();
+    setIsRestoringData(true);
+    setRestoreNotice(null);
+
+    try {
+      const sourcesUsed: string[] = [];
+      let merged = latestStateRef.current;
+
+      // 1. Read & merge all local recovery snapshots (IndexedDB primary, latest good, prev backup, emergency mirror)
+      const [localSnaps, legacy] = await Promise.all([
+        readAllLocalRecoverySnapshots(),
+        Promise.resolve(readLegacyLocalStorageSnapshot()),
+      ]);
+
+      for (const snap of localSnaps) {
+        const hydratedSnap = mergeWithBaseState(snap.state, false);
+        if (!isLikelyEmptyDefaultState(hydratedSnap)) {
+          merged = mergeWithBaseState(deepMergePlayerStates(merged, hydratedSnap), false);
+          sourcesUsed.push(snap.label);
+        }
+      }
+
+      if (legacy.hadLegacyData && !legacy.corruptRaw) {
+        const hydratedLegacy = mergeWithBaseState(legacy.parsedState ?? {}, false, {
+          legacySnapshot: legacy,
+        });
+        if (!isLikelyEmptyDefaultState(hydratedLegacy)) {
+          merged = mergeWithBaseState(deepMergePlayerStates(merged, hydratedLegacy), false);
+          sourcesUsed.push('legacy localStorage');
+        }
+      }
+
+      // 2. If Google Drive token is active, also pull & merge the latest canonical cloud file
+      let driveChecked = false;
+      let driveHadCloud = false;
+      const token = await getAccessToken();
+      if (token) {
+        driveChecked = true;
+        try {
+          const folder = await findBackupFolder(token);
+          if (folder) {
+            const latest = await findLatestSyncBackupInFolder(token, folder.id);
+            if (latest) {
+              const cloudText = await downloadDriveFileText(token, latest.id);
+              const cloudParsed = JSON.parse(cloudText) as Partial<PlayerState>;
+              if (cloudParsed && typeof cloudParsed === 'object' && cloudParsed.owner) {
+                const hydratedCloud = mergeWithBaseState(cloudParsed, false);
+                merged = mergeWithBaseState(deepMergePlayerStates(merged, hydratedCloud), false);
+                driveHadCloud = true;
+                sourcesUsed.push('Google Диск');
+                updateDriveSyncMeta({
+                  folderId: folder.id,
+                  folderName: folder.name,
+                  fileId: latest.id,
+                  lastFileName: latest.name,
+                  lastSyncedAt: latest.modifiedTime ?? new Date().toISOString(),
+                });
+              }
+            }
+          }
+          setInitialDriveSyncCompleted(true);
+          setDriveAutoSyncConfirmed(true);
+        } catch (driveErr) {
+          if (driveErr instanceof DriveAuthExpiredError) {
+            setDriveAutoSyncInfo((prev) => ({
+              ...prev,
+              confirmedInSession: false,
+              status: 'needs_reauth',
+              errorMessage: driveErr.message,
+            }));
+          }
+        }
+      }
+
+      storageWriteBlockedRef.current = false;
+      latestStateRef.current = merged;
+      await persistStateToIdb(merged);
+      suppressNextAutoSyncRef.current = true;
+      setState(merged);
+      setStorageWarning(null);
+
+      const todayKey = getTodayIso();
+      const foodTodayCount = merged.foodLog.filter(
+        (f) => resolveFoodEntryDateKey(f) === todayKey
+      ).length;
+      const sleepDaysCount = Object.keys(merged.sleepLogByDate ?? merged.sleepByDate ?? {}).length;
+      const pillarsTodayCount = DAILY_PILLARS.filter((p) =>
+        Boolean(merged.dailyPillarsByDate?.[todayKey]?.[p.id])
+      ).length;
+      const favsCount = (merged.aiHqFavorites ?? []).length;
+      const savedTimeLabel = merged.lastSavedAt
+        ? new Date(merged.lastSavedAt).toLocaleString('ru-RU', {
+            day: '2-digit',
+            month: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+          })
+        : formatNow();
+
+      const uniqueSources = Array.from(new Set(sourcesUsed));
+      const sourcesText =
+        uniqueSources.length > 0 ? uniqueSources.join(' + ') : 'текущий локальный снимок';
+      const driveHint = !driveChecked
+        ? ' (если данные на другом устройстве — нажмите «Обновить доступ Drive» в полосе выше)'
+        : !driveHadCloud
+          ? ' (в Google Диске файл пока пуст — локальный прогресс сохранён)'
+          : '';
+
+      const msg = `Восстановлено (${sourcesText}, снимок ${savedTimeLabel}): питание сегодня ${foodTodayCount} · всего еды ${merged.foodLog.length} · сон ${sleepDaysCount} дн. · столпы сегодня ${pillarsTodayCount}/4 · избранное AI-Штаба ${favsCount} · ${merged.totalXp} XP.${driveHint}`;
+
+      soundEngine.playLevelUp();
+      setRestoreNotice({
+        kind: uniqueSources.length > 0 ? 'ok' : 'info',
+        text: msg,
+      });
+      return { ok: true, message: msg };
+    } catch (err) {
+      soundEngine.playError();
+      const msg =
+        err instanceof Error && err.message
+          ? `Не удалось восстановить данные: ${err.message}`
+          : 'Ошибка при восстановлении данных. Локальный прогресс в памяти не затронут.';
+      setRestoreNotice({ kind: 'err', text: msg });
+      return { ok: false, message: msg };
+    } finally {
+      setIsRestoringData(false);
+    }
+  }, [isRestoringData, persistStateToIdb]);
+
   const handleResetToPointA = () => {
     soundEngine.playClick();
     const fresh = createInitialState();
     storageWriteBlockedRef.current = false;
     latestStateRef.current = fresh;
-    void persistStateToIdb(fresh);
+    void persistStateToIdb(fresh, { allowStarterReset: true });
     setState(fresh);
   };
 
@@ -4067,6 +4311,24 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={isRestoringData}
+              onClick={() => void handleRestoreLatestData()}
+              className="btn-3d-navy min-h-[38px] px-2.5 sm:px-3 rounded-lg text-xs text-emerald-200 hover:text-emerald-100 flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-60"
+              title="Принудительно подтянуть и объединить последний актуальный снимок из IndexedDB, резервной копии и Google Диска"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 text-emerald-300 ${isRestoringData ? 'animate-spin' : ''}`}
+              />
+              <span className="hidden md:inline">
+                {isRestoringData ? 'Восстанавливаем...' : 'Восстановить данные'}
+              </span>
+              <span className="md:hidden">
+                {isRestoringData ? '...' : 'Восстановить'}
+              </span>
+            </button>
+
             <button
               type="button"
               onClick={() => {
@@ -4191,6 +4453,8 @@ export default function App() {
         onImportBackup={handleImportBackup}
         onPushLocalToDrive={(opts) => pushLocalToDriveNow(latestStateRef.current, opts)}
         onAutoPullAndMerge={() => pullAndMergeFromDrive({ pushIfChanged: true, silent: false })}
+        onRestoreLatestData={handleRestoreLatestData}
+        isRestoringData={isRestoringData}
         onConfirmSessionAutoSync={handleConfirmSessionAutoSync}
         onOpenDriveSettings={() => {
           setActiveTab('goals_lore');
@@ -4201,6 +4465,33 @@ export default function App() {
           }, 60);
         }}
       />
+
+      {restoreNotice && (
+        <div
+          className={`relative z-20 border-b ${
+            restoreNotice.kind === 'err'
+              ? 'border-rose-500/50 bg-rose-950/90 text-rose-100'
+              : restoreNotice.kind === 'ok'
+                ? 'border-emerald-500/50 bg-emerald-950/90 text-emerald-100'
+                : 'border-sky-500/50 bg-sky-950/90 text-sky-100'
+          }`}
+        >
+          <div className="max-w-[1440px] mx-auto px-3 sm:px-6 py-2 flex items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 min-w-0 leading-snug">
+              <ShieldCheck className="w-4 h-4 shrink-0" />
+              <span>{restoreNotice.text}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setRestoreNotice(null)}
+              className="min-w-[30px] min-h-[30px] rounded-md bg-black/25 hover:bg-black/40 flex items-center justify-center shrink-0"
+              aria-label="Скрыть статус восстановления"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Drive Auto-Overwrite Protection Modal (Blocks accidental cloud data loss) */}
       {blockedDriveConflict && (
@@ -4352,6 +4643,8 @@ export default function App() {
                 onSetTaskImportance={handleSetTaskImportance}
                 onDeferBlindSpotItem={handleDeferBlindSpotItem}
                 onConfirmMediaPermission={handleConfirmMediaPermission}
+                onRestoreLatestData={handleRestoreLatestData}
+                isRestoringData={isRestoringData}
               />
             )}
 
@@ -4405,18 +4698,19 @@ export default function App() {
                       : todayKey;
                   const hasTimes =
                     isValidTimeHHMM(meta?.bedtime) && isValidTimeHHMM(meta?.wakeTime);
+                  const nowIso = new Date().toISOString();
                   const sleepEntry: SleepLogEntry | null = hasTimes
                     ? {
                         bedtime: meta!.bedtime!,
                         wakeTime: meta!.wakeTime!,
                         hours: exactHours,
+                        recordedAt: nowIso,
                       }
                     : null;
                   const windowLabel = sleepEntry
                     ? `${sleepEntry.bedtime} → ${sleepEntry.wakeTime}`
                     : undefined;
                   const isToday = targetDateKey === todayKey;
-                  const nowIso = new Date().toISOString();
 
                   if (!commitToLog) {
                     setState((prev) => {
@@ -4572,6 +4866,8 @@ export default function App() {
                 onPlayScanSound={() => soundEngine.playScan()}
                 onPlayErrorSound={() => soundEngine.playError()}
                 onConfirmMediaPermission={handleConfirmMediaPermission}
+                onRestoreLatestData={handleRestoreLatestData}
+                isRestoringData={isRestoringData}
                 driveAutoSyncActive={driveAutoSyncInfo.confirmedInSession}
               />
             )}
@@ -4605,7 +4901,15 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'ai_hq' && <AiHqTab state={state} />}
+            {activeTab === 'ai_hq' && (
+              <AiHqTab
+                state={state}
+                onSaveFavorite={handleSaveAiHqFavorite}
+                onRemoveFavorite={handleRemoveAiHqFavorite}
+                onRestoreLatestData={handleRestoreLatestData}
+                isRestoringData={isRestoringData}
+              />
+            )}
           </div>
         </div>
       </main>

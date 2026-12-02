@@ -46,6 +46,8 @@ interface StartupDriveSyncBannerProps {
   ) => { ok: boolean; error?: string };
   onPushLocalToDrive: (options?: { bypassGuard?: boolean }) => Promise<{ ok: boolean; error?: string }>;
   onAutoPullAndMerge: () => Promise<{ ok: boolean; error?: string }>;
+  onRestoreLatestData?: () => Promise<{ ok: boolean; message: string }>;
+  isRestoringData?: boolean;
   onConfirmSessionAutoSync: (enabled: boolean, options?: { syncNow?: boolean }) => void;
   onOpenDriveSettings: () => void;
 }
@@ -76,6 +78,8 @@ export const StartupDriveSyncBanner: React.FC<StartupDriveSyncBannerProps> = ({
   onImportBackup,
   onPushLocalToDrive,
   onAutoPullAndMerge,
+  onRestoreLatestData,
+  isRestoringData = false,
   onConfirmSessionAutoSync,
   onOpenDriveSettings,
 }) => {
@@ -303,6 +307,21 @@ export const StartupDriveSyncBanner: React.FC<StartupDriveSyncBannerProps> = ({
                       ? 'Обновить доступ Drive'
                       : 'Сверить с Drive'}
                 </span>
+              </button>
+            )}
+
+            {onRestoreLatestData && (
+              <button
+                type="button"
+                disabled={isRestoringData}
+                onClick={() => void onRestoreLatestData()}
+                className="btn-3d-navy min-h-[34px] px-2.5 rounded-md text-xs text-emerald-200 hover:text-emerald-100 flex items-center gap-1 whitespace-nowrap disabled:opacity-50"
+                title="Восстановить и объединить последний актуальный снимок из IndexedDB, резервной копии и Google Диска"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 text-emerald-300 ${isRestoringData ? 'animate-spin' : ''}`}
+                />
+                <span>{isRestoringData ? 'Восстанавливаем...' : 'Восстановить данные'}</span>
               </button>
             )}
 

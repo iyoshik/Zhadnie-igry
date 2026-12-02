@@ -124,6 +124,8 @@ interface DaySeasonTabProps {
   onSetTaskImportance?: (taskId: string, importance: TaskImportance) => void;
   onDeferBlindSpotItem?: (payload: { targetId: string; title: string; reason: string }) => void;
   onConfirmMediaPermission?: (kind: 'camera' | 'mic') => void;
+  onRestoreLatestData?: () => Promise<{ ok: boolean; message: string }>;
+  isRestoringData?: boolean;
 }
 
 const MOOD_OPTIONS: { id: MoodState; label: string; effect: string }[] = [
@@ -187,6 +189,8 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
   onSetTaskImportance,
   onDeferBlindSpotItem,
   onConfirmMediaPermission,
+  onRestoreLatestData,
+  isRestoringData = false,
 }) => {
   const [showCustomForm, setShowCustomForm] = useState(false);
   const [customTitle, setCustomTitle] = useState('');
@@ -782,9 +786,36 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
               <p className="text-xs text-slate-400">
                 Proof-of-Action (прогресс только по факту и выводу) · Старт {state.owner.startDate}
               </p>
+              <p className="text-[10px] font-mono text-emerald-300/80 mt-0.5">
+                Дата: {todayLocalKey} · Автосохранено
+                {(() => {
+                  const stampIso = state.dailyRecordedAtByDate?.[todayLocalKey] ?? state.lastSavedAt;
+                  if (!stampIso) return '';
+                  const d = new Date(stampIso);
+                  if (Number.isNaN(d.getTime())) return '';
+                  return ` (${d.toLocaleString('ru-RU', {
+                    day: '2-digit',
+                    month: '2-digit',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })})`;
+                })()}
+              </p>
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {onRestoreLatestData && (
+              <button
+                type="button"
+                disabled={isRestoringData}
+                onClick={() => void onRestoreLatestData()}
+                className="btn-3d-navy rounded-lg px-3 min-h-[40px] text-xs text-emerald-200 hover:text-emerald-100 flex items-center gap-1.5 disabled:opacity-50"
+                title="Восстановить последний актуальный снимок данных из IndexedDB / Google Диска"
+              >
+                <RotateCcw className={`w-3.5 h-3.5 text-emerald-300 ${isRestoringData ? 'animate-spin' : ''}`} />
+                <span>{isRestoringData ? 'Восстанавливаем...' : 'Восстановить данные'}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={handleSyncPillarsCalendar}

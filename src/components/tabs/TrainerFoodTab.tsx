@@ -14,6 +14,7 @@ import {
   Minus,
   Moon,
   Plus,
+  RefreshCw,
   Scale,
   Send,
   Sparkles,
@@ -122,6 +123,8 @@ interface TrainerFoodTabProps {
   onPlayScanSound: () => void;
   onPlayErrorSound: () => void;
   onConfirmMediaPermission?: (kind: 'camera' | 'mic') => void;
+  onRestoreLatestData?: () => Promise<{ ok: boolean; message: string }>;
+  isRestoringData?: boolean;
   driveAutoSyncActive?: boolean;
 }
 
@@ -224,6 +227,18 @@ function extractValidNutritionEntries(
   return entries;
 }
 
+function formatRecordedStamp(iso?: string): string | null {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toLocaleString('ru-RU', {
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
 export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
   state,
   onSetSleepHours,
@@ -240,6 +255,8 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
   onPlayScanSound,
   onPlayErrorSound,
   onConfirmMediaPermission,
+  onRestoreLatestData,
+  isRestoringData = false,
   driveAutoSyncActive = false,
 }) => {
   const [isScanningFood, setIsScanningFood] = useState(false);
@@ -992,9 +1009,13 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
               </div>
               <div className="text-[10px] text-slate-500 font-mono tabular-nums">
                 {savedSleepForSelectedDate
-                  ? `Сохранено за ${sleepDateKey}: ${savedSleepForSelectedDate.bedtime} → ${savedSleepForSelectedDate.wakeTime} (${savedSleepForSelectedDate.hours.toFixed(1)} ч)`
+                  ? `Зафиксировано за ${sleepDateKey}: ${savedSleepForSelectedDate.bedtime} → ${savedSleepForSelectedDate.wakeTime} (${savedSleepForSelectedDate.hours.toFixed(1)} ч)${
+                      formatRecordedStamp(savedSleepForSelectedDate.recordedAt)
+                        ? ` · ${formatRecordedStamp(savedSleepForSelectedDate.recordedAt)}`
+                        : ''
+                    } · Автосохранено`
                   : typeof savedHoursForSelectedDate === 'number'
-                    ? `Сохранено за ${sleepDateKey}: ${savedHoursForSelectedDate.toFixed(1)} ч`
+                    ? `Сохранено за ${sleepDateKey}: ${savedHoursForSelectedDate.toFixed(1)} ч · Автосохранено`
                     : `Активный сон дня: ${state.owner.sleepHours.toFixed(1)} ч (${state.owner.sleepWindow})`}
               </div>
             </div>
@@ -2294,22 +2315,46 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
         {/* Selected Day's Food Log (scoped strictly by isoDate — never wipes other days) */}
         <div className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-slate-300">
-              {isViewingTodayFood
-                ? `Съедено сегодня (${dayFoodLog.length})`
-                : `Рацион за ${activeFoodDate.split('-').reverse().join('.')} (${dayFoodLog.length})`}
-            </span>
-            {dayFoodLog.length > 0 && (
-              <button
-                type="button"
-                onClick={() => onClearTodayFood(activeFoodDate)}
-                className="text-xs text-slate-400 hover:text-rose-300 underline"
-              >
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-semibold text-slate-300">
                 {isViewingTodayFood
-                  ? 'Очистить сегодня'
-                  : `Очистить ${activeFoodDate.split('-').reverse().join('.')}`}
-              </button>
-            )}
+                  ? `Съедено сегодня (${dayFoodLog.length})`
+                  : `Рацион за ${activeFoodDate.split('-').reverse().join('.')} (${dayFoodLog.length})`}
+              </span>
+              <span className="text-[10px] font-mono text-emerald-300/80">
+                · Автосохранено
+                {dayFoodLog[0]?.recordedAt && formatRecordedStamp(dayFoodLog[0].recordedAt)
+                  ? ` (${formatRecordedStamp(dayFoodLog[0].recordedAt)})`
+                  : formatRecordedStamp(state.lastSavedAt)
+                    ? ` (${formatRecordedStamp(state.lastSavedAt)})`
+                    : ''}
+              </span>
+            </div>
+            <div className="flex items-center gap-2.5">
+              {onRestoreLatestData && (
+                <button
+                  type="button"
+                  disabled={isRestoringData}
+                  onClick={() => void onRestoreLatestData()}
+                  className="text-[11px] text-emerald-300 hover:text-emerald-200 inline-flex items-center gap-1 disabled:opacity-50"
+                  title="Подтянуть последний снимок питания и сна из IndexedDB / Google Диска"
+                >
+                  <RefreshCw className={`w-3 h-3 ${isRestoringData ? 'animate-spin' : ''}`} />
+                  <span>Восстановить данные</span>
+                </button>
+              )}
+              {dayFoodLog.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onClearTodayFood(activeFoodDate)}
+                  className="text-xs text-slate-400 hover:text-rose-300 underline"
+                >
+                  {isViewingTodayFood
+                    ? 'Очистить сегодня'
+                    : `Очистить ${activeFoodDate.split('-').reverse().join('.')}`}
+                </button>
+              )}
+            </div>
           </div>
 
           {availableFoodDates.length > 1 && (

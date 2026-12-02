@@ -8,13 +8,15 @@ import {
   Download,
   FileEdit,
   Loader2,
+  RefreshCw,
   Search,
   Send,
   Sparkles,
+  Star,
   Trash2,
   X,
 } from 'lucide-react';
-import type { AiAdvisorRole, PlayerState } from '../../types/rpg';
+import type { AiAdvisorRole, AiHqFavoriteItem, PlayerState } from '../../types/rpg';
 import { getLevelInfo } from '../../utils/engine';
 import {
   DAILY_PILLARS,
@@ -25,8 +27,16 @@ import {
 import { soundEngine } from '../../utils/sound';
 
 interface AiHqTabProps {
-  /** Read-only snapshot of PlayerState — this tab never mutates XP, stats, or storage. */
+  /** Read-only snapshot of PlayerState — this tab never mutates XP, stats, or sleep. */
   readonly state: Readonly<PlayerState>;
+  onSaveFavorite?: (payload: {
+    role: AiAdvisorRole;
+    promptPreview: string;
+    text: string;
+  }) => void;
+  onRemoveFavorite?: (favoriteId: string) => void;
+  onRestoreLatestData?: () => Promise<{ ok: boolean; message: string }>;
+  isRestoringData?: boolean;
 }
 
 interface AdvisorRoleConfig {
@@ -88,6 +98,7 @@ const ADVISOR_ROLES: AdvisorRoleConfig[] = [
 
 interface AdvisorResult {
   role: AiAdvisorRole;
+  promptPreview: string;
   text: string;
   generatedAt: string;
 }
@@ -192,7 +203,25 @@ function formatAdvisorHttpError(status: number, serverError?: string, rawText?: 
   return `Ошибка сервера советников (HTTP ${status}). Повторите запрос чуть позже.`;
 }
 
-export const AiHqTab: React.FC<AiHqTabProps> = ({ state }) => {
+function formatDateTimeStamp(iso?: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleString('ru-RU', {
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+export const AiHqTab: React.FC<AiHqTabProps> = ({
+  state,
+  onSaveFavorite,
+  onRemoveFavorite,
+  onRestoreLatestData,
+  isRestoringData = false,
+}) => {
   const [selectedRole, setSelectedRole] = useState<AiAdvisorRole>('scenarist');
   const [inputText, setInputText] = useState('');
   const [includeDaySummary, setIncludeDaySummary] = useState(false);
@@ -200,6 +229,8 @@ export const AiHqTab: React.FC<AiHqTabProps> = ({ state }) => {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [result, setResult] = useState<AdvisorResult | null>(null);
   const [copied, setCopied] = useState(false);
+  const [savedCurrentToFav, setSavedCurrentToFav] = useState(false);
+  const [copiedFavId, setCopiedFavId] = useState<string | null>(null);
 
   const inFlightRef = useRef(false);
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -312,12 +343,14 @@ export const AiHqTab: React.FC<AiHqTabProps> = ({ state }) => {
 
       setResult({
         role: selectedRole,
+        promptPreview: trimmed.slice(0, 140),
         text,
         generatedAt:
           typeof payload.generatedAt === 'string'
             ? payload.generatedAt
             : new Date().toISOString(),
       });
+      setSavedCurrentToFav(false);
       soundEngine.playXpGain();
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
@@ -382,7 +415,31 @@ export const AiHqTab: React.FC<AiHqTabProps> = ({ state }) => {
     setResult(null);
     setErrorMessage(null);
     setCopied(false);
+    setSavedCurrentToFav(false);
   };
+
+  const handleSaveCurrentFavorite = () => {
+    if (!result || !onSaveFavorite || savedCurrentToFav) return;
+    onSaveFavorite({
+      role: result.role,
+      promptPreview: result.promptPreview,
+      text: result.text,
+    });
+    setSavedCurrentToFav(true);
+  };
+
+  const handleCopyFavorite = async (fav: AiHqFavoriteItem) => {
+    try {
+      await navigator.clipboard.writeText(fav.text);
+      soundEngine.playClick();
+      setCopiedFavId(fav.id);
+      window.setTimeout(() => setCopiedFavId((prev) => (prev === fav.id ? null : prev)), 2000);
+    } catch {
+      setErrorMessage('Не удалось скопировать избранное — выделите текст вручную.');
+    }
+  };
+
+  const favorites = state.aiHqFavorites ?? [];
 
   const resultRoleMeta = result
     ? ADVISOR_ROLES.find((item) => item.id === result.role) ?? activeRoleMeta
@@ -399,9 +456,23 @@ export const AiHqTab: React.FC<AiHqTabProps> = ({ state }) => {
               <span>AI-Штаб / Советники</span>
             </h2>
             <p className="text-xs text-slate-400 mt-0.5">
-              Запросы отправляются только по нажатию кнопки · Чтение состояния read-only (без изменений XP и сохранений)
+              Запросы уходят только по клику · XP и статы не меняются · Избранное автосохраняется с датой и временем
             </p>
           </div>
+          {onRestoreLatestData && (
+            <button
+              type="button"
+              disabled={isRestoringData}
+              onClick={() => void onRestoreLatestData()}
+              className="btn-3d-navy min-h-[34px] px-2.5 rounded-md text-xs text-emerald-200 hover:text-emerald-100 flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50"
+              title="Восстановить избранное и данные из IndexedDB / Google Диска"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 text-emerald-300 ${isRestoringData ? 'animate-spin' : ''}`}
+              />
+              <span>{isRestoringData ? 'Восстанавливаем...' : 'Восстановить данные'}</span>
+            </button>
+          )}
         </div>
 
         {/* 4 Role Switchers */}
@@ -524,6 +595,22 @@ export const AiHqTab: React.FC<AiHqTabProps> = ({ state }) => {
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
+              {onSaveFavorite && (
+                <button
+                  type="button"
+                  disabled={savedCurrentToFav}
+                  onClick={handleSaveCurrentFavorite}
+                  className={
+                    savedCurrentToFav
+                      ? 'min-h-[34px] px-2.5 rounded-md text-xs bg-emerald-950/50 border border-emerald-500/45 text-emerald-300 flex items-center gap-1.5 cursor-default'
+                      : 'btn-3d-gold min-h-[34px] px-2.5 rounded-md text-xs font-bold flex items-center gap-1.5'
+                  }
+                >
+                  <Star className="w-3.5 h-3.5" />
+                  <span>{savedCurrentToFav ? 'В избранном' : 'В избранное'}</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => void handleCopyResult()}
@@ -567,8 +654,92 @@ export const AiHqTab: React.FC<AiHqTabProps> = ({ state }) => {
           </div>
 
           <p className="text-[11px] text-slate-500">
-            Ответ хранится только в памяти этой вкладки до очистки или перезагрузки — данные RPG OS, IndexedDB и Google Drive не изменяются.
+            Текущий ответ хранится в памяти вкладки; нажмите «В избранное», чтобы сохранить его с датой и временем в IndexedDB и Google Диск.
           </p>
+        </div>
+      )}
+
+      {/* Saved Favorites with Local Date & Timestamp (persisted in IndexedDB + Google Drive) */}
+      {favorites.length > 0 && (
+        <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-3 border-[#d4af37]/35">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-bold text-[#f5d77f]">
+              <Star className="w-4 h-4 text-[#d4af37]" />
+              <span>Избранное AI-Штаба ({favorites.length})</span>
+            </div>
+            <span className="text-[10px] font-mono text-emerald-300/80">
+              Автосохранено в IndexedDB + Drive
+            </span>
+          </div>
+
+          <div className="space-y-2">
+            {favorites.map((fav) => {
+              const roleMeta = ADVISOR_ROLES.find((r) => r.id === fav.role) ?? ADVISOR_ROLES[0];
+              return (
+                <div
+                  key={fav.id}
+                  className="rounded-lg bg-[#060a14]/85 border border-slate-800 p-3 space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                        <span className="font-semibold text-[#f5d77f]">{roleMeta.title}</span>
+                        <span className="font-mono text-[10px] text-slate-400">
+                          · {fav.isoDate} ({formatDateTimeStamp(fav.recordedAt)})
+                        </span>
+                      </div>
+                      {fav.promptPreview && (
+                        <div className="text-[11px] text-slate-400 truncate mt-0.5">
+                          {fav.promptPreview}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          soundEngine.playClick();
+                          setSelectedRole(fav.role);
+                          setResult({
+                            role: fav.role,
+                            promptPreview: fav.promptPreview,
+                            text: fav.text,
+                            generatedAt: fav.recordedAt,
+                          });
+                          setSavedCurrentToFav(true);
+                        }}
+                        className="btn-3d-navy min-h-[30px] px-2 rounded-md text-[11px] text-[#f5d77f]"
+                      >
+                        Открыть
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyFavorite(fav)}
+                        className="btn-3d-navy min-h-[30px] px-2 rounded-md text-[11px] text-slate-200 flex items-center gap-1"
+                      >
+                        {copiedFavId === fav.id ? (
+                          <Check className="w-3 h-3 text-emerald-300" />
+                        ) : (
+                          <Copy className="w-3 h-3 text-[#d4af37]" />
+                        )}
+                      </button>
+                      {onRemoveFavorite && (
+                        <button
+                          type="button"
+                          onClick={() => onRemoveFavorite(fav.id)}
+                          className="min-w-[30px] min-h-[30px] rounded-md bg-slate-900 hover:bg-rose-950/60 text-slate-400 hover:text-rose-300 flex items-center justify-center"
+                          aria-label="Удалить из избранного"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
     </div>

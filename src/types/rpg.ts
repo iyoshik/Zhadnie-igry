@@ -162,6 +162,7 @@ export interface FoodEntry {
   id: string;
   timestamp: string;
   isoDate?: string;
+  recordedAt?: string; // ISO timestamp of exact fixation moment
   name: string;
   grams: number;
   calories: number;
@@ -346,6 +347,16 @@ export interface SleepLogEntry {
   bedtime: string; // HH:MM
   wakeTime: string; // HH:MM
   hours: number; // rounded to 0.1h
+  recordedAt?: string; // ISO timestamp of exact fixation moment
+}
+
+export interface AiHqFavoriteItem {
+  id: string;
+  role: AiAdvisorRole;
+  promptPreview: string;
+  text: string;
+  isoDate: string; // YYYY-MM-DD
+  recordedAt: string; // ISO timestamp
 }
 
 export interface GoalArtifact {
@@ -505,7 +516,11 @@ export interface PlayerState {
   };
   eventLog: EventLogEntry[];
   dailyPillarsByDate?: Record<string, Record<string, boolean>>;
-  mainStepByDate?: Record<string, { text: string; completed: boolean; artifactUrl?: string }>;
+  dailyRecordedAtByDate?: Record<string, string>;
+  mainStepByDate?: Record<
+    string,
+    { text: string; completed: boolean; artifactUrl?: string; recordedAt?: string }
+  >;
   customPillarTasks?: Record<string, string>;
   pillarVariantsByDate?: Record<string, Record<string, number>>;
   pillarMicroModeByDate?: Record<string, Record<string, boolean>>;
@@ -526,5 +541,6 @@ export interface PlayerState {
   taskImportanceById?: Record<string, TaskImportance>;
   deferredItems?: DeferredTaskItem[];
   mediaPermissions?: MediaPermissionsState;
+  aiHqFavorites?: AiHqFavoriteItem[];
   lastSavedAt: string;
 }
