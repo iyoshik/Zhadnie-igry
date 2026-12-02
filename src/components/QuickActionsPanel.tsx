@@ -615,7 +615,7 @@ export const QuickActionsPanel: React.FC<QuickActionsPanelProps> = ({
               ? 'Введите название действия (минимум 2 символа).'
               : isNegative
                 ? 'Запишется в Хронику честно: без наград XP, с прозрачным списанием.'
-                : 'Запишется в Хронику и обновит статы/ресурсы с сохранением в localStorage.'}
+                : 'Запишется в Хронику и обновит статы/ресурсы с сохранением в IndexedDB.'}
           </div>
           <button
             type="submit"

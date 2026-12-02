@@ -865,6 +865,54 @@ function mergeHabits(primaryHabits: HabitItem[], secondaryHabits: HabitItem[]): 
   return order.map((id) => map.get(id)!);
 }
 
+function preferNonEmptyString(primaryVal?: string | null, secondaryVal?: string | null): string {
+  if (typeof primaryVal === 'string' && primaryVal.trim().length > 0) {
+    return primaryVal;
+  }
+  if (typeof secondaryVal === 'string' && secondaryVal.trim().length > 0) {
+    return secondaryVal;
+  }
+  return '';
+}
+
+function preferNonEmptyArray<T>(primaryArr?: T[] | null, secondaryArr?: T[] | null): T[] {
+  if (Array.isArray(primaryArr) && primaryArr.length > 0) {
+    return primaryArr;
+  }
+  if (Array.isArray(secondaryArr) && secondaryArr.length > 0) {
+    return secondaryArr;
+  }
+  return [];
+}
+
+function mergeRecordNonEmpty<T>(
+  primaryRec?: Record<string, T>,
+  secondaryRec?: Record<string, T>
+): Record<string, T> {
+  const result: Record<string, T> = {};
+  const isNonEmpty = (v: unknown): boolean => {
+    if (v === undefined || v === null) return false;
+    if (typeof v === 'string') return v.trim().length > 0;
+    if (Array.isArray(v)) return v.length > 0;
+    return true;
+  };
+  if (secondaryRec && typeof secondaryRec === 'object') {
+    for (const [k, v] of Object.entries(secondaryRec)) {
+      if (isNonEmpty(v)) {
+        result[k] = v;
+      }
+    }
+  }
+  if (primaryRec && typeof primaryRec === 'object') {
+    for (const [k, v] of Object.entries(primaryRec)) {
+      if (isNonEmpty(v)) {
+        result[k] = v;
+      }
+    }
+  }
+  return result;
+}
+
 function isLikelyFreshStarterState(st: Partial<PlayerState>): boolean {
   const xp = typeof st.totalXp === 'number' ? st.totalXp : 0;
   const foods = Array.isArray(st.foodLog) ? st.foodLog.length : 0;
@@ -1069,14 +1117,10 @@ export function deepMergePlayerStates(
   ).slice(0, 100);
 
   const mergedHabits = mergeHabits(primary.habits ?? [], secondary.habits ?? []);
-  const mergedHabitComboClaims: Record<string, string> = {
-    ...(secondary.habitComboClaims ?? {}),
-    ...(primary.habitComboClaims ?? {}),
-  };
-  const mergedTaskImportanceById: Record<string, TaskImportance> = {
-    ...(secondary.taskImportanceById ?? {}),
-    ...(primary.taskImportanceById ?? {}),
-  };
+  const mergedHabitComboClaims: Record<string, string> = mergeRecordNonEmpty(
+    primary.habitComboClaims,
+    secondary.habitComboClaims
+  );
   const mergedDeferredItems: DeferredTaskItem[] = mergeById(
     primary.deferredItems ?? [],
     secondary.deferredItems ?? []
@@ -1141,11 +1185,6 @@ export function deepMergePlayerStates(
     }
   }
 
-  const mergedEveningReviewByDate = {
-    ...(secondary.eveningReviewByDate ?? {}),
-    ...(primary.eveningReviewByDate ?? {}),
-  };
-
   const mergedFinanceWeeklyFunnel = (() => {
     const a = localState.financeWeeklyFunnel;
     const b = cloudState.financeWeeklyFunnel;
@@ -1164,13 +1203,64 @@ export function deepMergePlayerStates(
     return a ?? b;
   })();
 
+  const mergedPersonalProfile = {
+    pointASummary: preferNonEmptyString(
+      primary.personalProfile?.pointASummary,
+      secondary.personalProfile?.pointASummary
+    ),
+    focusMission: preferNonEmptyString(
+      primary.personalProfile?.focusMission,
+      secondary.personalProfile?.focusMission
+    ),
+    constraints: preferNonEmptyArray(
+      primary.personalProfile?.constraints,
+      secondary.personalProfile?.constraints
+    ),
+    priorities: preferNonEmptyArray(
+      primary.personalProfile?.priorities,
+      secondary.personalProfile?.priorities
+    ),
+    interests: preferNonEmptyArray(
+      primary.personalProfile?.interests,
+      secondary.personalProfile?.interests
+    ),
+    beacons: mergeById(
+      primary.personalProfile?.beacons ?? [],
+      secondary.personalProfile?.beacons ?? []
+    ),
+  };
+
+  const mergedCustomPillarTasks = mergeRecordNonEmpty(
+    primary.customPillarTasks,
+    secondary.customPillarTasks
+  );
+
+  const mergedEveningReviewByDate = mergeRecordNonEmpty(
+    primary.eveningReviewByDate,
+    secondary.eveningReviewByDate
+  );
+
+  const mergedTaskImportanceById: Record<string, TaskImportance> = mergeRecordNonEmpty(
+    primary.taskImportanceById,
+    secondary.taskImportanceById
+  );
+
   return {
     ...primary,
     owner: {
+      ...secondary.owner,
       ...primary.owner,
+      name: preferNonEmptyString(primary.owner?.name, secondary.owner?.name) || 'Владимир',
+      startDate: preferNonEmptyString(primary.owner?.startDate, secondary.owner?.startDate),
+      chestCm: primary.owner?.chestCm ?? secondary.owner?.chestCm,
+      waistCm: primary.owner?.waistCm ?? secondary.owner?.waistCm,
+      armCm: primary.owner?.armCm ?? secondary.owner?.armCm,
       sleepHours: resolvedSleepHours,
-      sleepWindow: resolvedSleepWindow,
+      sleepWindow:
+        preferNonEmptyString(resolvedSleepWindow, secondary.owner?.sleepWindow) ||
+        '23:30 → 07:30',
     },
+    personalProfile: mergedPersonalProfile,
     version: Math.max(localState.version ?? 1, cloudState.version ?? 1),
     totalXp: Math.max(localState.totalXp ?? 0, cloudState.totalXp ?? 0),
     streakDays: Math.max(localState.streakDays ?? 0, cloudState.streakDays ?? 0),
@@ -1210,9 +1300,7 @@ export function deepMergePlayerStates(
     sleepLogByDate:
       Object.keys(mergedSleepLogByDate).length > 0 ? mergedSleepLogByDate : undefined,
     sleepManuallySetAt: resolvedSleepManuallySetAt,
-    dec1SleepAndFoodApplied: Boolean(
-      localState.dec1SleepAndFoodApplied || cloudState.dec1SleepAndFoodApplied
-    ),
+    dec1SleepAndFoodApplied: true,
     quickActionLog: mergeById(
       primary.quickActionLog ?? [],
       secondary.quickActionLog ?? []
@@ -1229,10 +1317,7 @@ export function deepMergePlayerStates(
       Object.keys(mergedTaskImportanceById).length > 0 ? mergedTaskImportanceById : undefined,
     deferredItems: mergedDeferredItems.length > 0 ? mergedDeferredItems : undefined,
     mediaPermissions: mergedMediaPermissions,
-    customPillarTasks: {
-      ...(secondary.customPillarTasks ?? {}),
-      ...(primary.customPillarTasks ?? {}),
-    },
+    customPillarTasks: mergedCustomPillarTasks,
     relapseControl: {
       ...primary.relapseControl,
       cleanDaysStreak: Math.max(

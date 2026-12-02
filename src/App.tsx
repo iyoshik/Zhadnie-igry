@@ -48,7 +48,6 @@ import {
   QUEST_GENERATOR_POOL,
   RELAPSE_CATEGORY_META,
   STARTER_BOOK_IDS,
-  STORAGE_KEY,
 } from './data/initialState';
 import {
   BOOK_STATUS_META,
@@ -77,6 +76,7 @@ import {
   setDriveAutoSyncConfirmed,
   setInitialDriveSyncCompleted,
   syncStateToDriveCanonicalFile,
+  updateDriveSyncMeta,
   type CloudRegressionRisk,
   type DriveFileItem,
 } from './utils/googleDrive';
@@ -84,17 +84,7 @@ import {
   DAILY_PILLARS,
   getLocalDateKey,
   getTomorrowLocalDateKey,
-  loadCustomPillarTasks,
-  loadDailySleep,
-  loadDailySleepLog,
-  loadMainStep,
   reconcilePillarsFromChronicle,
-  saveCustomPillarTasks,
-  saveDailyPillars,
-  saveDailySleep,
-  saveDailySleepLog,
-  saveMainStep,
-  VERIFIED_DEC1_DATE_KEY,
 } from './utils/pillarsCalendar';
 import {
   extractArtifactUrlFromText,
@@ -107,13 +97,19 @@ import {
   createDefaultStarterHabits,
   createHabitFromTemplate,
   HABIT_SYNERGY_COMBOS,
-  loadMediaPermissions,
   normalizeUniqueSortedDates,
-  saveMediaPermissions,
   type HabitCatalogTemplate,
 } from './utils/habitsAndBlindSpots';
 import { soundEngine } from './utils/sound';
-import { sanitizePhotoForStorage, savePlayerStateSafely } from './utils/imageCompress';
+import { sanitizePhotoForStorage } from './utils/imageCompress';
+import {
+  cleanupLegacyLocalStorageStateKeys,
+  readLegacyLocalStorageSnapshot,
+  readPlayerStateFromIdb,
+  saveCorruptRecoveryRawToIdb,
+  writePlayerStateToIdb,
+  type LegacyLocalStorageSnapshot,
+} from './utils/stateStorage';
 import {
   evaluateQuickActionOutcome,
   formatResourceDeltasSummary,
@@ -164,37 +160,12 @@ function getTodayIso(): string {
   return getLocalDateKey();
 }
 
-const STORAGE_RECOVERY_KEY = `${STORAGE_KEY}_recovery`;
-const FOOD_LOG_MIRROR_KEY = 'rpg_os_food_log_v1';
 const SLEEP_MIN_HOURS = 0.5;
 const SLEEP_MAX_HOURS = 16.0;
 
 function stripFoodEntryPhoto(entry: FoodEntry): FoodEntry {
   const { photoDataUrl: _dropped, ...textOnly } = entry;
   return textOnly;
-}
-
-function saveFoodLogMirror(foodLog: FoodEntry[]): void {
-  try {
-    const clean = foodLog.map(stripFoodEntryPhoto);
-    localStorage.setItem(FOOD_LOG_MIRROR_KEY, JSON.stringify(clean));
-  } catch {
-    // Ignore storage quota/privacy mode failures
-  }
-}
-
-function loadFoodLogMirror(): FoodEntry[] {
-  try {
-    const raw = localStorage.getItem(FOOD_LOG_MIRROR_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter((item): item is FoodEntry => Boolean(item && typeof item === 'object' && typeof (item as FoodEntry).name === 'string'))
-      .map(stripFoodEntryPhoto);
-  } catch {
-    return [];
-  }
 }
 
 function normalizeSleepHours(hours: number): number {
@@ -218,88 +189,18 @@ function upsertGoalArtifactList(
   return [artifact, ...filtered].slice(0, 100);
 }
 
-function mirrorDailyKeysToLocalStorage(st: PlayerState): void {
-  const todayKey = getTodayIso();
-
-  if (st.dailyPillarsByDate) {
-    for (const [dk, map] of Object.entries(st.dailyPillarsByDate)) {
-      if (dk === todayKey || dk === VERIFIED_DEC1_DATE_KEY || Object.values(map).some(Boolean)) {
-        saveDailyPillars(dk, map, { silent: true });
-      }
-    }
-  }
-
-  if (st.sleepByDate) {
-    for (const [dk, hours] of Object.entries(st.sleepByDate)) {
-      if (typeof hours === 'number' && Number.isFinite(hours) && hours > 0) {
-        saveDailySleep(dk, hours);
-      }
-    }
-  }
-
-  if (st.sleepLogByDate) {
-    for (const [dk, entry] of Object.entries(st.sleepLogByDate)) {
-      if (entry && isValidTimeHHMM(entry.bedtime) && isValidTimeHHMM(entry.wakeTime) && entry.hours > 0) {
-        saveDailySleepLog(dk, entry);
-      }
-    }
-  }
-
-  if (st.mainStepByDate) {
-    for (const [dk, step] of Object.entries(st.mainStepByDate)) {
-      if (step && (dk === todayKey || step.completed || (step.text && step.text.trim().length > 0))) {
-        saveMainStep(dk, step, { silent: true });
-      }
-    }
-  }
-
-  if (st.customPillarTasks && Object.keys(st.customPillarTasks).length > 0) {
-    saveCustomPillarTasks(st.customPillarTasks);
-  }
-
-  if (st.eveningReviewByDate) {
-    for (const [dk, review] of Object.entries(st.eveningReviewByDate)) {
-      if (review && typeof review.moved === 'string' && typeof review.tomorrowStep === 'string') {
-        try {
-          localStorage.setItem(`rpg_os_evening_review_${dk}`, JSON.stringify(review));
-        } catch {
-          // Ignore storage quota/privacy mode failures
-        }
-      }
-    }
-  }
-
-  if (st.financeWeeklyFunnel && st.financeWeeklyFunnel.weekStart) {
-    try {
-      localStorage.setItem(
-        'rpg_os_finance_funnel_weekly',
-        JSON.stringify(st.financeWeeklyFunnel)
-      );
-    } catch {
-      // Ignore storage quota/privacy mode failures
-    }
-  }
-
-  if (st.mediaPermissions) {
-    saveMediaPermissions(st.mediaPermissions);
-  }
-
-  if (Array.isArray(st.foodLog)) {
-    saveFoodLogMirror(st.foodLog);
-  }
-}
-
 /**
- * Pure deep field-level hydration for localStorage and JSON/Drive backups.
- * Never mutates localStorage as a side effect; per-day localStorage keys are only read
- * when hydrateFromLocalStorage is true (local boot), never during cloud/JSON import or merge.
+ * Pure deep field-level hydration for IndexedDB and JSON/Drive backups.
+ * Never reads or mutates localStorage directly; optional legacySnapshot is used
+ * strictly during one-time migration from legacy localStorage into IndexedDB.
+ * Never injects hardcoded demo food entries.
  */
 function mergeWithBaseState(
   parsed: Partial<PlayerState>,
   resetDailyIfNewDay: boolean,
-  options?: { hydrateFromLocalStorage?: boolean }
+  options?: { legacySnapshot?: LegacyLocalStorageSnapshot }
 ): PlayerState {
-  const hydrateFromLocalStorage = options?.hydrateFromLocalStorage ?? true;
+  const legacy = options?.legacySnapshot;
   const base = createInitialState();
   const todayKey = getTodayIso();
 
@@ -377,24 +278,41 @@ function mergeWithBaseState(
   });
 
   const rawEventLog = Array.isArray(parsed.eventLog) ? parsed.eventLog : base.eventLog;
+  const combinedInputPillars: Record<string, Record<string, boolean>> = {
+    ...(legacy?.pillarsByDate ?? {}),
+  };
+  if (parsed.dailyPillarsByDate && typeof parsed.dailyPillarsByDate === 'object') {
+    for (const [dk, map] of Object.entries(parsed.dailyPillarsByDate)) {
+      if (!map || typeof map !== 'object') continue;
+      const existing = combinedInputPillars[dk] ?? {};
+      const next: Record<string, boolean> = { ...existing };
+      for (const [pid, done] of Object.entries(map)) {
+        next[pid] = Boolean(next[pid] || done);
+      }
+      combinedInputPillars[dk] = next;
+    }
+  }
+
   const { pillarsByDate, restoredDec1Entry } = reconcilePillarsFromChronicle(
     rawEventLog,
-    parsed.dailyPillarsByDate,
+    combinedInputPillars,
     todayKey,
-    { includeLocalStorage: hydrateFromLocalStorage }
+    { includeLocalStorage: false }
   );
 
   const finalEventLog: EventLogEntry[] = restoredDec1Entry
     ? [restoredDec1Entry, ...rawEventLog].slice(0, 250)
     : [...rawEventLog];
 
-  // Reconcile per-day sleep hours & bedtime/wakeTime logs (read per-day localStorage keys only during local hydration)
+  // Reconcile per-day sleep hours & bedtime/wakeTime logs (pure: uses parsed + optional legacy migration snapshot)
   const mergedSleepByDate: Record<string, number> = {
+    ...(legacy?.sleepByDate ?? {}),
     ...(parsed.sleepByDate ?? {}),
   };
   const mergedSleepLogByDate: Record<string, SleepLogEntry> = {};
-  if (parsed.sleepLogByDate && typeof parsed.sleepLogByDate === 'object') {
-    for (const [dk, entry] of Object.entries(parsed.sleepLogByDate)) {
+  const addSleepLogSource = (src?: Record<string, SleepLogEntry>) => {
+    if (!src || typeof src !== 'object') return;
+    for (const [dk, entry] of Object.entries(src)) {
       if (
         entry &&
         typeof entry === 'object' &&
@@ -414,142 +332,43 @@ function mergeWithBaseState(
         }
       }
     }
-  }
-  if (hydrateFromLocalStorage) {
-    const storedTodaySleepLog = loadDailySleepLog(todayKey);
-    if (storedTodaySleepLog && !mergedSleepLogByDate[todayKey]) {
-      mergedSleepLogByDate[todayKey] = storedTodaySleepLog;
-      if (mergedSleepByDate[todayKey] === undefined) {
-        mergedSleepByDate[todayKey] = storedTodaySleepLog.hours;
-      }
-    }
-    const storedTodaySleep = loadDailySleep(todayKey);
-    if (storedTodaySleep !== null && mergedSleepByDate[todayKey] === undefined) {
-      mergedSleepByDate[todayKey] = storedTodaySleep;
-    }
-    const storedDec1Sleep = loadDailySleep(VERIFIED_DEC1_DATE_KEY);
-    if (storedDec1Sleep !== null && mergedSleepByDate[VERIFIED_DEC1_DATE_KEY] === undefined) {
-      mergedSleepByDate[VERIFIED_DEC1_DATE_KEY] = storedDec1Sleep;
-    }
-  }
+  };
+  addSleepLogSource(legacy?.sleepLogByDate);
+  addSleepLogSource(parsed.sleepLogByDate);
 
-  const hasExplicitManualSleep =
-    typeof parsed.sleepManuallySetAt === 'string' && parsed.sleepManuallySetAt.trim().length > 0;
   const parsedOwnerSleep =
     typeof parsed.owner?.sleepHours === 'number' &&
     Number.isFinite(parsed.owner.sleepHours) &&
     parsed.owner.sleepHours > 0
       ? Number(parsed.owner.sleepHours.toFixed(1))
       : null;
-  const hasNonDefaultOwnerSleep =
-    parsedOwnerSleep !== null && parsedOwnerSleep !== base.owner.sleepHours;
 
-  // Strip heavy photoDataUrl from foodLog entries so food stays compact text-only,
-  // and union with lightweight local foodLog mirror during local hydration so daily meals never vanish.
+  // Strip heavy photoDataUrl from foodLog entries so food stays compact text-only.
+  // Never inject hardcoded demo food entries (e.g. «манная каша»).
   let mergedFoodLog: FoodEntry[] = (
     Array.isArray(parsed.foodLog) ? parsed.foodLog : base.foodLog
   ).map(stripFoodEntryPhoto);
 
-  if (hydrateFromLocalStorage) {
-    const mirroredFood = loadFoodLogMirror();
-    if (mirroredFood.length > 0 && mergedFoodLog.length === 0) {
-      mergedFoodLog = mirroredFood;
-    } else if (mirroredFood.length > 0) {
-      // Recover any text food entries persisted in the tiny mirror (e.g. if main state hit quota),
-      // while respecting explicit delete/clear (which updates the mirror immediately).
+  if (legacy && legacy.foodLogMirror.length > 0) {
+    const cleanLegacyFood = legacy.foodLogMirror.map(stripFoodEntryPhoto);
+    if (mergedFoodLog.length === 0) {
+      mergedFoodLog = cleanLegacyFood;
+    } else {
       const seenIds = new Set(mergedFoodLog.map((f) => f.id).filter(Boolean));
-      const extras = mirroredFood.filter((f) => f.id && !seenIds.has(f.id));
+      const extras = cleanLegacyFood.filter((f) => f.id && !seenIds.has(f.id));
       if (extras.length > 0) {
         mergedFoodLog = [...extras, ...mergedFoodLog];
       }
     }
   }
 
-  const needsDec1SleepAndFoodSeed = parsed.dec1SleepAndFoodApplied !== true;
-  if (needsDec1SleepAndFoodSeed) {
-    // 1. Verified factual sleep for 01.12.2026: 8.0 ч (never override an explicit user choice)
-    if (mergedSleepByDate[VERIFIED_DEC1_DATE_KEY] === undefined) {
-      if (
-        todayKey === VERIFIED_DEC1_DATE_KEY &&
-        parsedOwnerSleep !== null &&
-        (hasExplicitManualSleep || hasNonDefaultOwnerSleep)
-      ) {
-        mergedSleepByDate[VERIFIED_DEC1_DATE_KEY] = parsedOwnerSleep;
-      } else {
-        mergedSleepByDate[VERIFIED_DEC1_DATE_KEY] = 8.0;
-      }
-    }
-
-    const hasDec1SleepLog = finalEventLog.some(
-      (ev) =>
-        ev.id === 'ev_sleep_2026_12_01_8h' ||
-        (ev.isoDate === VERIFIED_DEC1_DATE_KEY && (ev.title ?? '').toLowerCase().includes('сон'))
-    );
-    if (!hasDec1SleepLog && mergedSleepByDate[VERIFIED_DEC1_DATE_KEY] === 8.0) {
-      finalEventLog.unshift({
-        id: 'ev_sleep_2026_12_01_8h',
-        timestamp: '01.12.2026, 07:30',
-        isoDate: VERIFIED_DEC1_DATE_KEY,
-        title: 'Сон зафиксирован: 8.0 ч',
-        detail: 'Полное восстановление (8+ ч) · Множитель сна 1.08×',
-        type: 'stat',
-      });
-    }
-
-    // 2. Verified factual breakfast for 01.12.2026: semolina porridge (~360 kcal estimated by memory)
-    const hasMannaya = mergedFoodLog.some(
-      (f) =>
-        f.id === 'fd_2026_12_01_mannaya_kasha' ||
-        (f.name ?? '').toLowerCase().includes('манная каша')
-    );
-    if (!hasMannaya) {
-      mergedFoodLog = [
-        {
-          id: 'fd_2026_12_01_mannaya_kasha',
-          timestamp: '08:30',
-          isoDate: VERIFIED_DEC1_DATE_KEY,
-          name: 'Манная каша (оценка по памяти)',
-          grams: 350,
-          calories: 360,
-          protein: 10,
-          fat: 8,
-          carbs: 62,
-          isEstimated: true,
-          coachNote:
-            'Оценочная калорийность (~360 ккал, большая тарелка без точного взвешивания и фото). Авторасчёт БЖУ: Б 10г · Ж 8г · У 62г.',
-        },
-        ...mergedFoodLog,
-      ];
-    }
-
-    const hasMannayaLog = finalEventLog.some(
-      (ev) =>
-        ev.id === 'ev_food_2026_12_01_mannaya_kasha' ||
-        (ev.title ?? '').toLowerCase().includes('манная каша')
-    );
-    if (!hasMannayaLog) {
-      finalEventLog.unshift({
-        id: 'ev_food_2026_12_01_mannaya_kasha',
-        timestamp: '01.12.2026, 08:30',
-        isoDate: VERIFIED_DEC1_DATE_KEY,
-        title: 'Питание (оценка по памяти): Манная каша',
-        detail:
-          '~360 ккал (оценочно) · Б 10г · Ж 8г · У 62г · Большая тарелка без точного взвешивания и фото',
-        type: 'food',
-      });
-    }
-  }
-
-  // Exact sleep resolution: user-saved value for today > parsed owner.sleepHours > 01.12.2026 > base
+  // Exact sleep resolution: user-saved value for today > parsed owner.sleepHours > base
   const resolvedSleepHours: number = (() => {
     if (typeof mergedSleepByDate[todayKey] === 'number' && mergedSleepByDate[todayKey] > 0) {
       return Number(mergedSleepByDate[todayKey].toFixed(1));
     }
     if (parsedOwnerSleep !== null) {
       return parsedOwnerSleep;
-    }
-    if (typeof mergedSleepByDate[VERIFIED_DEC1_DATE_KEY] === 'number') {
-      return Number(mergedSleepByDate[VERIFIED_DEC1_DATE_KEY].toFixed(1));
     }
     return base.owner.sleepHours;
   })();
@@ -566,105 +385,45 @@ function mergeWithBaseState(
   })();
 
   const mergedMainStepByDate: Record<string, { text: string; completed: boolean; artifactUrl?: string }> = {
+    ...(legacy?.mainStepByDate ?? {}),
     ...(parsed.mainStepByDate ?? {}),
   };
-  if (hydrateFromLocalStorage) {
-    const todayMainStepFromStorage = loadMainStep(todayKey);
-    if (!mergedMainStepByDate[todayKey]) {
-      mergedMainStepByDate[todayKey] = todayMainStepFromStorage;
-    } else {
-      const mergedArt =
-        mergedMainStepByDate[todayKey].artifactUrl ?? todayMainStepFromStorage.artifactUrl;
-      mergedMainStepByDate[todayKey] = {
-        text: mergedMainStepByDate[todayKey].text || todayMainStepFromStorage.text,
-        completed: Boolean(
-          mergedMainStepByDate[todayKey].completed || todayMainStepFromStorage.completed
-        ),
-        ...(mergedArt ? { artifactUrl: mergedArt } : {}),
-      };
-    }
-  }
 
-  const mergedCustomPillarTasks: Record<string, string> = hydrateFromLocalStorage
-    ? {
-        ...loadCustomPillarTasks(),
-        ...(parsed.customPillarTasks ?? {}),
-      }
-    : {
-        ...(parsed.customPillarTasks ?? {}),
-      };
+  const mergedCustomPillarTasks: Record<string, string> = {
+    ...(legacy?.customPillarTasks ?? {}),
+    ...(parsed.customPillarTasks ?? {}),
+  };
 
   const mergedEveningReviewByDate: Record<string, EveningReviewSummary> = {
+    ...(legacy?.eveningReviewByDate ?? {}),
     ...(parsed.eveningReviewByDate ?? {}),
   };
-  if (hydrateFromLocalStorage) {
-    try {
-      for (let i = 0; i < localStorage.length; i += 1) {
-        const key = localStorage.key(i);
-        if (!key || !key.startsWith('rpg_os_evening_review_')) continue;
-        const dk = key.slice('rpg_os_evening_review_'.length);
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(dk) || mergedEveningReviewByDate[dk]) continue;
-        const rawRev = localStorage.getItem(key);
-        if (!rawRev) continue;
-        const parsedRev = JSON.parse(rawRev) as Partial<EveningReviewSummary>;
-        if (
-          parsedRev &&
-          typeof parsedRev.moved === 'string' &&
-          typeof parsedRev.tomorrowStep === 'string'
-        ) {
-          mergedEveningReviewByDate[dk] = {
-            moved: parsedRev.moved,
-            trigger: typeof parsedRev.trigger === 'string' ? parsedRev.trigger : '',
-            tomorrowStep: parsedRev.tomorrowStep,
-            tomorrowDateKey:
-              typeof parsedRev.tomorrowDateKey === 'string' ? parsedRev.tomorrowDateKey : '',
-          };
-        }
-      }
-    } catch {
-      // Ignore restricted storage iteration
-    }
-  }
 
   let mergedFinanceWeeklyFunnel: FinanceWeeklyFunnelState | undefined = parsed.financeWeeklyFunnel;
-  if (hydrateFromLocalStorage) {
-    try {
-      const rawFunnel = localStorage.getItem('rpg_os_finance_funnel_weekly');
-      if (rawFunnel) {
-        const parsedFunnel = JSON.parse(rawFunnel) as Partial<FinanceWeeklyFunnelState>;
-        if (parsedFunnel && typeof parsedFunnel.weekStart === 'string') {
-          const normalizedFunnel: FinanceWeeklyFunnelState = {
-            weekStart: parsedFunnel.weekStart,
-            touches: typeof parsedFunnel.touches === 'number' ? Math.max(0, parsedFunnel.touches) : 0,
-            demos: typeof parsedFunnel.demos === 'number' ? Math.max(0, parsedFunnel.demos) : 0,
-            entries: Array.isArray(parsedFunnel.entries) ? parsedFunnel.entries.slice(0, 12) : [],
-          };
-          if (
-            !mergedFinanceWeeklyFunnel ||
-            normalizedFunnel.weekStart > mergedFinanceWeeklyFunnel.weekStart ||
-            (normalizedFunnel.weekStart === mergedFinanceWeeklyFunnel.weekStart &&
-              normalizedFunnel.touches + normalizedFunnel.demos >
-                mergedFinanceWeeklyFunnel.touches + mergedFinanceWeeklyFunnel.demos)
-          ) {
-            mergedFinanceWeeklyFunnel = normalizedFunnel;
-          }
-        }
-      }
-    } catch {
-      // Ignore storage read error
+  if (legacy?.financeWeeklyFunnel) {
+    const lf = legacy.financeWeeklyFunnel;
+    if (
+      !mergedFinanceWeeklyFunnel ||
+      lf.weekStart > mergedFinanceWeeklyFunnel.weekStart ||
+      (lf.weekStart === mergedFinanceWeeklyFunnel.weekStart &&
+        lf.touches + lf.demos > mergedFinanceWeeklyFunnel.touches + mergedFinanceWeeklyFunnel.demos)
+    ) {
+      mergedFinanceWeeklyFunnel = lf;
     }
   }
 
-  const mergedMediaPermissions: MediaPermissionsState = (() => {
-    const localPerms = hydrateFromLocalStorage ? loadMediaPermissions() : { cameraConfirmed: false, micConfirmed: false };
-    return {
-      cameraConfirmed: Boolean(parsed.mediaPermissions?.cameraConfirmed || localPerms.cameraConfirmed),
-      micConfirmed: Boolean(parsed.mediaPermissions?.micConfirmed || localPerms.micConfirmed),
-      cameraConfirmedAt:
-        parsed.mediaPermissions?.cameraConfirmedAt ?? localPerms.cameraConfirmedAt,
-      micConfirmedAt: parsed.mediaPermissions?.micConfirmedAt ?? localPerms.micConfirmedAt,
-    };
-  })();
+  const mergedMediaPermissions: MediaPermissionsState = {
+    cameraConfirmed: Boolean(
+      parsed.mediaPermissions?.cameraConfirmed || legacy?.mediaPermissions?.cameraConfirmed
+    ),
+    micConfirmed: Boolean(
+      parsed.mediaPermissions?.micConfirmed || legacy?.mediaPermissions?.micConfirmed
+    ),
+    cameraConfirmedAt:
+      parsed.mediaPermissions?.cameraConfirmedAt ?? legacy?.mediaPermissions?.cameraConfirmedAt,
+    micConfirmedAt:
+      parsed.mediaPermissions?.micConfirmedAt ?? legacy?.mediaPermissions?.micConfirmedAt,
+  };
 
   const normalizedHabits: HabitItem[] = Array.isArray(parsed.habits)
     ? parsed.habits
@@ -810,66 +569,10 @@ function mergeWithBaseState(
   return merged;
 }
 
-function loadInitialStateSafe(): {
-  state: PlayerState;
-  warning: string | null;
-  storageWriteBlocked: boolean;
-} {
-  let raw: string | null = null;
-  try {
-    raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) {
-      const fresh = mergeWithBaseState({}, true, { hydrateFromLocalStorage: true });
-      mirrorDailyKeysToLocalStorage(fresh);
-      return {
-        state: fresh,
-        warning: null,
-        storageWriteBlocked: false,
-      };
-    }
-    const parsed = JSON.parse(raw) as Partial<PlayerState>;
-    if (!parsed || typeof parsed !== 'object') {
-      try {
-        localStorage.setItem(STORAGE_RECOVERY_KEY, raw);
-      } catch {
-        // Ignore recovery write error
-      }
-      return {
-        state: mergeWithBaseState({}, true, { hydrateFromLocalStorage: true }),
-        warning:
-          'Сохранённые данные в localStorage повреждены (сырая копия сохранена в резервный ключ). Автоматическая перезапись заблокирована — восстановите бэкап из Google Drive или JSON, чтобы не потерять прогресс.',
-        storageWriteBlocked: true,
-      };
-    }
-    // Even if some fields are missing after a code update, merge deeply on top of base without wiping anything!
-    const hydrated = mergeWithBaseState(parsed, true, { hydrateFromLocalStorage: true });
-    mirrorDailyKeysToLocalStorage(hydrated);
-    return {
-      state: hydrated,
-      warning: null,
-      storageWriteBlocked: false,
-    };
-  } catch {
-    if (typeof raw === 'string' && raw.length > 0) {
-      try {
-        localStorage.setItem(STORAGE_RECOVERY_KEY, raw);
-      } catch {
-        // Ignore recovery write error
-      }
-    }
-    return {
-      state: mergeWithBaseState({}, true, { hydrateFromLocalStorage: true }),
-      warning:
-        'Не удалось прочитать localStorage (битый JSON или ошибка хранилища; сырая копия сохранена в резервный ключ). Автоматическая перезапись заблокирована — восстановите бэкап из Google Drive или JSON.',
-      storageWriteBlocked: true,
-    };
-  }
-}
-
 export default function App() {
-  const [initialBoot] = useState(loadInitialStateSafe);
-  const [state, setState] = useState<PlayerState>(initialBoot.state);
-  const [storageWarning, setStorageWarning] = useState<string | null>(initialBoot.warning);
+  const [state, setState] = useState<PlayerState>(() => createInitialState());
+  const [idbHydrated, setIdbHydrated] = useState(false);
+  const [storageWarning, setStorageWarning] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<TabId>('day_season');
   const [particles, setParticles] = useState<XpParticle[]>([]);
   const [driveAutoSyncInfo, setDriveAutoSyncInfo] = useState<DriveAutoSyncInfo>(() => ({
@@ -886,43 +589,129 @@ export default function App() {
     risk: CloudRegressionRisk;
   } | null>(null);
 
-  const hasMountedRef = useRef(false);
-  const storageWriteBlockedRef = useRef(initialBoot.storageWriteBlocked);
+  const isIdbHydratedRef = useRef(false);
+  const idbBootStartedRef = useRef(false);
+  const storageWriteBlockedRef = useRef(false);
   const lastPersistedStateRef = useRef<PlayerState | null>(null);
   const lastQuickActionSubmitRef = useRef<{ sig: string; at: number } | null>(null);
   const suppressNextAutoSyncRef = useRef(false);
   const autoSyncTimerRef = useRef<number | null>(null);
+  const driveRetryTimerRef = useRef<number | null>(null);
+  const driveRetryCountRef = useRef(0);
+  const driveDirtyRef = useRef(false);
+  const drivePullInFlightRef = useRef(false);
+  const lastDrivePullAtRef = useRef(0);
   const latestStateRef = useRef<PlayerState>(state);
   latestStateRef.current = state;
+
+  const persistStateToIdb = useCallback(async (nextState: PlayerState) => {
+    if (storageWriteBlockedRef.current) return false;
+    const res = await writePlayerStateToIdb(nextState);
+    if (res.ok) {
+      lastPersistedStateRef.current = nextState;
+      if (res.backend === 'memory' && res.error) {
+        setStorageWarning(res.error);
+      }
+      return true;
+    }
+    setStorageWarning(
+      res.error ??
+        'Не удалось записать состояние в IndexedDB — прогресс сохранён в памяти вкладки и синхронизируется с Google Drive.'
+    );
+    return false;
+  }, []);
+
+  // Primary IndexedDB boot + one-time legacy localStorage migration (Hydration Lock active until finished)
+  useEffect(() => {
+    if (idbBootStartedRef.current) return;
+    idbBootStartedRef.current = true;
+    let cancelled = false;
+
+    void (async () => {
+      const [idbState, legacy] = await Promise.all([
+        readPlayerStateFromIdb(),
+        Promise.resolve(readLegacyLocalStorageSnapshot()),
+      ]);
+      if (cancelled) return;
+
+      let hydrated: PlayerState;
+
+      if (idbState) {
+        hydrated = mergeWithBaseState(idbState, true);
+        if (legacy.hadLegacyData) {
+          if (legacy.corruptRaw && !legacy.parsedState) {
+            await saveCorruptRecoveryRawToIdb(legacy.corruptRaw);
+          } else {
+            const legacyHydrated = mergeWithBaseState(legacy.parsedState ?? {}, true, {
+              legacySnapshot: legacy,
+            });
+            hydrated = mergeWithBaseState(deepMergePlayerStates(hydrated, legacyHydrated), true);
+          }
+        }
+      } else if (legacy.hadLegacyData) {
+        if (legacy.corruptRaw && !legacy.parsedState) {
+          await saveCorruptRecoveryRawToIdb(legacy.corruptRaw);
+          storageWriteBlockedRef.current = true;
+          setStorageWarning(
+            'Сохранённые данные при переносе из localStorage повреждены (сырая копия сохранена в IndexedDB). Автоматическая перезапись заблокирована — восстановите бэкап из Google Drive или JSON.'
+          );
+          hydrated = mergeWithBaseState({}, true, { legacySnapshot: legacy });
+        } else {
+          hydrated = mergeWithBaseState(legacy.parsedState ?? {}, true, {
+            legacySnapshot: legacy,
+          });
+        }
+      } else {
+        hydrated = mergeWithBaseState({}, true);
+      }
+
+      if (!storageWriteBlockedRef.current) {
+        const writeRes = await writePlayerStateToIdb(hydrated);
+        if (writeRes.ok) {
+          lastPersistedStateRef.current = hydrated;
+          if (legacy.hadLegacyData && !legacy.corruptRaw) {
+            cleanupLegacyLocalStorageStateKeys();
+          }
+          if (writeRes.backend === 'memory' && writeRes.error) {
+            setStorageWarning(writeRes.error);
+          }
+        } else if (writeRes.error) {
+          setStorageWarning(writeRes.error);
+        }
+      }
+
+      if (cancelled) return;
+      suppressNextAutoSyncRef.current = true;
+      latestStateRef.current = hydrated;
+      setState(hydrated);
+      isIdbHydratedRef.current = true;
+      setIdbHydrated(true);
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Sync Web Audio enabled state
   useEffect(() => {
     soundEngine.setEnabled(state.soundEnabled);
   }, [state.soundEnabled]);
 
-  // Keep Drive auto-sync metadata synchronized across components
-  useEffect(() => {
-    const syncDriveFlags = () => {
-      const meta = loadDriveSyncMeta();
-      const confirmed = isDriveAutoSyncConfirmed();
-      const initialDone = isInitialDriveSyncCompleted();
-      setDriveAutoSyncInfo((prev) => ({
-        ...prev,
-        confirmedInSession: confirmed,
-        initialSyncComplete: initialDone,
-        lastSyncedAt: meta?.lastSyncedAt ?? prev.lastSyncedAt,
-        status: !confirmed && prev.status === 'syncing' ? 'idle' : prev.status,
-      }));
-    };
-    window.addEventListener(DRIVE_AUTH_EVENT, syncDriveFlags);
-    return () => window.removeEventListener(DRIVE_AUTH_EVENT, syncDriveFlags);
-  }, []);
-
   const pushLocalToDriveNow = useCallback(
     async (
       snapshot?: PlayerState,
-      options?: { bypassGuard?: boolean }
+      options?: { bypassGuard?: boolean; isRetry?: boolean }
     ): Promise<{ ok: boolean; error?: string; blocked?: boolean }> => {
+      if (!isIdbHydratedRef.current) {
+        return { ok: false, error: 'Ожидание загрузки IndexedDB перед синхронизацией.' };
+      }
+
+      if (driveRetryTimerRef.current !== null) {
+        window.clearTimeout(driveRetryTimerRef.current);
+        driveRetryTimerRef.current = null;
+      }
+
       const token = await getAccessToken();
       if (!token) {
         setDriveAutoSyncConfirmed(false);
@@ -930,7 +719,7 @@ export default function App() {
           ...prev,
           confirmedInSession: false,
           status: 'needs_reauth',
-          errorMessage: 'Требуется обновить доступ к Google Drive (локальные данные сохранены).',
+          errorMessage: 'Обновите доступ Google Drive в 1 клик (данные надёжно сохранены в IndexedDB).',
         }));
         return {
           ok: false,
@@ -972,7 +761,7 @@ export default function App() {
             ...prev,
             status: 'error',
             errorMessage:
-              'Автоперезапись Drive заблокирована: в облаке больше записей за сегодня. Выберите «Объединить» или «Восстановить из облака».',
+              'Автоперезапись Drive остановлена: в облаке больше записей. Выберите «Объединить» или «Восстановить из облака».',
           }));
           return {
             ok: false,
@@ -981,8 +770,12 @@ export default function App() {
           };
         }
 
+        driveDirtyRef.current = false;
+        driveRetryCountRef.current = 0;
         setDriveAutoSyncInfo((prev) => ({
           ...prev,
+          confirmedInSession: true,
+          initialSyncComplete: true,
           status: 'synced',
           lastSyncedAt: result.meta.lastSyncedAt ?? new Date().toISOString(),
           errorMessage: undefined,
@@ -990,6 +783,7 @@ export default function App() {
         return { ok: true };
       } catch (err) {
         if (err instanceof DriveAuthExpiredError) {
+          driveRetryCountRef.current = 0;
           setDriveAutoSyncInfo((prev) => ({
             ...prev,
             confirmedInSession: false,
@@ -998,18 +792,240 @@ export default function App() {
           }));
           return { ok: false, error: err.message };
         }
-        const msg =
-          err instanceof Error ? err.message : 'Ошибка автосинхронизации с Google Drive.';
-        setDriveAutoSyncInfo((prev) => ({
-          ...prev,
-          status: 'error',
-          errorMessage: msg,
-        }));
-        return { ok: false, error: msg };
+
+        driveDirtyRef.current = true;
+        const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+        const nextRetryNum = driveRetryCountRef.current + 1;
+        if (!offline && nextRetryNum <= 2) {
+          driveRetryCountRef.current = nextRetryNum;
+          const delayMs = nextRetryNum === 1 ? 4500 : 12000;
+          setDriveAutoSyncInfo((prev) => ({
+            ...prev,
+            status: 'error',
+            errorMessage: `Временный сбой сети — автоповтор синхронизации #${nextRetryNum} (данные сохранены в IndexedDB).`,
+          }));
+          driveRetryTimerRef.current = window.setTimeout(() => {
+            driveRetryTimerRef.current = null;
+            void pushLocalToDriveNow(latestStateRef.current, { isRetry: true });
+          }, delayMs);
+        } else {
+          driveRetryCountRef.current = 0;
+          const msg = offline
+            ? 'Нет сети · изменения сохранены в IndexedDB и отправятся при появлении интернета.'
+            : err instanceof Error
+              ? err.message
+              : 'Ошибка автосинхронизации с Google Drive (данные сохранены в IndexedDB).';
+          setDriveAutoSyncInfo((prev) => ({
+            ...prev,
+            status: 'error',
+            errorMessage: msg,
+          }));
+        }
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Ошибка автосинхронизации с Google Drive.',
+        };
       }
     },
     []
   );
+
+  // Primary Hydration Lock gate & background pull+merge from dedicated Google Drive folder
+  const pullAndMergeFromDrive = useCallback(
+    async (options?: { pushIfChanged?: boolean; silent?: boolean }): Promise<{ ok: boolean; error?: string }> => {
+      if (!isIdbHydratedRef.current || drivePullInFlightRef.current) {
+        return { ok: false };
+      }
+
+      const token = await getAccessToken();
+      if (!token) {
+        return { ok: false };
+      }
+
+      drivePullInFlightRef.current = true;
+      lastDrivePullAtRef.current = Date.now();
+      if (!options?.silent) {
+        setDriveAutoSyncInfo((prev) => ({
+          ...prev,
+          status: 'checking',
+          errorMessage: undefined,
+        }));
+      }
+
+      try {
+        const folder = await findBackupFolder(token);
+        let cloudFound = false;
+        let finalState = latestStateRef.current;
+
+        if (folder) {
+          const latest = await findLatestSyncBackupInFolder(token, folder.id);
+          if (latest) {
+            cloudFound = true;
+            const cloudText = await downloadDriveFileText(token, latest.id);
+            const cloudParsed = JSON.parse(cloudText) as Partial<PlayerState>;
+            if (cloudParsed && typeof cloudParsed === 'object' && cloudParsed.owner) {
+              const hydratedCloud = mergeWithBaseState(cloudParsed, false);
+              const merged = mergeWithBaseState(
+                deepMergePlayerStates(latestStateRef.current, hydratedCloud),
+                false
+              );
+              merged.lastSavedAt =
+                typeof merged.lastSavedAt === 'string' && merged.lastSavedAt
+                  ? merged.lastSavedAt
+                  : new Date().toISOString();
+
+              storageWriteBlockedRef.current = false;
+              latestStateRef.current = merged;
+              finalState = merged;
+              await persistStateToIdb(merged);
+              suppressNextAutoSyncRef.current = true;
+              setState(merged);
+              updateDriveSyncMeta({
+                folderId: folder.id,
+                folderName: folder.name,
+                fileId: latest.id,
+                lastFileName: latest.name,
+                lastSyncedAt: latest.modifiedTime ?? new Date().toISOString(),
+              });
+            }
+          }
+        }
+
+        // Release Hydration Lock & activate automatic session sync
+        setInitialDriveSyncCompleted(true);
+        setDriveAutoSyncConfirmed(true);
+        const syncedMeta = loadDriveSyncMeta();
+
+        if (!cloudFound || options?.pushIfChanged || driveDirtyRef.current) {
+          const pushRes = await pushLocalToDriveNow(finalState, { bypassGuard: true });
+          return { ok: pushRes.ok, error: pushRes.error };
+        }
+
+        setDriveAutoSyncInfo((prev) => ({
+          ...prev,
+          confirmedInSession: true,
+          initialSyncComplete: true,
+          status: 'synced',
+          lastSyncedAt: syncedMeta?.lastSyncedAt ?? new Date().toISOString(),
+          errorMessage: undefined,
+        }));
+        return { ok: true };
+      } catch (err) {
+        if (err instanceof DriveAuthExpiredError) {
+          setDriveAutoSyncInfo((prev) => ({
+            ...prev,
+            confirmedInSession: false,
+            initialSyncComplete: false,
+            status: 'needs_reauth',
+            errorMessage: err.message,
+          }));
+          return { ok: false, error: err.message };
+        }
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Не удалось проверить папку Google Drive — запись в облако временно приостановлена для защиты данных.';
+        if (!options?.silent) {
+          setDriveAutoSyncInfo((prev) => ({
+            ...prev,
+            status: 'error',
+            errorMessage: msg,
+          }));
+        }
+        return { ok: false, error: msg };
+      } finally {
+        drivePullInFlightRef.current = false;
+      }
+    },
+    [persistStateToIdb, pushLocalToDriveNow]
+  );
+
+  // Automatic initial pull+merge whenever IndexedDB is ready AND Drive token becomes available
+  useEffect(() => {
+    if (!idbHydrated) return;
+
+    const handleAuthOrReady = () => {
+      const meta = loadDriveSyncMeta();
+      const confirmed = isDriveAutoSyncConfirmed();
+      const initialDone = isInitialDriveSyncCompleted();
+      setDriveAutoSyncInfo((prev) => ({
+        ...prev,
+        confirmedInSession: confirmed,
+        initialSyncComplete: initialDone,
+        lastSyncedAt: meta?.lastSyncedAt ?? prev.lastSyncedAt,
+        status: !confirmed && prev.status === 'syncing' ? 'idle' : prev.status,
+      }));
+
+      void (async () => {
+        const token = await getAccessToken();
+        if (token && !isInitialDriveSyncCompleted()) {
+          await pullAndMergeFromDrive({ pushIfChanged: true, silent: false });
+        }
+      })();
+    };
+
+    handleAuthOrReady();
+    window.addEventListener(DRIVE_AUTH_EVENT, handleAuthOrReady);
+    return () => window.removeEventListener(DRIVE_AUTH_EVENT, handleAuthOrReady);
+  }, [idbHydrated, pullAndMergeFromDrive]);
+
+  // Automatic background sync on visibilitychange, focus, and online events
+  useEffect(() => {
+    if (!idbHydrated) return;
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        if (
+          driveDirtyRef.current &&
+          isDriveAutoSyncConfirmed() &&
+          isInitialDriveSyncCompleted()
+        ) {
+          if (autoSyncTimerRef.current !== null) {
+            window.clearTimeout(autoSyncTimerRef.current);
+            autoSyncTimerRef.current = null;
+          }
+          void pushLocalToDriveNow(latestStateRef.current);
+        }
+        return;
+      }
+
+      if (document.visibilityState === 'visible') {
+        const elapsed = Date.now() - lastDrivePullAtRef.current;
+        if (elapsed >= 20_000) {
+          void pullAndMergeFromDrive({ pushIfChanged: driveDirtyRef.current, silent: true });
+        }
+      }
+    };
+
+    const handleFocus = () => {
+      const elapsed = Date.now() - lastDrivePullAtRef.current;
+      if (elapsed >= 25_000) {
+        void pullAndMergeFromDrive({ pushIfChanged: driveDirtyRef.current, silent: true });
+      }
+    };
+
+    const handleOnline = () => {
+      void pullAndMergeFromDrive({ pushIfChanged: true, silent: true });
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('focus', handleFocus);
+    window.addEventListener('online', handleOnline);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [idbHydrated, pullAndMergeFromDrive, pushLocalToDriveNow]);
+
+  // Clean up any pending retry timer on unmount
+  useEffect(() => {
+    return () => {
+      if (driveRetryTimerRef.current !== null) {
+        window.clearTimeout(driveRetryTimerRef.current);
+      }
+    };
+  }, []);
 
   const handleConfirmSessionAutoSync = useCallback(
     (enabled: boolean, options?: { syncNow?: boolean }) => {
@@ -1032,69 +1048,17 @@ export default function App() {
             ...prev,
             confirmedInSession: false,
             status: 'needs_reauth',
-            errorMessage: 'Требуется вход в Google Drive для включения автосинхронизации.',
+            errorMessage: 'Войдите в Google Drive — после этого автосинхронизация заработает автоматически.',
           }));
           return;
         }
 
-        // Strict primary sync gate: ALWAYS read & non-destructively merge from the dedicated folder
-        // before permitting debounce auto-save to write over the cloud file.
         if (!isInitialDriveSyncCompleted()) {
-          setDriveAutoSyncInfo((prev) => ({
-            ...prev,
-            status: 'checking',
-            errorMessage: undefined,
-          }));
-          try {
-            const folder = await findBackupFolder(token);
-            if (folder) {
-              const latest = await findLatestSyncBackupInFolder(token, folder.id);
-              if (latest) {
-                const cloudText = await downloadDriveFileText(token, latest.id);
-                const cloudParsed = JSON.parse(cloudText) as Partial<PlayerState>;
-                if (cloudParsed && typeof cloudParsed === 'object' && cloudParsed.owner) {
-                  const hydratedCloud = mergeWithBaseState(cloudParsed, false, {
-                    hydrateFromLocalStorage: false,
-                  });
-                  const merged = mergeWithBaseState(
-                    deepMergePlayerStates(latestStateRef.current, hydratedCloud),
-                    false,
-                    { hydrateFromLocalStorage: false }
-                  );
-                  merged.lastSavedAt = new Date().toISOString();
-                  storageWriteBlockedRef.current = false;
-                  latestStateRef.current = merged;
-                  const saveRes = savePlayerStateSafely(STORAGE_KEY, merged);
-                  if (saveRes.ok) {
-                    lastPersistedStateRef.current = merged;
-                    mirrorDailyKeysToLocalStorage(merged);
-                  }
-                  suppressNextAutoSyncRef.current = true;
-                  setState(merged);
-                }
-              }
-            }
-            setInitialDriveSyncCompleted(true);
-          } catch (err) {
-            if (err instanceof DriveAuthExpiredError) {
-              setDriveAutoSyncInfo((prev) => ({
-                ...prev,
-                confirmedInSession: false,
-                initialSyncComplete: false,
-                status: 'needs_reauth',
-                errorMessage: err.message,
-              }));
-              return;
-            }
-            setDriveAutoSyncInfo((prev) => ({
-              ...prev,
-              confirmedInSession: false,
-              status: 'error',
-              errorMessage:
-                'Не удалось выполнить первичную проверку папки Google Drive — автоперезапись остановлена для защиты данных.',
-            }));
-            return;
-          }
+          await pullAndMergeFromDrive({
+            pushIfChanged: options?.syncNow !== false,
+            silent: false,
+          });
+          return;
         }
 
         setDriveAutoSyncConfirmed(true);
@@ -1110,43 +1074,25 @@ export default function App() {
         }
       })();
     },
-    [pushLocalToDriveNow]
+    [pullAndMergeFromDrive, pushLocalToDriveNow]
   );
 
-  // Autosave to localStorage (keeps overwrite lock active after boot read/parse failure until explicit restore)
-  // + debounced auto-sync to Google Drive when confirmed in current session
+  // Autosave to IndexedDB + fast debounced (1.2s) auto-sync to Google Drive once Hydration Lock is cleared
   useEffect(() => {
-    if (storageWriteBlockedRef.current) {
-      hasMountedRef.current = true;
+    if (!idbHydrated || storageWriteBlockedRef.current) {
       return;
     }
 
     if (lastPersistedStateRef.current !== state) {
-      const saveRes = savePlayerStateSafely(STORAGE_KEY, state);
-      if (saveRes.ok) {
-        lastPersistedStateRef.current = state;
-        if (saveRes.quotaFallbackUsed && saveRes.strippedPhotos > 0) {
-          setStorageWarning(
-            `Квота localStorage почти заполнена: чтобы сохранить все текстовые записи дня без потерь, в хранилище пропущены тяжёлые фото (${saveRes.strippedPhotos} шт.). Скачайте JSON-бэкап или синхронизируйтесь с Google Drive.`
-          );
-        }
-      } else {
-        setStorageWarning(
-          saveRes.error ??
-            'Ошибка записи в localStorage (закончилось место или хранилище заблокировано браузером). Прогресс сохранён в памяти текущей вкладки — скачайте JSON-бэкап прямо сейчас.'
-        );
-      }
-    }
-
-    if (!hasMountedRef.current) {
-      hasMountedRef.current = true;
-      return;
+      void persistStateToIdb(state);
     }
 
     if (suppressNextAutoSyncRef.current) {
       suppressNextAutoSyncRef.current = false;
       return;
     }
+
+    driveDirtyRef.current = true;
 
     if (!driveAutoSyncInfo.confirmedInSession || !driveAutoSyncInfo.initialSyncComplete) {
       return;
@@ -1158,7 +1104,7 @@ export default function App() {
     autoSyncTimerRef.current = window.setTimeout(() => {
       autoSyncTimerRef.current = null;
       void pushLocalToDriveNow(latestStateRef.current);
-    }, 2500);
+    }, 1200);
 
     return () => {
       if (autoSyncTimerRef.current !== null) {
@@ -1166,9 +1112,11 @@ export default function App() {
       }
     };
   }, [
+    idbHydrated,
     state,
     driveAutoSyncInfo.confirmedInSession,
     driveAutoSyncInfo.initialSyncComplete,
+    persistStateToIdb,
     pushLocalToDriveNow,
   ]);
 
@@ -1667,11 +1615,8 @@ export default function App() {
         lastSavedAt: nowIso,
       };
 
-      if (!storageWriteBlockedRef.current) {
-        const saveRes = savePlayerStateSafely(STORAGE_KEY, nextState);
-        if (saveRes.ok) {
-          lastPersistedStateRef.current = nextState;
-        }
+      if (!storageWriteBlockedRef.current && isIdbHydratedRef.current) {
+        void persistStateToIdb(nextState);
       }
       return nextState;
     });
@@ -2118,7 +2063,7 @@ export default function App() {
     if (safePhoto.dropped) {
       soundEngine.playError();
       setStorageWarning(
-        'Фото вещи превышает безопасный лимит localStorage — предмет сохранён без фото.'
+        'Фото вещи превышает безопасный размер для синхронизации — предмет сохранён без фото.'
       );
       return;
     }
@@ -2160,7 +2105,7 @@ export default function App() {
     if (safePhoto.dropped || !safePhoto.photoDataUrl) {
       soundEngine.playError();
       setStorageWarning(
-        'Фото прогресса превышает безопасный лимит localStorage — выберите более лёгкое изображение.'
+        'Фото прогресса превышает безопасный размер для синхронизации — выберите более лёгкое изображение.'
       );
       return;
     }
@@ -2415,7 +2360,7 @@ export default function App() {
     const finalPhoto = safePhoto.photoDataUrl;
     if (safePhoto.dropped) {
       setStorageWarning(
-        'Замер веса сохранён, но фото превысило безопасный лимит localStorage и не было прикреплено.'
+        'Замер веса сохранён, но фото превысило безопасный размер для синхронизации и не было прикреплено.'
       );
     }
 
@@ -2659,7 +2604,7 @@ export default function App() {
     entry: Omit<FoodEntry, 'id' | 'timestamp'>,
     coords: { x: number; y: number }
   ) => {
-    // Keep only text/macros data for food entries (never persist food photoDataUrl in state/localStorage)
+    // Keep only text/macros data for food entries (never persist food photoDataUrl in IndexedDB or Drive)
     const { photoDataUrl: _discardedPhoto, ...textOnlyEntry } = entry;
     const sanitizedEntry: Omit<FoodEntry, 'id' | 'timestamp'> = {
       ...textOnlyEntry,
@@ -2705,17 +2650,8 @@ export default function App() {
         ],
         lastSavedAt: new Date().toISOString(),
       };
-      if (!storageWriteBlockedRef.current) {
-        saveFoodLogMirror(nextFoodLog);
-        const saveRes = savePlayerStateSafely(STORAGE_KEY, next);
-        if (saveRes.ok) {
-          lastPersistedStateRef.current = next;
-          if (saveRes.quotaFallbackUsed && saveRes.strippedPhotos > 0) {
-            setStorageWarning(
-              `Запись питания сохранена; ради защиты квоты localStorage пропущены старые тяжёлые фото (${saveRes.strippedPhotos} шт.).`
-            );
-          }
-        }
+      if (!storageWriteBlockedRef.current && isIdbHydratedRef.current) {
+        void persistStateToIdb(next);
       }
       return next;
     });
@@ -3277,10 +3213,6 @@ export default function App() {
 
     const todayKey = getTodayIso();
     const tomorrowKey = getTomorrowLocalDateKey();
-    saveMainStep(tomorrowKey, {
-      text: tomorrowStep,
-      completed: false,
-    });
 
     const proofParts = [
       `Сдвинулось: ${moved}`,
@@ -3758,7 +3690,6 @@ export default function App() {
           ? { cameraConfirmed: true, cameraConfirmedAt: nowIso }
           : { micConfirmed: true, micConfirmedAt: nowIso }),
       };
-      saveMediaPermissions(nextPerms);
       return {
         ...prev,
         mediaPermissions: nextPerms,
@@ -3923,11 +3854,9 @@ export default function App() {
         soundEngine.playError();
         return { ok: false, error: 'Файл не похож на бэкап «Жадные Игры — RPG OS».' };
       }
-      const restoredCloud = mergeWithBaseState(parsed, false, { hydrateFromLocalStorage: false });
+      const restoredCloud = mergeWithBaseState(parsed, false);
       const finalState = options?.mergeWithLocal
-        ? mergeWithBaseState(deepMergePlayerStates(latestStateRef.current, restoredCloud), false, {
-            hydrateFromLocalStorage: false,
-          })
+        ? mergeWithBaseState(deepMergePlayerStates(latestStateRef.current, restoredCloud), false)
         : restoredCloud;
 
       if (options?.fromDrive && !options?.mergeWithLocal) {
@@ -3940,25 +3869,14 @@ export default function App() {
         finalState.lastSavedAt = new Date().toISOString();
       }
 
-      // Synchronously update ref + localStorage before any immediate Drive sync (e.g. "Объединить (без потерь)")
+      // Immediately update ref & persist to IndexedDB before any Drive sync
       storageWriteBlockedRef.current = false;
       latestStateRef.current = finalState;
-      const saveRes = savePlayerStateSafely(STORAGE_KEY, finalState);
-      if (saveRes.ok) {
-        lastPersistedStateRef.current = finalState;
-        mirrorDailyKeysToLocalStorage(finalState);
-      }
+      void persistStateToIdb(finalState);
 
       soundEngine.playLevelUp();
       setState(finalState);
-      setStorageWarning(
-        !saveRes.ok
-          ? (saveRes.error ??
-              'Данные загружены в текущую вкладку, но не удалось записать в localStorage (проверьте квоту или доступ хранилища). Скачайте JSON-бэкап прямо сейчас.')
-          : saveRes.quotaFallbackUsed && saveRes.strippedPhotos > 0
-            ? `Бэкап восстановлен; чтобы уложиться в квоту localStorage, пропущены тяжёлые фото (${saveRes.strippedPhotos} шт.), все текстовые данные сохранены.`
-            : null
-      );
+      setStorageWarning(null);
       return { ok: true, mergedState: finalState };
     } catch {
       soundEngine.playError();
@@ -3970,32 +3888,16 @@ export default function App() {
     if (!blockedDriveConflict) return;
     const conflict = blockedDriveConflict;
     setBlockedDriveConflict(null);
-    const hydratedCloud = mergeWithBaseState(conflict.cloudState, false, {
-      hydrateFromLocalStorage: false,
-    });
+    const hydratedCloud = mergeWithBaseState(conflict.cloudState, false);
     const merged = mergeWithBaseState(
       deepMergePlayerStates(latestStateRef.current, hydratedCloud),
-      false,
-      { hydrateFromLocalStorage: false }
+      false
     );
     merged.lastSavedAt = new Date().toISOString();
     storageWriteBlockedRef.current = false;
     latestStateRef.current = merged;
-    const saveRes = savePlayerStateSafely(STORAGE_KEY, merged);
-    if (saveRes.ok) {
-      lastPersistedStateRef.current = merged;
-      mirrorDailyKeysToLocalStorage(merged);
-      setStorageWarning(
-        saveRes.quotaFallbackUsed && saveRes.strippedPhotos > 0
-          ? `Объединённые данные сохранены; ради квоты localStorage пропущены тяжёлые фото (${saveRes.strippedPhotos} шт.).`
-          : null
-      );
-    } else {
-      setStorageWarning(
-        saveRes.error ??
-          'Объединённые данные применены в памяти, но не удалось записать в localStorage (закончилось место или хранилище заблокировано).'
-      );
-    }
+    await persistStateToIdb(merged);
+    setStorageWarning(null);
     suppressNextAutoSyncRef.current = true;
     setState(merged);
     soundEngine.playLevelUp();
@@ -4018,6 +3920,7 @@ export default function App() {
     const fresh = createInitialState();
     storageWriteBlockedRef.current = false;
     latestStateRef.current = fresh;
+    void persistStateToIdb(fresh);
     setState(fresh);
   };
 
@@ -4181,12 +4084,13 @@ export default function App() {
         </div>
       )}
 
-      {/* Startup Google Drive Sync Banner (enabled by default with timestamp protection) */}
+      {/* Startup Google Drive Sync Banner (automatic merge & background sync with Hydration Lock) */}
       <StartupDriveSyncBanner
         localLastSavedAt={state.lastSavedAt}
         autoSyncInfo={driveAutoSyncInfo}
         onImportBackup={handleImportBackup}
         onPushLocalToDrive={(opts) => pushLocalToDriveNow(latestStateRef.current, opts)}
+        onAutoPullAndMerge={() => pullAndMergeFromDrive({ pushIfChanged: true, silent: false })}
         onConfirmSessionAutoSync={handleConfirmSessionAutoSync}
         onOpenDriveSettings={() => {
           setActiveTab('goals_lore');
@@ -4415,11 +4319,6 @@ export default function App() {
                   const nowIso = new Date().toISOString();
 
                   if (!commitToLog) {
-                    const dailySaved = storageWriteBlockedRef.current
-                      ? false
-                      : sleepEntry
-                        ? saveDailySleepLog(targetDateKey, sleepEntry)
-                        : saveDailySleep(targetDateKey, exactHours);
                     setState((prev) => {
                       const next: PlayerState = {
                         ...prev,
@@ -4444,10 +4343,13 @@ export default function App() {
                         lastSavedAt: nowIso,
                       };
                       latestStateRef.current = next;
+                      if (!storageWriteBlockedRef.current && isIdbHydratedRef.current) {
+                        void persistStateToIdb(next);
+                      }
                       return next;
                     });
                     return {
-                      ok: !storageWriteBlockedRef.current && dailySaved,
+                      ok: !storageWriteBlockedRef.current,
                       hours: exactHours,
                       bedtime: sleepEntry?.bedtime,
                       wakeTime: sleepEntry?.wakeTime,
@@ -4504,49 +4406,18 @@ export default function App() {
                       wakeTime: sleepEntry?.wakeTime,
                       dateKey: targetDateKey,
                       error:
-                        'Запись в localStorage заблокирована после ошибки чтения при старте — сначала восстановите бэкап из Google Drive или JSON.',
+                        'Запись в IndexedDB заблокирована после ошибки чтения при старте — сначала восстановите бэкап из Google Drive или JSON.',
                     };
                   }
 
-                  const saveRes = savePlayerStateSafely(STORAGE_KEY, next);
-                  if (saveRes.ok) {
-                    lastPersistedStateRef.current = next;
-                    if (saveRes.quotaFallbackUsed && saveRes.strippedPhotos > 0) {
-                      setStorageWarning(
-                        `Сон сохранён; ради квоты localStorage пропущены старые тяжёлые фото (${saveRes.strippedPhotos} шт.).`
-                      );
-                    }
-                  } else {
-                    setStorageWarning(
-                      saveRes.error ??
-                        'Ошибка записи в localStorage (закончилось место или хранилище заблокировано браузером). Прогресс сохранён в памяти текущей вкладки — скачайте JSON-бэкап прямо сейчас.'
-                    );
-                  }
-                  const dailySaved = sleepEntry
-                    ? saveDailySleepLog(targetDateKey, sleepEntry)
-                    : saveDailySleep(targetDateKey, exactHours);
-
-                  if (!saveRes.ok) {
-                    return {
-                      ok: false,
-                      hours: exactHours,
-                      bedtime: sleepEntry?.bedtime,
-                      wakeTime: sleepEntry?.wakeTime,
-                      dateKey: targetDateKey,
-                      error:
-                        `Сон ${exactHours.toFixed(1)} ч зафиксирован в текущей вкладке, но не записан в localStorage (закончилось место или хранилище заблокировано). Скачайте JSON-бэкап.`,
-                    };
-                  }
+                  void persistStateToIdb(next);
 
                   return {
-                    ok: dailySaved,
+                    ok: true,
                     hours: exactHours,
                     bedtime: sleepEntry?.bedtime,
                     wakeTime: sleepEntry?.wakeTime,
                     dateKey: targetDateKey,
-                    error: dailySaved
-                      ? undefined
-                      : `Основное состояние сохранено (${exactHours.toFixed(1)} ч), но отдельный дневной ключ сна не записался в localStorage.`,
                   };
                 }}
                 onSetWeightKg={(weight) =>
@@ -4571,12 +4442,8 @@ export default function App() {
                       foodLog: nextFoodLog,
                       lastSavedAt: new Date().toISOString(),
                     };
-                    if (!storageWriteBlockedRef.current) {
-                      saveFoodLogMirror(nextFoodLog);
-                      const saveRes = savePlayerStateSafely(STORAGE_KEY, next);
-                      if (saveRes.ok) {
-                        lastPersistedStateRef.current = next;
-                      }
+                    if (!storageWriteBlockedRef.current && isIdbHydratedRef.current) {
+                      void persistStateToIdb(next);
                     }
                     return next;
                   });
@@ -4595,12 +4462,8 @@ export default function App() {
                       foodLog: nextFoodLog,
                       lastSavedAt: new Date().toISOString(),
                     };
-                    if (!storageWriteBlockedRef.current) {
-                      saveFoodLogMirror(nextFoodLog);
-                      const saveRes = savePlayerStateSafely(STORAGE_KEY, next);
-                      if (saveRes.ok) {
-                        lastPersistedStateRef.current = next;
-                      }
+                    if (!storageWriteBlockedRef.current && isIdbHydratedRef.current) {
+                      void persistStateToIdb(next);
                     }
                     return next;
                   });

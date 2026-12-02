@@ -21,7 +21,6 @@ import { MIN_PROOF_LENGTH, validateProofText } from '../../utils/engine';
 import { buildFinanceStrategist } from '../../utils/advisors';
 import { soundEngine } from '../../utils/sound';
 
-const WEEKLY_FUNNEL_STORAGE_KEY = 'rpg_os_finance_funnel_weekly';
 const WEEKLY_TOUCHES_GOAL = 15;
 const WEEKLY_DEMOS_GOAL = 2;
 
@@ -47,32 +46,17 @@ function createEmptyWeeklyFunnel(weekStart: string = getMondayDateKey()): Weekly
   };
 }
 
-function loadWeeklyFunnel(): WeeklyFunnelState {
+function resolveStateWeeklyFunnel(stateFunnel?: FinanceWeeklyFunnelState): WeeklyFunnelState {
   const currentMonday = getMondayDateKey();
-  try {
-    const raw = localStorage.getItem(WEEKLY_FUNNEL_STORAGE_KEY);
-    if (!raw) return createEmptyWeeklyFunnel(currentMonday);
-    const parsed = JSON.parse(raw) as Partial<WeeklyFunnelState>;
-    if (!parsed || typeof parsed !== 'object' || parsed.weekStart !== currentMonday) {
-      return createEmptyWeeklyFunnel(currentMonday);
-    }
-    return {
-      weekStart: currentMonday,
-      touches: typeof parsed.touches === 'number' && parsed.touches >= 0 ? parsed.touches : 0,
-      demos: typeof parsed.demos === 'number' && parsed.demos >= 0 ? parsed.demos : 0,
-      entries: Array.isArray(parsed.entries) ? parsed.entries.slice(0, 12) : [],
-    };
-  } catch {
+  if (!stateFunnel || stateFunnel.weekStart !== currentMonday) {
     return createEmptyWeeklyFunnel(currentMonday);
   }
-}
-
-function saveWeeklyFunnel(data: WeeklyFunnelState): void {
-  try {
-    localStorage.setItem(WEEKLY_FUNNEL_STORAGE_KEY, JSON.stringify(data));
-  } catch {
-    // Ignore storage quota/privacy mode failures
-  }
+  return {
+    weekStart: currentMonday,
+    touches: typeof stateFunnel.touches === 'number' && stateFunnel.touches >= 0 ? stateFunnel.touches : 0,
+    demos: typeof stateFunnel.demos === 'number' && stateFunnel.demos >= 0 ? stateFunnel.demos : 0,
+    entries: Array.isArray(stateFunnel.entries) ? stateFunnel.entries.slice(0, 12) : [],
+  };
 }
 
 interface FinanceTabProps {
@@ -141,37 +125,15 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
 
   const [questProofs, setQuestProofs] = useState<Record<string, string>>({});
 
-  // Weekly No-Call Money Funnel state (auto-resets every Monday, synced with PlayerState)
-  const [funnel, setFunnel] = useState<WeeklyFunnelState>(() => {
-    const localFunnel = loadWeeklyFunnel();
-    const stateFunnel = state.financeWeeklyFunnel;
-    if (stateFunnel && stateFunnel.weekStart === localFunnel.weekStart) {
-      return stateFunnel.touches + stateFunnel.demos > localFunnel.touches + localFunnel.demos
-        ? stateFunnel
-        : localFunnel;
-    }
-    return localFunnel;
-  });
+  // Weekly No-Call Money Funnel state (auto-resets every Monday, stored in PlayerState → IndexedDB + Drive)
+  const [funnel, setFunnel] = useState<WeeklyFunnelState>(() =>
+    resolveStateWeeklyFunnel(state.financeWeeklyFunnel)
+  );
   const [touchTargetInput, setTouchTargetInput] = useState('');
   const [demoBuiltInput, setDemoBuiltInput] = useState('');
 
   useEffect(() => {
-    const stateFunnel = state.financeWeeklyFunnel;
-    if (!stateFunnel) return;
-    const currentMonday = getMondayDateKey();
-    if (stateFunnel.weekStart !== currentMonday) return;
-    setFunnel((prev) => {
-      if (
-        prev.weekStart !== currentMonday ||
-        stateFunnel.touches > prev.touches ||
-        stateFunnel.demos > prev.demos ||
-        stateFunnel.entries.length > prev.entries.length
-      ) {
-        saveWeeklyFunnel(stateFunnel);
-        return stateFunnel;
-      }
-      return prev;
-    });
+    setFunnel(resolveStateWeeklyFunnel(state.financeWeeklyFunnel));
   }, [state.financeWeeklyFunnel]);
 
   useEffect(() => {
@@ -180,7 +142,7 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
       setFunnel((prev) => {
         if (prev.weekStart !== currentMonday) {
           const fresh = createEmptyWeeklyFunnel(currentMonday);
-          saveWeeklyFunnel(fresh);
+          onSyncWeeklyFunnel?.(fresh);
           return fresh;
         }
         return prev;
@@ -188,7 +150,7 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
     };
     window.addEventListener('focus', checkMondayReset);
     return () => window.removeEventListener('focus', checkMondayReset);
-  }, []);
+  }, [onSyncWeeklyFunnel]);
 
   const touchesPct = Math.min(100, Math.round((funnel.touches / WEEKLY_TOUCHES_GOAL) * 100));
   const demosPct = Math.min(100, Math.round((funnel.demos / WEEKLY_DEMOS_GOAL) * 100));
@@ -215,7 +177,6 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
       ],
     };
     setFunnel(nextState);
-    saveWeeklyFunnel(nextState);
     onSyncWeeklyFunnel?.(nextState);
     setTouchTargetInput('');
 
@@ -248,7 +209,6 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
       ],
     };
     setFunnel(nextState);
-    saveWeeklyFunnel(nextState);
     onSyncWeeklyFunnel?.(nextState);
     setDemoBuiltInput('');
 
@@ -265,7 +225,6 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
     soundEngine.playClick();
     const fresh = createEmptyWeeklyFunnel(getMondayDateKey());
     setFunnel(fresh);
-    saveWeeklyFunnel(fresh);
     onSyncWeeklyFunnel?.(fresh);
   };
 

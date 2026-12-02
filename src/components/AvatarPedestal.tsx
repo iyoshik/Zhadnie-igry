@@ -58,23 +58,15 @@ import {
 import { compressImageFile, sanitizePhotoForStorage } from '../utils/imageCompress';
 import {
   buildDailyPlanReportText,
-  clearCustomPillarTasks,
   DAILY_PILLARS,
-  DAILY_SYNC_EVENT,
   type DailyPillarItem,
   DEFAULT_MAIN_STEP_TEXT,
   downloadPillarsIcs,
   downloadSinglePillarIcs,
   getLocalDateKey,
   getPillarMicroAction,
-  getPillarsStorageKey,
-  loadCustomPillarTasks,
-  loadDailyPillars,
-  loadMainStep,
   type MainStepState,
   notifyDailyStorageChanged,
-  saveCustomPillarTasks,
-  saveMainStep,
 } from '../utils/pillarsCalendar';
 import {
   formatArtifactLabel,
@@ -457,16 +449,14 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
   );
   const [completedPillars, setCompletedPillars] = useState<Record<string, boolean>>(() => {
     const todayKey = getLocalDateKey();
-    const fromStorage = loadDailyPillars(todayKey);
     const fromState = state.dailyPillarsByDate?.[todayKey] ?? {};
     const merged: Record<string, boolean> = {};
     for (const p of DAILY_PILLARS) {
-      merged[p.id] = Boolean(fromState[p.id] || fromStorage[p.id]);
+      merged[p.id] = Boolean(fromState[p.id]);
     }
     return merged;
   });
   const [customMicroActions, setCustomMicroActions] = useState<Record<string, string>>(() => ({
-    ...loadCustomPillarTasks(),
     ...(state.customPillarTasks ?? {}),
   }));
   const [isEditingPillars, setIsEditingPillars] = useState(false);
@@ -477,19 +467,15 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
   const [dailyReportCopied, setDailyReportCopied] = useState(false);
   const [mainStep, setMainStep] = useState<MainStepState>(() => {
     const todayKey = getLocalDateKey();
-    const fromStorage = loadMainStep(todayKey);
     const fromState = state.mainStepByDate?.[todayKey];
     if (fromState) {
       return {
-        text:
-          fromState.text && fromState.text !== DEFAULT_MAIN_STEP_TEXT
-            ? fromState.text
-            : fromStorage.text,
-        completed: Boolean(fromState.completed || fromStorage.completed),
-        artifactUrl: fromState.artifactUrl ?? fromStorage.artifactUrl,
+        text: fromState.text?.trim() ? fromState.text.trim() : DEFAULT_MAIN_STEP_TEXT,
+        completed: Boolean(fromState.completed),
+        artifactUrl: fromState.artifactUrl,
       };
     }
-    return fromStorage;
+    return { text: DEFAULT_MAIN_STEP_TEXT, completed: false };
   });
   const [isEditingMainStep, setIsEditingMainStep] = useState(false);
   const [mainStepDraft, setMainStepDraft] = useState('');
@@ -540,9 +526,9 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
         return false;
       }
 
-      // Verify completion state directly against localStorage for the current date
-      const completedInStorage = loadDailyPillars(dateKey);
-      if (completedInStorage[duePillar.id]) {
+      // Verify completion state directly from PlayerState for the current date
+      const completedInState = state.dailyPillarsByDate?.[dateKey] ?? {};
+      if (completedInState[duePillar.id]) {
         return false;
       }
 
@@ -554,7 +540,7 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
 
       try {
         const targetTab = duePillar.tab;
-        const customTasks = loadCustomPillarTasks();
+        const customTasks = state.customPillarTasks ?? {};
         const microActionText = resolveAdaptivePillarStep(state, duePillar, dateKey, {
           customTasks,
         }).text;
@@ -629,8 +615,22 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
       setNotificationPermission(getNotificationPermissionSafe());
       setPillarsDateKey((prevKey) => {
         if (prevKey !== currentKey) {
-          setCompletedPillars(loadDailyPillars(currentKey));
-          setMainStep(loadMainStep(currentKey));
+          const dayPillars = state.dailyPillarsByDate?.[currentKey] ?? {};
+          const nextMap: Record<string, boolean> = {};
+          for (const p of DAILY_PILLARS) {
+            nextMap[p.id] = Boolean(dayPillars[p.id]);
+          }
+          setCompletedPillars(nextMap);
+          const dayMain = state.mainStepByDate?.[currentKey];
+          setMainStep(
+            dayMain
+              ? {
+                  text: dayMain.text?.trim() ? dayMain.text.trim() : DEFAULT_MAIN_STEP_TEXT,
+                  completed: Boolean(dayMain.completed),
+                  artifactUrl: dayMain.artifactUrl,
+                }
+              : { text: DEFAULT_MAIN_STEP_TEXT, completed: false }
+          );
           setShowMainStepNudge(false);
           return currentKey;
         }
@@ -639,48 +639,33 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
       checkAndSendPillarNotification(currentKey, nowMinutes);
     };
 
-    const syncFromExternalUpdate = () => {
-      const currentKey = getLocalDateKey();
-      setCompletedPillars(loadDailyPillars(currentKey));
-      setMainStep(loadMainStep(currentKey));
-      setCustomMicroActions(loadCustomPillarTasks());
-    };
-
     syncClockAndDate();
     const intervalId = window.setInterval(syncClockAndDate, 30_000);
     window.addEventListener('focus', syncClockAndDate);
-    window.addEventListener('storage', syncFromExternalUpdate);
-    window.addEventListener(DAILY_SYNC_EVENT, syncFromExternalUpdate);
     return () => {
       window.clearInterval(intervalId);
       window.removeEventListener('focus', syncClockAndDate);
-      window.removeEventListener('storage', syncFromExternalUpdate);
-      window.removeEventListener(DAILY_SYNC_EVENT, syncFromExternalUpdate);
     };
-  }, [checkAndSendPillarNotification]);
+  }, [checkAndSendPillarNotification, state.dailyPillarsByDate, state.mainStepByDate]);
 
-  // Keep local 4 Pillars & Main Step synchronized when PlayerState changes (e.g. Drive restore/merge or chronicle recovery)
+  // Keep local 4 Pillars & Main Step synchronized when PlayerState changes (IndexedDB hydration or Drive merge)
   useEffect(() => {
     const currentKey = getLocalDateKey();
-    const statePillars = state.dailyPillarsByDate?.[currentKey];
-    if (statePillars) {
-      const storagePillars = loadDailyPillars(currentKey);
-      const next: Record<string, boolean> = {};
-      for (const p of DAILY_PILLARS) {
-        next[p.id] = Boolean(statePillars[p.id] ?? storagePillars[p.id]);
-      }
-      setCompletedPillars(next);
+    const statePillars = state.dailyPillarsByDate?.[currentKey] ?? {};
+    const next: Record<string, boolean> = {};
+    for (const p of DAILY_PILLARS) {
+      next[p.id] = Boolean(statePillars[p.id]);
     }
+    setCompletedPillars(next);
     const stateMain = state.mainStepByDate?.[currentKey];
     if (stateMain) {
-      setMainStep((prev) => ({
-        text:
-          stateMain.text && stateMain.text !== DEFAULT_MAIN_STEP_TEXT
-            ? stateMain.text
-            : prev.text,
+      setMainStep({
+        text: stateMain.text?.trim() ? stateMain.text.trim() : DEFAULT_MAIN_STEP_TEXT,
         completed: Boolean(stateMain.completed),
-        artifactUrl: stateMain.artifactUrl ?? prev.artifactUrl,
-      }));
+        artifactUrl: stateMain.artifactUrl,
+      });
+    } else {
+      setMainStep({ text: DEFAULT_MAIN_STEP_TEXT, completed: false });
     }
     if (state.customPillarTasks) {
       setCustomMicroActions((prev) => ({ ...prev, ...state.customPillarTasks }));
@@ -842,7 +827,6 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
       artifactUrl: mainStep.artifactUrl,
     };
     setMainStep(nextMainStep);
-    saveMainStep(currentKey, nextMainStep);
     onSaveMainStepText?.({
       text: nextMainStep.text,
       completed: nextMainStep.completed,
@@ -864,7 +848,6 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
         artifactUrl: mainStep.artifactUrl,
       };
       setMainStep(resetMain);
-      saveMainStep(currentKey, resetMain);
       onSaveMainStepText?.({
         text: DEFAULT_MAIN_STEP_TEXT,
         completed: mainStep.completed,
@@ -905,7 +888,6 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
         artifactUrl: normalized,
       };
       setMainStep(nextMainStep);
-      saveMainStep(currentKey, nextMainStep);
       onSaveMainStepText?.({
         text: nextMainStep.text,
         completed: nextMainStep.completed,
@@ -936,7 +918,6 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
       const nextCustom = { ...customMicroActions };
       delete nextCustom[pillarId];
       setCustomMicroActions(nextCustom);
-      saveCustomPillarTasks(nextCustom);
       onUpdateCustomPillarTasks?.(nextCustom);
     }
     const nextOffset = (pillarVariantOffsets[pillarId] ?? 0) + 1;
@@ -959,7 +940,17 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
 
   const handleToggleMainStep = (e?: React.MouseEvent<HTMLElement>) => {
     const currentKey = getLocalDateKey();
-    const latest = currentKey !== pillarsDateKey ? loadMainStep(currentKey) : mainStep;
+    const stateMainForDay = state.mainStepByDate?.[currentKey];
+    const latest: MainStepState =
+      currentKey !== pillarsDateKey
+        ? stateMainForDay
+          ? {
+              text: stateMainForDay.text?.trim() ? stateMainForDay.text.trim() : DEFAULT_MAIN_STEP_TEXT,
+              completed: Boolean(stateMainForDay.completed),
+              artifactUrl: stateMainForDay.artifactUrl,
+            }
+          : { text: DEFAULT_MAIN_STEP_TEXT, completed: false }
+        : mainStep;
     if (currentKey !== pillarsDateKey) {
       setPillarsDateKey(currentKey);
     }
@@ -972,7 +963,6 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
       artifactUrl: latest.artifactUrl,
     };
     setMainStep(nextMainStep);
-    saveMainStep(currentKey, nextMainStep);
     if (willComplete) {
       setShowMainStepNudge(false);
       soundEngine.playClick();
@@ -1038,7 +1028,6 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
       }
     }
     setCustomMicroActions(nextCustom);
-    saveCustomPillarTasks(nextCustom);
     onUpdateCustomPillarTasks?.(nextCustom);
     notifyDailyStorageChanged();
     setIsEditingPillars(false);
@@ -1052,7 +1041,6 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
     }
     setMicroActionDrafts(defaultDrafts);
     setCustomMicroActions({});
-    clearCustomPillarTasks();
     onUpdateCustomPillarTasks?.({});
     notifyDailyStorageChanged();
     soundEngine.playClick();
@@ -1063,7 +1051,15 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
     e?: React.MouseEvent<HTMLElement>
   ) => {
     const currentKey = getLocalDateKey();
-    const baseState = currentKey !== pillarsDateKey ? loadDailyPillars(currentKey) : completedPillars;
+    const baseState: Record<string, boolean> =
+      currentKey !== pillarsDateKey
+        ? (() => {
+            const raw = state.dailyPillarsByDate?.[currentKey] ?? {};
+            const out: Record<string, boolean> = {};
+            for (const p of DAILY_PILLARS) out[p.id] = Boolean(raw[p.id]);
+            return out;
+          })()
+        : completedPillars;
     if (currentKey !== pillarsDateKey) {
       setPillarsDateKey(currentKey);
     }
@@ -1079,12 +1075,7 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
       [pillarId]: willComplete,
     };
     setCompletedPillars(nextState);
-    try {
-      localStorage.setItem(getPillarsStorageKey(currentKey), JSON.stringify(nextState));
-      notifyDailyStorageChanged();
-    } catch {
-      // Ignore storage quota/privacy mode failures; state remains live in memory
-    }
+    notifyDailyStorageChanged();
 
     let coords: { x: number; y: number } | undefined;
     if (e) {
@@ -1174,7 +1165,7 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
       const safePhoto = sanitizePhotoForStorage(compressed.dataUrl);
       if (safePhoto.dropped || !safePhoto.photoDataUrl) {
         soundEngine.playError();
-        setPhotoUploadError('Фото прогресса слишком тяжёлое для localStorage — выберите более лёгкое изображение.');
+        setPhotoUploadError('Фото прогресса слишком тяжёлое для синхронизации — выберите более лёгкое изображение.');
         return;
       }
       onQuickAddProgressPhoto(safePhoto.photoDataUrl);
@@ -1200,7 +1191,7 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
       const safePhoto = sanitizePhotoForStorage(compressed.dataUrl);
       if (safePhoto.dropped || !safePhoto.photoDataUrl) {
         soundEngine.playError();
-        setPhotoUploadError('Фото вещи слишком тяжёлое для localStorage — выберите более лёгкое изображение.');
+        setPhotoUploadError('Фото вещи слишком тяжёлое для синхронизации — выберите более лёгкое изображение.');
         return;
       }
       onSetItemPhoto(featuredEquippedItem.id, safePhoto.photoDataUrl);

@@ -147,7 +147,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
 
       if (safePhoto.dropped) {
         setScanError(
-          'Предмет добавлен, но фото превысило безопасный лимит localStorage и не было прикреплено.'
+          'Предмет добавлен, но фото превысило безопасный размер для синхронизации и не было прикреплено.'
         );
       }
       setLastScanned(newItem);

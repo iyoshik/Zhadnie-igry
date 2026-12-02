@@ -50,7 +50,7 @@ import {
 } from '../../utils/engine';
 import { analyzeNutritionDay, buildCoachRecommendation } from '../../utils/advisors';
 import { compressImageFile, sanitizePhotoForStorage } from '../../utils/imageCompress';
-import { getLocalDateKey, loadDailySleepLog } from '../../utils/pillarsCalendar';
+import { getLocalDateKey } from '../../utils/pillarsCalendar';
 import {
   calculateSleepDuration,
   inferSleepTimesFromFallback,
@@ -208,7 +208,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
 
   const initialSleepTimes = useMemo(() => {
     const tKey = getLocalDateKey();
-    const saved = state.sleepLogByDate?.[tKey] ?? loadDailySleepLog(tKey);
+    const saved = state.sleepLogByDate?.[tKey] ?? null;
     return inferSleepTimesFromFallback(
       state.sleepByDate?.[tKey] ?? state.owner.sleepHours,
       state.owner.sleepWindow,
@@ -227,7 +227,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
 
   // Sync bedtime/wakeTime inputs when user changes sleep date or external restore updates sleepLogByDate
   useEffect(() => {
-    const savedForDate = state.sleepLogByDate?.[sleepDateKey] ?? loadDailySleepLog(sleepDateKey);
+    const savedForDate = state.sleepLogByDate?.[sleepDateKey] ?? null;
     if (savedForDate) {
       setBedtimeInput(savedForDate.bedtime);
       setWakeTimeInput(savedForDate.wakeTime);
@@ -494,7 +494,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
       const safePhoto = sanitizePhotoForStorage(compressed.dataUrl);
       if (safePhoto.dropped || !safePhoto.photoDataUrl) {
         onPlayErrorSound();
-        setWeightPhotoError('Фото слишком тяжёлое для localStorage — замер можно сохранить без фото или выбрать другое изображение.');
+        setWeightPhotoError('Фото слишком тяжёлое для синхронизации — замер можно сохранить без фото или выбрать другое изображение.');
         return;
       }
       setPendingWeightPhoto(safePhoto.photoDataUrl);
@@ -830,14 +830,14 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                     setSleepManualUnlock(false);
                     setSleepSavedNotice({
                       kind: 'ok',
-                      text: `Зафиксировано за ${sleepDateKey}: ${sleepCalc.bedtime} → ${sleepCalc.wakeTime} (${saveResult.hours.toFixed(1)} ч · ${committedMeta.multiplier}×) · сохранено в localStorage`,
+                      text: `Зафиксировано за ${sleepDateKey}: ${sleepCalc.bedtime} → ${sleepCalc.wakeTime} (${saveResult.hours.toFixed(1)} ч · ${committedMeta.multiplier}×) · сохранено в IndexedDB`,
                     });
                   } else {
                     setSleepSavedNotice({
                       kind: 'err',
                       text:
                         saveResult.error ??
-                        `Сон ${saveResult.hours.toFixed(1)} ч обновлён в текущей сессии, но не удалось записать в localStorage (проверьте квоту или доступ хранилища).`,
+                        `Сон ${saveResult.hours.toFixed(1)} ч обновлён в текущей сессии, но не удалось записать в IndexedDB.`,
                     });
                   }
                   window.setTimeout(() => {

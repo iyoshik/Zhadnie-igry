@@ -11,14 +11,10 @@ import {
   X,
 } from 'lucide-react';
 import {
-  compareLocalVsDriveTimestamps,
-  downloadDriveFileText,
   DRIVE_AUTH_EVENT,
   DRIVE_BACKUP_FOLDER_NAME,
   DRIVE_SYNC_FILENAME,
   DriveAuthExpiredError,
-  findBackupFolder,
-  findLatestSyncBackupInFolder,
   getAccessToken,
   getCurrentAuthUser,
   googleSignIn,
@@ -49,6 +45,7 @@ interface StartupDriveSyncBannerProps {
     options?: { fromDrive?: boolean; fallbackTimestamp?: string; mergeWithLocal?: boolean }
   ) => { ok: boolean; error?: string };
   onPushLocalToDrive: (options?: { bypassGuard?: boolean }) => Promise<{ ok: boolean; error?: string }>;
+  onAutoPullAndMerge: () => Promise<{ ok: boolean; error?: string }>;
   onConfirmSessionAutoSync: (enabled: boolean, options?: { syncNow?: boolean }) => void;
   onOpenDriveSettings: () => void;
 }
@@ -73,20 +70,12 @@ function formatReadableDate(iso?: string): string {
   });
 }
 
-function extractBackupLastSavedAt(jsonText: string): string | undefined {
-  try {
-    const parsed = JSON.parse(jsonText) as { lastSavedAt?: unknown };
-    return typeof parsed?.lastSavedAt === 'string' ? parsed.lastSavedAt : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 export const StartupDriveSyncBanner: React.FC<StartupDriveSyncBannerProps> = ({
   localLastSavedAt,
   autoSyncInfo,
   onImportBackup,
   onPushLocalToDrive,
+  onAutoPullAndMerge,
   onConfirmSessionAutoSync,
   onOpenDriveSettings,
 }) => {
@@ -120,58 +109,7 @@ export const StartupDriveSyncBanner: React.FC<StartupDriveSyncBannerProps> = ({
     return () => window.removeEventListener(DRIVE_AUTH_EVENT, handleAuthSync);
   }, [refreshLocalDriveMeta]);
 
-  const inspectDriveBackupWithToken = useCallback(
-    async (token: string) => {
-      const folder = await findBackupFolder(token);
-      if (!folder) {
-        setInitialDriveSyncCompleted(true);
-        setStatusNotice({
-          kind: 'info',
-          text: `Папка «${DRIVE_BACKUP_FOLDER_NAME}» ещё не создана в Drive. Локальные данные сохранены — можно создать первый бэкап.`,
-        });
-        return;
-      }
-
-      const latest = await findLatestSyncBackupInFolder(token, folder.id);
-      if (!latest) {
-        setInitialDriveSyncCompleted(true);
-        setStatusNotice({
-          kind: 'info',
-          text: `В папке «${DRIVE_BACKUP_FOLDER_NAME}» пока нет JSON-бэкапа. Локальный прогресс на месте.`,
-        });
-        return;
-      }
-
-      const content = await downloadDriveFileText(token, latest.id);
-      const payloadLastSavedAt = extractBackupLastSavedAt(content);
-      const comparison = compareLocalVsDriveTimestamps(
-        localLastSavedAt,
-        latest.modifiedTime,
-        payloadLastSavedAt
-      );
-
-      if (comparison.relation === 'equal') {
-        setInitialDriveSyncCompleted(true);
-        updateDriveSyncMeta({
-          folderId: folder.id,
-          folderName: folder.name,
-          fileId: latest.id,
-          lastFileName: latest.name,
-          lastSyncedAt: comparison.effectiveDriveIso ?? latest.modifiedTime ?? new Date().toISOString(),
-        });
-        setStatusNotice({
-          kind: 'ok',
-          text: `Локальная и облачная версии («${latest.name}») уже синхронизированы.`,
-        });
-        return;
-      }
-
-      setCheckedBackup({ file: latest, content, comparison });
-    },
-    [localLastSavedAt]
-  );
-
-  // If an in-memory token already exists on mount (no popup needed), check silently
+  // If an in-memory token already exists on mount (no popup needed), automatically pull & merge cleanly
   useEffect(() => {
     if (!startupEnabled || dismissed || silentCheckRanRef.current) return;
     silentCheckRanRef.current = true;
@@ -180,14 +118,14 @@ export const StartupDriveSyncBanner: React.FC<StartupDriveSyncBannerProps> = ({
       if (!token) return;
       setIsChecking(true);
       try {
-        await inspectDriveBackupWithToken(token);
+        await onAutoPullAndMerge();
       } catch {
         // Silent check failure never interrupts or overwrites local data
       } finally {
         setIsChecking(false);
       }
     })();
-  }, [dismissed, inspectDriveBackupWithToken, startupEnabled]);
+  }, [dismissed, onAutoPullAndMerge, startupEnabled]);
 
   const shouldRender =
     !dismissed && (startupEnabled || autoSyncInfo.status === 'needs_reauth');
@@ -208,7 +146,18 @@ export const StartupDriveSyncBanner: React.FC<StartupDriveSyncBannerProps> = ({
         token = authResult.accessToken;
         setHasToken(true);
       }
-      await inspectDriveBackupWithToken(token);
+      const res = await onAutoPullAndMerge();
+      if (res.ok) {
+        setStatusNotice({
+          kind: 'ok',
+          text: `Синхронизировано с папкой «${DRIVE_BACKUP_FOLDER_NAME}» без потерь · Автосинхронизация ВКЛ.`,
+        });
+      } else if (res.error) {
+        setStatusNotice({
+          kind: 'err',
+          text: res.error,
+        });
+      }
     } catch (err) {
       soundEngine.playError();
       setStatusNotice({
@@ -218,7 +167,7 @@ export const StartupDriveSyncBanner: React.FC<StartupDriveSyncBannerProps> = ({
             ? err.message
             : err instanceof Error
               ? err.message
-              : 'Не удалось обновить доступ к Google Drive (локальные данные не изменены).',
+              : 'Не удалось обновить доступ к Google Drive (данные в IndexedDB сохранены).',
       });
     } finally {
       setIsChecking(false);
@@ -305,16 +254,20 @@ export const StartupDriveSyncBanner: React.FC<StartupDriveSyncBannerProps> = ({
                 Google Drive{rememberedEmail ? ` (${rememberedEmail})` : ''}:
               </span>{' '}
               <span className="text-slate-300">
-                {statusNotice ? (
-                  statusNotice.text
+                {autoSyncInfo.status === 'checking' ? (
+                  `Сверяем с папкой «${DRIVE_BACKUP_FOLDER_NAME}» и объединяем без потерь...`
                 ) : autoSyncInfo.status === 'syncing' ? (
-                  `Сохраняем изменения в «${DRIVE_SYNC_FILENAME}»...`
+                  `Автосохраняем в «${DRIVE_SYNC_FILENAME}»...`
+                ) : autoSyncInfo.status === 'error' && autoSyncInfo.errorMessage ? (
+                  autoSyncInfo.errorMessage
+                ) : statusNotice ? (
+                  statusNotice.text
                 ) : autoSyncActive ? (
-                  `Автосинхронизация активна · Посл. синхр.: ${lastSyncDisplay}`
+                  `Автосинхронизация ВКЛ (IndexedDB + Drive) · Посл. синхр.: ${lastSyncDisplay}`
                 ) : rememberedEmail && !hasToken ? (
-                  `После перезагрузки обновите доступ в 1 клик (локальные данные сохранены · посл. синхр.: ${lastSyncDisplay}).`
+                  `Войдите в Drive в 1 клик — далее автосинхронизация работает сама (данные в IndexedDB · посл. синхр.: ${lastSyncDisplay}).`
                 ) : (
-                  `Проверка при старте ВКЛ — сверить локальный прогресс с «${DRIVE_SYNC_FILENAME}» без потери данных.`
+                  `Подключите Google Drive в 1 клик — далее синхронизация и слияние идут автоматически.`
                 )}
               </span>
             </div>
@@ -415,7 +368,7 @@ export const StartupDriveSyncBanner: React.FC<StartupDriveSyncBannerProps> = ({
             <div className="space-y-2.5 text-xs sm:text-sm text-slate-200 leading-relaxed">
               <div className="rounded-lg bg-[#060a14]/85 border border-slate-800 p-3 text-xs font-mono space-y-1.5 text-slate-300">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-slate-400">Локально (localStorage):</span>
+                  <span className="text-slate-400">Локально (IndexedDB):</span>
                   <span
                     className={
                       checkedBackup.comparison.relation === 'local_newer'

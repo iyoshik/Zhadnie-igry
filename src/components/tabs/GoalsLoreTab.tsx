@@ -938,7 +938,7 @@ export const GoalsLoreTab: React.FC<GoalsLoreTabProps> = ({
               Автосохранение и JSON-бэкап
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">
-              Состояние сохраняется в localStorage браузера автоматически (с полной совместимостью со старыми JSON-бэкапами v1). Последнее сохранение:{' '}
+              Состояние сохраняется в IndexedDB браузера автоматически (без лимита 5 МБ, с автосинхронизацией Google Drive и совместимостью со старыми JSON-бэкапами). Последнее сохранение:{' '}
               <span className="font-mono text-slate-300">
                 {new Date(state.lastSavedAt).toLocaleTimeString('ru-RU')}
               </span>

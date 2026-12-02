@@ -66,15 +66,11 @@ import {
 } from '../../utils/advisors';
 import {
   DAILY_PILLARS,
-  DAILY_SYNC_EVENT,
   DEFAULT_MAIN_STEP_TEXT,
   downloadPillarsIcs,
   getLocalDateKey,
   getPillarMicroAction,
   getTomorrowLocalDateKey,
-  loadCustomPillarTasks,
-  loadDailyPillars,
-  loadMainStep,
   type MainStepState,
 } from '../../utils/pillarsCalendar';
 import { resolveAdaptiveMainStep, resolveAllAdaptivePillars } from '../../utils/adaptiveSteps';
@@ -206,21 +202,43 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
   const lastHabitClickRef = useRef<{ id: string; at: number } | null>(null);
   const speechRecRef = useRef<{ stop?: () => void } | null>(null);
 
-  // Live snapshot of 4 Pillars & Main Step for 30-sec Shorts Hook + Evening Review
+  // Live snapshot of 4 Pillars & Main Step derived directly from PlayerState (IndexedDB + Drive)
   const [todayLocalKey, setTodayLocalKey] = useState<string>(() => getLocalDateKey());
   const [tomorrowLocalKey, setTomorrowLocalKey] = useState<string>(() => getTomorrowLocalDateKey());
-  const [todayPillarsMap, setTodayPillarsMap] = useState<Record<string, boolean>>(() =>
-    loadDailyPillars(getLocalDateKey())
+  const todayPillarsMap = useMemo<Record<string, boolean>>(() => {
+    const raw = state.dailyPillarsByDate?.[todayLocalKey] ?? {};
+    const out: Record<string, boolean> = {};
+    for (const p of DAILY_PILLARS) {
+      out[p.id] = Boolean(raw[p.id]);
+    }
+    return out;
+  }, [state.dailyPillarsByDate, todayLocalKey]);
+  const customPillarTasks = useMemo<Record<string, string>>(
+    () => state.customPillarTasks ?? {},
+    [state.customPillarTasks]
   );
-  const [customPillarTasks, setCustomPillarTasks] = useState<Record<string, string>>(() =>
-    loadCustomPillarTasks()
-  );
-  const [todayMainStep, setTodayMainStep] = useState<MainStepState>(() =>
-    loadMainStep(getLocalDateKey())
-  );
-  const [tomorrowMainStepSaved, setTomorrowMainStepSaved] = useState<MainStepState>(() =>
-    loadMainStep(getTomorrowLocalDateKey())
-  );
+  const todayMainStep = useMemo<MainStepState>(() => {
+    const entry = state.mainStepByDate?.[todayLocalKey];
+    if (entry) {
+      return {
+        text: entry.text?.trim() ? entry.text.trim() : DEFAULT_MAIN_STEP_TEXT,
+        completed: Boolean(entry.completed),
+        ...(entry.artifactUrl ? { artifactUrl: entry.artifactUrl } : {}),
+      };
+    }
+    return { text: DEFAULT_MAIN_STEP_TEXT, completed: false };
+  }, [state.mainStepByDate, todayLocalKey]);
+  const tomorrowMainStepSaved = useMemo<MainStepState>(() => {
+    const entry = state.mainStepByDate?.[tomorrowLocalKey];
+    if (entry) {
+      return {
+        text: entry.text?.trim() ? entry.text.trim() : DEFAULT_MAIN_STEP_TEXT,
+        completed: Boolean(entry.completed),
+        ...(entry.artifactUrl ? { artifactUrl: entry.artifactUrl } : {}),
+      };
+    }
+    return { text: DEFAULT_MAIN_STEP_TEXT, completed: false };
+  }, [state.mainStepByDate, tomorrowLocalKey]);
   const [hookCopied, setHookCopied] = useState(false);
 
   // Evening Review (18:30-23:00) inputs
@@ -242,29 +260,6 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
         tomorrowStep: fromState.tomorrowStep,
         tomorrowDateKey: fromState.tomorrowDateKey || getTomorrowLocalDateKey(),
       };
-    }
-    try {
-      const raw = localStorage.getItem(`rpg_os_evening_review_${tKey}`);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw) as {
-        moved?: string;
-        trigger?: string;
-        tomorrowStep?: string;
-        tomorrowDateKey?: string;
-      };
-      if (parsed && typeof parsed.moved === 'string' && typeof parsed.tomorrowStep === 'string') {
-        return {
-          moved: parsed.moved,
-          trigger: typeof parsed.trigger === 'string' ? parsed.trigger : '',
-          tomorrowStep: parsed.tomorrowStep,
-          tomorrowDateKey:
-            typeof parsed.tomorrowDateKey === 'string'
-              ? parsed.tomorrowDateKey
-              : getTomorrowLocalDateKey(),
-        };
-      }
-    } catch {
-      // Ignore storage access errors
     }
     return null;
   });
@@ -306,29 +301,17 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
   }, [medRunning]);
 
   useEffect(() => {
-    const syncDailySnapshots = () => {
+    const syncLocalDateKeys = () => {
       const tKey = getLocalDateKey();
       const tmKey = getTomorrowLocalDateKey();
       setTodayLocalKey(tKey);
       setTomorrowLocalKey(tmKey);
-      setTodayPillarsMap(loadDailyPillars(tKey));
-      setCustomPillarTasks(loadCustomPillarTasks());
-      setTodayMainStep(loadMainStep(tKey));
-      setTomorrowMainStepSaved(loadMainStep(tmKey));
-      const stateReview = state.eveningReviewByDate?.[tKey];
-      if (stateReview) {
-        setEveningClosedSummary(stateReview);
-      }
     };
 
-    syncDailySnapshots();
-    window.addEventListener(DAILY_SYNC_EVENT, syncDailySnapshots);
-    window.addEventListener('storage', syncDailySnapshots);
-    window.addEventListener('focus', syncDailySnapshots);
+    syncLocalDateKeys();
+    window.addEventListener('focus', syncLocalDateKeys);
     return () => {
-      window.removeEventListener(DAILY_SYNC_EVENT, syncDailySnapshots);
-      window.removeEventListener('storage', syncDailySnapshots);
-      window.removeEventListener('focus', syncDailySnapshots);
+      window.removeEventListener('focus', syncLocalDateKeys);
     };
   }, []);
 
@@ -782,12 +765,6 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
       tomorrowDateKey: tmKey,
     };
     setEveningClosedSummary(summary);
-    setTomorrowMainStepSaved({ text: tomorrowStep, completed: false });
-    try {
-      localStorage.setItem(`rpg_os_evening_review_${tKey}`, JSON.stringify(summary));
-    } catch {
-      // Ignore storage quota/privacy mode failures
-    }
     setEveningMoved('');
     setEveningTrigger('');
     setEveningTomorrowStep('');
