@@ -9,14 +9,18 @@ import {
 import firebaseConfig from '../../firebase-applet-config.json';
 import type {
   BookItem,
+  DeferredTaskItem,
   EventLogEntry,
   FoodEntry,
   GoalArtifact,
+  HabitItem,
   InventoryItem,
+  MediaPermissionsState,
   PlayerState,
   Quest,
   SleepLogEntry,
   StatKey,
+  TaskImportance,
   WeightMeasurement,
 } from '../types/rpg';
 import {
@@ -26,6 +30,7 @@ import {
   getLocalDateKey,
   inferPillarIdFromEvent,
 } from './pillarsCalendar';
+import { normalizeUniqueSortedDates } from './habitsAndBlindSpots';
 
 export const SCOPES = [
   'https://www.googleapis.com/auth/drive',
@@ -553,6 +558,10 @@ export interface DayProgressSnapshot {
   foodToday: number;
   foodTotal: number;
   pillarsToday: number;
+  habitsToday: number;
+  habitsTotalCheckins: number;
+  goalArtifactsCount: number;
+  sleepLogsCount: number;
   chronicleToday: number;
   chronicleTotal: number;
   totalXp: number;
@@ -593,10 +602,27 @@ function summarizeStateForDate(
   }
   const pillarsToday = DAILY_PILLARS.filter((p) => Boolean(pillarsMap[p.id])).length;
 
+  const habits = Array.isArray(state.habits) ? state.habits : [];
+  const habitsToday = habits.filter((h) =>
+    Array.isArray(h.completedDates) ? h.completedDates.includes(dateKey) : false
+  ).length;
+  const habitsTotalCheckins = habits.reduce(
+    (sum, h) =>
+      sum + Math.max(h.totalCompletedAllTime ?? 0, Array.isArray(h.completedDates) ? h.completedDates.length : 0),
+    0
+  );
+  const goalArtifactsCount = Array.isArray(state.goalArtifacts) ? state.goalArtifacts.length : 0;
+  const sleepLogsCount =
+    Object.keys(state.sleepLogByDate ?? {}).length + Object.keys(state.sleepByDate ?? {}).length;
+
   return {
     foodToday,
     foodTotal: foodLog.length,
     pillarsToday,
+    habitsToday,
+    habitsTotalCheckins,
+    goalArtifactsCount,
+    sleepLogsCount,
     chronicleToday,
     chronicleTotal: eventLog.length,
     totalXp: typeof state.totalXp === 'number' ? state.totalXp : 0,
@@ -605,7 +631,7 @@ function summarizeStateForDate(
 
 /**
  * Checks whether overwriting the cloud sync file with localState would lose today's food logs,
- * completed 4 Pillars, chronicle events, or accumulated XP.
+ * completed 4 Pillars, habits/streaks, artifacts, sleep logs, chronicle events, or accumulated XP.
  */
 export function detectCloudDataLossRisk(
   localState: Partial<PlayerState>,
@@ -629,6 +655,28 @@ export function detectCloudDataLossRisk(
   if (localSummary.pillarsToday < cloudSummary.pillarsToday) {
     reasons.push(
       `Выполненных 4 Столпов за сегодня в облаке больше (${cloudSummary.pillarsToday}/4 против ${localSummary.pillarsToday}/4 локально)`
+    );
+  }
+
+  if (localSummary.habitsToday < cloudSummary.habitsToday) {
+    reasons.push(
+      `Отметок привычек за сегодня в облаке больше (${cloudSummary.habitsToday} против ${localSummary.habitsToday} локально)`
+    );
+  } else if (localSummary.habitsTotalCheckins < cloudSummary.habitsTotalCheckins) {
+    reasons.push(
+      `В облаке больше накопленных отметок привычек (${cloudSummary.habitsTotalCheckins} против ${localSummary.habitsTotalCheckins} локально)`
+    );
+  }
+
+  if (localSummary.goalArtifactsCount < cloudSummary.goalArtifactsCount) {
+    reasons.push(
+      `В облаке больше ссылок-артефактов по целям (${cloudSummary.goalArtifactsCount} против ${localSummary.goalArtifactsCount} локально)`
+    );
+  }
+
+  if (localSummary.sleepLogsCount < cloudSummary.sleepLogsCount) {
+    reasons.push(
+      `В облаке больше сохранённых записей сна (${cloudSummary.sleepLogsCount} против ${localSummary.sleepLogsCount} локально)`
     );
   }
 
@@ -738,9 +786,57 @@ function mergeBooks(localBooks: BookItem[], cloudBooks: BookItem[], localIsNewer
   return order.map((id) => map.get(id)!);
 }
 
+function mergeHabits(primaryHabits: HabitItem[], secondaryHabits: HabitItem[]): HabitItem[] {
+  const map = new Map<string, HabitItem>();
+  const order: string[] = [];
+
+  for (const h of [...primaryHabits, ...secondaryHabits]) {
+    if (!h?.id) continue;
+    if (!map.has(h.id)) {
+      order.push(h.id);
+      map.set(h.id, {
+        ...h,
+        completedDates: normalizeUniqueSortedDates(h.completedDates),
+        streakBonusWeeksAwarded: Array.from(new Set(h.streakBonusWeeksAwarded ?? [])).sort(),
+      });
+      continue;
+    }
+    const existing = map.get(h.id)!;
+    const sameCycle = (existing.cycleNumber || 1) === (h.cycleNumber || 1);
+    const higherCycleItem = (h.cycleNumber || 1) > (existing.cycleNumber || 1) ? h : existing;
+
+    const mergedDates = sameCycle
+      ? normalizeUniqueSortedDates([...(existing.completedDates ?? []), ...(h.completedDates ?? [])])
+      : normalizeUniqueSortedDates(higherCycleItem.completedDates);
+
+    const mergedAwarded = sameCycle
+      ? Array.from(
+          new Set([...(existing.streakBonusWeeksAwarded ?? []), ...(h.streakBonusWeeksAwarded ?? [])])
+        ).sort()
+      : Array.from(new Set(higherCycleItem.streakBonusWeeksAwarded ?? [])).sort();
+
+    map.set(h.id, {
+      ...higherCycleItem,
+      status: existing.status, // primary status wins
+      cycleNumber: Math.max(existing.cycleNumber || 1, h.cycleNumber || 1),
+      completedDates: mergedDates,
+      totalCompletedAllTime: Math.max(
+        existing.totalCompletedAllTime ?? 0,
+        h.totalCompletedAllTime ?? 0,
+        mergedDates.length
+      ),
+      bestStreak: Math.max(existing.bestStreak ?? 0, h.bestStreak ?? 0),
+      streakBonusWeeksAwarded: mergedAwarded,
+    });
+  }
+
+  return order.map((id) => map.get(id)!);
+}
+
 /**
  * Non-destructive deep field-level merge of local and cloud PlayerState objects.
- * Preserves all food entries, completed 4 Pillars, chronicle events, higher XP/stats, and books.
+ * Preserves food, sleep, 21-day habits & streaks, goals/steps/artifacts, relapses,
+ * chronicle, importance/blind-spots, and settings/permissions.
  */
 export function deepMergePlayerStates(
   localState: PlayerState,
@@ -921,6 +1017,39 @@ export function deepMergePlayerStates(
     secondary.goalArtifacts ?? []
   ).slice(0, 100);
 
+  const mergedHabits = mergeHabits(primary.habits ?? [], secondary.habits ?? []);
+  const mergedHabitComboClaims: Record<string, string> = {
+    ...(secondary.habitComboClaims ?? {}),
+    ...(primary.habitComboClaims ?? {}),
+  };
+  const mergedTaskImportanceById: Record<string, TaskImportance> = {
+    ...(secondary.taskImportanceById ?? {}),
+    ...(primary.taskImportanceById ?? {}),
+  };
+  const mergedDeferredItems: DeferredTaskItem[] = mergeById(
+    primary.deferredItems ?? [],
+    secondary.deferredItems ?? []
+  ).slice(0, 50);
+
+  const mergedMediaPermissions: MediaPermissionsState = {
+    cameraConfirmed: Boolean(
+      localState.mediaPermissions?.cameraConfirmed || cloudState.mediaPermissions?.cameraConfirmed
+    ),
+    micConfirmed: Boolean(
+      localState.mediaPermissions?.micConfirmed || cloudState.mediaPermissions?.micConfirmed
+    ),
+    cameraConfirmedAt:
+      primary.mediaPermissions?.cameraConfirmedAt ?? secondary.mediaPermissions?.cameraConfirmedAt,
+    micConfirmedAt:
+      primary.mediaPermissions?.micConfirmedAt ?? secondary.mediaPermissions?.micConfirmedAt,
+  };
+
+  const mergedLastCleanDayDate =
+    [localState.relapseControl?.lastCleanDayDate, cloudState.relapseControl?.lastCleanDayDate]
+      .filter((d): d is string => typeof d === 'string' && d.length > 0)
+      .sort()
+      .pop() ?? null;
+
   const mergedQuickActionStreaks: Record<string, { count: number; lastDate: string }> = {};
   const allStreakKeys = new Set<string>([
     ...Object.keys(localState.quickActionStreaks ?? {}),
@@ -1000,10 +1129,13 @@ export function deepMergePlayerStates(
     ),
     baseStats: mergedBaseStats,
     benchmarks: {
-      pullups: Math.max(localState.benchmarks.pullups, cloudState.benchmarks.pullups),
-      pullupsGoal: primary.benchmarks.pullupsGoal,
-      pushups: Math.max(localState.benchmarks.pushups, cloudState.benchmarks.pushups),
-      squats60s: Math.max(localState.benchmarks.squats60s, cloudState.benchmarks.squats60s),
+      pullups: Math.max(localState.benchmarks?.pullups ?? 0, cloudState.benchmarks?.pullups ?? 0),
+      pullupsGoal: primary.benchmarks?.pullupsGoal ?? secondary.benchmarks?.pullupsGoal ?? 5,
+      pushups: Math.max(localState.benchmarks?.pushups ?? 0, cloudState.benchmarks?.pushups ?? 0),
+      squats60s: Math.max(
+        localState.benchmarks?.squats60s ?? 0,
+        cloudState.benchmarks?.squats60s ?? 0
+      ),
     },
     foodLog: mergedFoodLog,
     eventLog: mergedEventLog,
@@ -1039,12 +1171,28 @@ export function deepMergePlayerStates(
     eveningReviewByDate:
       Object.keys(mergedEveningReviewByDate).length > 0 ? mergedEveningReviewByDate : undefined,
     financeWeeklyFunnel: mergedFinanceWeeklyFunnel,
+    habits: mergedHabits.length > 0 ? mergedHabits : undefined,
+    habitComboClaims:
+      Object.keys(mergedHabitComboClaims).length > 0 ? mergedHabitComboClaims : undefined,
+    taskImportanceById:
+      Object.keys(mergedTaskImportanceById).length > 0 ? mergedTaskImportanceById : undefined,
+    deferredItems: mergedDeferredItems.length > 0 ? mergedDeferredItems : undefined,
+    mediaPermissions: mergedMediaPermissions,
     customPillarTasks: {
       ...(secondary.customPillarTasks ?? {}),
       ...(primary.customPillarTasks ?? {}),
     },
     relapseControl: {
       ...primary.relapseControl,
+      cleanDaysStreak: Math.max(
+        localState.relapseControl?.cleanDaysStreak ?? 0,
+        cloudState.relapseControl?.cleanDaysStreak ?? 0
+      ),
+      lastCleanDayDate: mergedLastCleanDayDate,
+      totalRelapsesCount: Math.max(
+        localState.relapseControl?.totalRelapsesCount ?? 0,
+        cloudState.relapseControl?.totalRelapsesCount ?? 0
+      ),
       history: mergeById(
         primary.relapseControl?.history ?? [],
         secondary.relapseControl?.history ?? []

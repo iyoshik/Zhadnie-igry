@@ -1,15 +1,21 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
+  BellRing,
   Brain,
   CalendarPlus,
   Check,
   CheckCircle2,
   Clapperboard,
+  Clock,
   CloudSnow,
   Copy,
+  Eye,
   Flame,
   Footprints,
+  Mic,
+  MicOff,
   Moon,
   Pause,
   Play,
@@ -33,6 +39,8 @@ import type {
   RelapseCategory,
   StatKey,
   StrengthExerciseType,
+  TabId,
+  TaskImportance,
 } from '../../types/rpg';
 import { RELAPSE_CATEGORY_META } from '../../data/initialState';
 import {
@@ -66,8 +74,16 @@ import {
   type MainStepState,
 } from '../../utils/pillarsCalendar';
 import { resolveAdaptiveMainStep, resolveAllAdaptivePillars } from '../../utils/adaptiveSteps';
+import {
+  analyzeBlindSpotsAndMissed,
+  computeHabitCycleMetrics,
+  formatMediaPermissionError,
+  resolveQuestImportance,
+  TASK_IMPORTANCE_META,
+} from '../../utils/habitsAndBlindSpots';
 import { soundEngine } from '../../utils/sound';
 import { QuickActionsPanel, type QuickActionSubmitPayload } from '../QuickActionsPanel';
+import { UsatyyZhifLogo } from '../UsatyyZhifLogo';
 
 export interface QuestExecutionPayload {
   quest: Quest;
@@ -103,6 +119,11 @@ interface DaySeasonTabProps {
     tomorrowMainStep: string;
     coords: { x: number; y: number };
   }) => void;
+  onSelectTab?: (tab: TabId) => void;
+  onToggleHabitToday?: (habitId: string, coords: { x: number; y: number }) => void;
+  onSetTaskImportance?: (taskId: string, importance: TaskImportance) => void;
+  onDeferBlindSpotItem?: (payload: { targetId: string; title: string; reason: string }) => void;
+  onConfirmMediaPermission?: (kind: 'camera' | 'mic') => void;
 }
 
 const MOOD_OPTIONS: { id: MoodState; label: string; effect: string }[] = [
@@ -161,12 +182,25 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
   onResolveRecoveryQuest,
   onLogCleanDay,
   onCloseDayEveningReview,
+  onSelectTab,
+  onToggleHabitToday,
+  onSetTaskImportance,
+  onDeferBlindSpotItem,
+  onConfirmMediaPermission,
 }) => {
   const [showCustomForm, setShowCustomForm] = useState(false);
   const [customTitle, setCustomTitle] = useState('');
   const [customCategory, setCustomCategory] = useState<ActionCategory>('strength_workout');
   const [customBaseXp, setCustomBaseXp] = useState(45);
   const [icsExportedFile, setIcsExportedFile] = useState<string | null>(null);
+  const [deferringTargetId, setDeferringTargetId] = useState<string | null>(null);
+  const [deferReasonDraft, setDeferReasonDraft] = useState('');
+  const [expandedMicroSpotId, setExpandedMicroSpotId] = useState<string | null>(null);
+  const [pendingMicConfirm, setPendingMicConfirm] = useState(false);
+  const [isListeningVoice, setIsListeningVoice] = useState(false);
+  const [micError, setMicError] = useState<string | null>(null);
+  const lastHabitClickRef = useRef<{ id: string; at: number } | null>(null);
+  const speechRecRef = useRef<{ stop?: () => void } | null>(null);
 
   // Live snapshot of 4 Pillars & Main Step for 30-sec Shorts Hook + Evening Review
   const [todayLocalKey, setTodayLocalKey] = useState<string>(() => getLocalDateKey());
@@ -354,10 +388,121 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
   const activeRelapse = state.relapseControl.history.find(
     (r) => r.id === state.relapseControl.activeRelapseId && !r.resolved
   );
-  const todayIso = new Date().toISOString().slice(0, 10);
+  // Fixed UTC vs local date mismatch: use local date key consistently with App.tsx
+  const todayIso = getLocalDateKey();
   const cleanDayAlreadyLoggedToday = state.relapseControl.lastCleanDayDate === todayIso;
   const psychGuidance = buildPsychologistGuidance(state, selectedMood);
   const youtubeProducer = buildYoutubeProducerIdeas(state);
+
+  const activeCycleHabits = useMemo(
+    () => (state.habits ?? []).filter((h) => h.status === 'active'),
+    [state.habits]
+  );
+
+  const blindSpotsReport = useMemo(
+    () => analyzeBlindSpotsAndMissed(state, todayLocalKey),
+    [state, todayLocalKey]
+  );
+
+  const sortedQuests = useMemo(() => {
+    return [...state.quests].sort((a, b) => {
+      if (a.completedToday !== b.completedToday) {
+        return a.completedToday ? 1 : -1;
+      }
+      const rankA = TASK_IMPORTANCE_META[resolveQuestImportance(a, state)].rank;
+      const rankB = TASK_IMPORTANCE_META[resolveQuestImportance(b, state)].rank;
+      return rankA - rankB;
+    });
+  }, [state]);
+
+  const handleQuickHabitToggle = (habitId: string, e: React.MouseEvent<HTMLElement>) => {
+    const now = Date.now();
+    if (
+      lastHabitClickRef.current &&
+      lastHabitClickRef.current.id === habitId &&
+      now - lastHabitClickRef.current.at < 1200
+    ) {
+      return;
+    }
+    lastHabitClickRef.current = { id: habitId, at: now };
+    const r = e.currentTarget.getBoundingClientRect();
+    onToggleHabitToday?.(habitId, { x: r.left + r.width / 2, y: r.top });
+  };
+
+  const startVoiceDictation = () => {
+    setMicError(null);
+    const win = window as unknown as {
+      SpeechRecognition?: new () => {
+        lang: string;
+        interimResults: boolean;
+        maxAlternatives: number;
+        onresult: ((ev: { results?: ArrayLike<ArrayLike<{ transcript?: string }>> }) => void) | null;
+        onerror: ((ev: { error?: string }) => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+        stop: () => void;
+      };
+      webkitSpeechRecognition?: new () => {
+        lang: string;
+        interimResults: boolean;
+        maxAlternatives: number;
+        onresult: ((ev: { results?: ArrayLike<ArrayLike<{ transcript?: string }>> }) => void) | null;
+        onerror: ((ev: { error?: string }) => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+        stop: () => void;
+      };
+    };
+
+    const SpeechCtor = win.SpeechRecognition ?? win.webkitSpeechRecognition;
+    if (!SpeechCtor) {
+      setMicError(formatMediaPermissionError('mic', { name: 'NotSupportedError' }));
+      soundEngine.playError();
+      return;
+    }
+
+    try {
+      const rec = new SpeechCtor();
+      rec.lang = 'ru-RU';
+      rec.interimResults = false;
+      rec.maxAlternatives = 1;
+      rec.onresult = (ev) => {
+        const transcript = ev.results?.[0]?.[0]?.transcript?.trim();
+        if (transcript) {
+          setThoughtText((prev) => (prev.trim() ? `${prev.trim()} ${transcript}` : transcript));
+        }
+      };
+      rec.onerror = (ev) => {
+        setIsListeningVoice(false);
+        setMicError(formatMediaPermissionError('mic', ev));
+        soundEngine.playError();
+      };
+      rec.onend = () => {
+        setIsListeningVoice(false);
+        speechRecRef.current = null;
+      };
+      speechRecRef.current = rec;
+      setIsListeningVoice(true);
+      rec.start();
+    } catch (err) {
+      setIsListeningVoice(false);
+      setMicError(formatMediaPermissionError('mic', err));
+      soundEngine.playError();
+    }
+  };
+
+  const handleToggleVoiceButton = () => {
+    if (isListeningVoice) {
+      speechRecRef.current?.stop?.();
+      setIsListeningVoice(false);
+      return;
+    }
+    if (state.mediaPermissions?.micConfirmed) {
+      startVoiceDictation();
+    } else {
+      setPendingMicConfirm(true);
+    }
+  };
 
   const getDraft = (quest: Quest): QuestFactDraft =>
     questDrafts[quest.id] ?? getDefaultDraftForQuest(quest);
@@ -637,12 +782,15 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
     <div className="space-y-5">
       {/* Transparent Formula + Honest Point A Context Card */}
       <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="font-display text-2xl font-bold text-[#f5d77f]">День и Сезон</h2>
-            <p className="text-xs text-slate-400">
-              Proof-of-Action (прогресс только по факту и выводу) · Старт {state.owner.startDate}
-            </p>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3 min-w-0">
+            <UsatyyZhifLogo compact />
+            <div className="min-w-0">
+              <h2 className="font-display text-2xl font-bold text-[#f5d77f]">День и Сезон</h2>
+              <p className="text-xs text-slate-400">
+                Proof-of-Action (прогресс только по факту и выводу) · Старт {state.owner.startDate}
+              </p>
+            </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -684,6 +832,268 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
             Файл <span className="font-mono text-emerald-100">{icsExportedFile}</span> скачан (актуальные 4 Столпа на сегодня с напоминанием за 5 мин, без зацикливания одного текста на месяцы вперёд). Импорт: Google Календарь → Настройки → Импорт и экспорт.
           </div>
         )}
+
+        {/* Compact Active Cycle Habits Strip (Current 7-Day Week + Streak) */}
+        <div className="rounded-lg bg-[#060a14]/85 border border-[#d4af37]/30 p-3 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-semibold text-[#f5d77f] flex items-center gap-1.5">
+              <Flame className="w-4 h-4 text-[#d4af37] shrink-0" />
+              <span>Привычки цикла (21д · текущая неделя 7 ячеек)</span>
+            </div>
+            {onSelectTab && (
+              <button
+                type="button"
+                onClick={() => onSelectTab('habits_streaks')}
+                className="text-[11px] text-sky-300 hover:text-sky-200 flex items-center gap-1 font-medium"
+              >
+                <span>Все привычки и связки</span>
+                <ArrowRight className="w-3 h-3" />
+              </button>
+            )}
+          </div>
+
+          {activeCycleHabits.length === 0 ? (
+            <div className="text-xs text-slate-400">
+              Активных привычек пока нет — добавьте их во вкладке «Привычки и стрики».
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {activeCycleHabits.slice(0, 4).map((habit) => {
+                const m = computeHabitCycleMetrics(habit, todayLocalKey);
+                const weekCells = m.weeks[m.currentWeekNumber - 1];
+                return (
+                  <div
+                    key={habit.id}
+                    className={`rounded-lg border px-2.5 py-2 space-y-1.5 transition-all ${
+                      m.completedToday
+                        ? 'bg-emerald-950/25 border-emerald-500/45'
+                        : m.slipped
+                          ? 'bg-amber-950/20 border-amber-500/45'
+                          : 'bg-[#080f20]/90 border-slate-800'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-slate-100 leading-snug truncate">
+                          {habit.title}
+                        </div>
+                        <div className="text-[10px] font-mono text-slate-400 tabular-nums">
+                          Нед.{m.currentWeekNumber}: {m.currentWeekFilled}/7 · {m.totalCycleDays}/21 · Стрик {m.currentStreak}д
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={m.cycleCompleted}
+                        onClick={(e) => handleQuickHabitToggle(habit.id, e)}
+                        className={`min-h-[28px] px-2 rounded text-[10px] font-bold flex items-center gap-1 shrink-0 transition-all active:scale-95 ${
+                          m.completedToday
+                            ? 'bg-emerald-500/25 border border-emerald-400/65 text-emerald-200'
+                            : 'btn-3d-gold'
+                        }`}
+                      >
+                        <Check className="w-3 h-3" />
+                        <span>{m.completedToday ? 'Готово' : 'Отметить'}</span>
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-7 gap-1">
+                      {weekCells.map((cell) => (
+                        <div
+                          key={cell.dayNumber}
+                          className={`h-4 rounded-sm flex items-center justify-center font-mono text-[9px] font-bold border ${
+                            cell.filled
+                              ? 'bg-emerald-500/80 border-emerald-300 text-[#060a14]'
+                              : cell.isNextSlot
+                                ? 'bg-[#d4af37]/15 border-[#f5d77f]/75 text-[#f5d77f]'
+                                : 'bg-[#04070f] border-slate-800 text-slate-500'
+                          }`}
+                        >
+                          {cell.filled ? '✓' : cell.dayInWeek}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Missed / Forgotten Today & Yesterday Reminder Strip */}
+        {blindSpotsReport.missedItems.length > 0 && (
+          <div className="rounded-lg bg-amber-950/25 border border-amber-500/40 p-3 space-y-2">
+            <div className="text-xs font-semibold text-amber-200 flex items-center gap-1.5">
+              <BellRing className="w-4 h-4 text-amber-300 shrink-0" />
+              <span>Напоминание: не закрыто сегодня / со вчера ({blindSpotsReport.missedItems.length})</span>
+            </div>
+            <div className="space-y-1.5">
+              {blindSpotsReport.missedItems.map((item) => (
+                <div
+                  key={item.id}
+                  className="rounded-md bg-[#060a14]/80 border border-slate-800/90 px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={`px-1.5 py-[1px] rounded border text-[9.5px] font-semibold ${
+                          item.urgency === 'must_today'
+                            ? 'bg-rose-950/70 border-rose-500/50 text-rose-200'
+                            : 'bg-amber-950/70 border-amber-500/50 text-amber-200'
+                        }`}
+                      >
+                        {item.urgency === 'must_today' ? 'Обязательно сегодня' : 'Со вчера'}
+                      </span>
+                      <span className="font-semibold text-slate-100">{item.title}</span>
+                    </div>
+                    <div className="text-[11px] text-slate-400 leading-snug mt-0.5">{item.detail}</div>
+                  </div>
+                  {item.actionTab && onSelectTab && (
+                    <button
+                      type="button"
+                      onClick={() => onSelectTab(item.actionTab!)}
+                      className="btn-3d-navy min-h-[28px] px-2.5 rounded text-[10px] text-[#f5d77f] flex items-center gap-1 whitespace-nowrap shrink-0"
+                    >
+                      <span>{item.actionTabLabel ?? 'Открыть'}</span>
+                      <ArrowRight className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Deterministic Blind Spots & Stalling Module */}
+        <div className="rounded-lg bg-[#060a14]/85 border border-sky-500/30 p-3.5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-semibold text-sky-300 flex items-center gap-1.5">
+              <Eye className="w-4 h-4 shrink-0" />
+              <span>Слепые зоны, перекосы веток и торможение (по фактам за 7д)</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
+              {blindSpotsReport.branchBalance.map((b) => (
+                <span
+                  key={b.branch}
+                  className={`px-1.5 py-0.5 rounded border ${
+                    b.status === 'moving'
+                      ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-200'
+                      : 'bg-amber-950/45 border-amber-500/45 text-amber-200'
+                  }`}
+                >
+                  {b.label}: {b.recentEvents7d}
+                </span>
+              ))}
+            </div>
+          </div>
+
+          {blindSpotsReport.blindSpots.length === 0 ? (
+            <div className="text-xs text-emerald-200/90 flex items-center gap-1.5">
+              <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span>Критичных слепых зон не найдено: ветки двигаются ровно, сон и срывы под контролем.</span>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {blindSpotsReport.blindSpots.map((spot) => {
+                const isDeferring = deferringTargetId === spot.targetId;
+                const isMicroOpen = expandedMicroSpotId === spot.id;
+                return (
+                  <div
+                    key={spot.id}
+                    className={`rounded-lg border p-2.5 space-y-2 text-xs ${
+                      spot.deferredReason
+                        ? 'bg-slate-900/60 border-slate-700/80 opacity-85'
+                        : spot.severity === 'high'
+                          ? 'bg-rose-950/25 border-rose-500/45'
+                          : 'bg-[#080f20]/90 border-amber-500/35'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="font-semibold text-slate-100">{spot.title}</div>
+                        <div className="text-[11px] text-slate-400 leading-snug">{spot.detail}</div>
+                        {spot.deferredReason && (
+                          <div className="text-[11px] text-sky-300 flex items-center gap-1 pt-0.5">
+                            <Clock className="w-3 h-3 shrink-0" />
+                            <span>Честно перенесено сегодня: «{spot.deferredReason}»</span>
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedMicroSpotId((prev) => (prev === spot.id ? null : spot.id))
+                          }
+                          className="min-h-[28px] px-2 rounded border border-sky-500/45 bg-sky-950/45 text-[10px] text-sky-200 hover:border-sky-300"
+                        >
+                          {isMicroOpen ? 'Скрыть шаг' : 'Микро-шаг'}
+                        </button>
+                        {spot.actionTab && onSelectTab && (
+                          <button
+                            type="button"
+                            onClick={() => onSelectTab(spot.actionTab!)}
+                            className="btn-3d-gold min-h-[28px] px-2 rounded text-[10px]"
+                          >
+                            {spot.actionTabLabel ?? 'Закрыть'}
+                          </button>
+                        )}
+                        {!spot.deferredReason && onDeferBlindSpotItem && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDeferringTargetId((prev) =>
+                                prev === spot.targetId ? null : spot.targetId
+                              );
+                              setDeferReasonDraft('');
+                            }}
+                            className="min-h-[28px] px-2 rounded border border-slate-700 bg-[#060a14] text-[10px] text-slate-300 hover:text-amber-200"
+                          >
+                            Перенести честно
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {isMicroOpen && (
+                      <div className="rounded bg-sky-950/35 border border-sky-500/35 px-2.5 py-1.5 text-[11px] text-sky-100">
+                        <span className="font-semibold text-sky-300">Посильный микро-шаг: </span>
+                        {spot.microStepSuggestion}
+                      </div>
+                    )}
+
+                    {isDeferring && (
+                      <div className="flex flex-col sm:flex-row gap-1.5 pt-1 border-t border-slate-800">
+                        <input
+                          type="text"
+                          value={deferReasonDraft}
+                          onChange={(e) => setDeferReasonDraft(e.target.value)}
+                          placeholder="Честная причина переноса (напр.: блэкаут / срочный клиент / недосып)"
+                          className="flex-1 min-h-[32px] rounded bg-[#04070f] border border-amber-500/50 px-2.5 text-[11px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-300"
+                        />
+                        <button
+                          type="button"
+                          disabled={deferReasonDraft.trim().length < 4}
+                          onClick={() => {
+                            if (deferReasonDraft.trim().length < 4) return;
+                            onDeferBlindSpotItem?.({
+                              targetId: spot.targetId,
+                              title: spot.title,
+                              reason: deferReasonDraft.trim(),
+                            });
+                            setDeferringTargetId(null);
+                            setDeferReasonDraft('');
+                          }}
+                          className="btn-3d-gold min-h-[32px] px-3 rounded text-[11px] font-bold disabled:opacity-45"
+                        >
+                          Зафиксировать перенос
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
 
         {/* Honest Personal Reality Context Strip */}
         <div className="rounded-lg bg-[#060a14]/75 border border-slate-800 px-3.5 py-2.5 text-xs text-slate-300 leading-relaxed space-y-1">
@@ -1232,8 +1642,10 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
         )}
 
         <div className="divide-y divide-slate-800/80">
-          {state.quests.map((quest) => {
+          {sortedQuests.map((quest) => {
             const draft = getDraft(quest);
+            const importance = resolveQuestImportance(quest, state);
+            const impMeta = TASK_IMPORTANCE_META[importance];
             const { autoC, numericValue } = evaluateQuestAutoC(quest);
             const preview = calculateActionScore(state, quest.baseXp, quest.category, autoC.c);
             const repeatsToday = state.todayCategoryCounts[quest.category] ?? 0;
@@ -1260,7 +1672,33 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
               <div key={quest.id} className="py-4 first:pt-1 last:pb-1 space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5">
                   <div className="min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-400">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-400">
+                      {onSetTaskImportance ? (
+                        <select
+                          value={importance}
+                          onChange={(e) =>
+                            onSetTaskImportance(quest.id, e.target.value as TaskImportance)
+                          }
+                          aria-label={`Важность задачи ${quest.title}`}
+                          className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold focus:outline-none ${impMeta.badgeClass}`}
+                        >
+                          <option value="must_today" className="bg-[#060a14] text-rose-200">
+                            Обязательно сегодня
+                          </option>
+                          <option value="important" className="bg-[#060a14] text-[#f5d77f]">
+                            Важно, но не горит
+                          </option>
+                          <option value="background" className="bg-[#060a14] text-slate-300">
+                            Фон / мелочи
+                          </option>
+                        </select>
+                      ) : (
+                        <span
+                          className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${impMeta.badgeClass}`}
+                        >
+                          {impMeta.label}
+                        </span>
+                      )}
                       <span className="text-[#f5d77f] font-medium">{quest.tag}</span>
                       <span aria-hidden="true">·</span>
                       <span>{CROSS_INFLUENCE[quest.category].label}</span>
@@ -1633,15 +2071,76 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
         {/* Thought & State Logger */}
         <div className="deco-panel rounded-xl p-4 sm:p-5 flex flex-col gap-3.5">
-          <div>
-            <h3 className="font-display text-xl font-bold text-[#f5d77f] flex items-center gap-2">
-              <MessageSquarePlus className="w-5 h-5 text-[#d4af37]" />
-              Логгер мыслей и состояний
-            </h3>
-            <p className="text-xs text-slate-400">
-              Качает Фокус 45% · Устойчивость 35% · Интеллект 20% (мин. {MIN_PROOF_LENGTH} символов)
-            </p>
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <h3 className="font-display text-xl font-bold text-[#f5d77f] flex items-center gap-2">
+                <MessageSquarePlus className="w-5 h-5 text-[#d4af37]" />
+                Логгер мыслей и состояний
+              </h3>
+              <p className="text-xs text-slate-400">
+                Качает Фокус 45% · Устойчивость 35% · Интеллект 20% (мин. {MIN_PROOF_LENGTH} символов)
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleToggleVoiceButton}
+              className={`min-h-[34px] px-2.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 shrink-0 transition-colors ${
+                isListeningVoice
+                  ? 'bg-rose-600/85 border-rose-400 text-white animate-pulse'
+                  : 'bg-[#060a14]/85 border-slate-700 text-slate-300 hover:border-[#d4af37] hover:text-[#f5d77f]'
+              }`}
+              title="Голосовая диктовка мысли через микрофон"
+            >
+              {isListeningVoice ? (
+                <>
+                  <MicOff className="w-3.5 h-3.5" />
+                  <span>Стоп</span>
+                </>
+              ) : (
+                <>
+                  <Mic className="w-3.5 h-3.5 text-[#d4af37]" />
+                  <span>Голос</span>
+                </>
+              )}
+            </button>
           </div>
+
+          {pendingMicConfirm && (
+            <div className="rounded-lg bg-[#0c1428] border border-[#d4af37]/55 p-3 space-y-2 text-xs">
+              <div className="font-semibold text-[#f5d77f]">
+                Подтвердить использование микрофона (однократно)
+              </div>
+              <p className="text-slate-300 leading-relaxed">
+                Микрофон используется только для голосовой диктовки заметок/мыслей в браузере. Подтверждение запомнится в приложении и Google Drive.
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPendingMicConfirm(false);
+                    onConfirmMediaPermission?.('mic');
+                    startVoiceDictation();
+                  }}
+                  className="btn-3d-gold min-h-[32px] px-3 rounded-md text-xs font-bold"
+                >
+                  Подтвердить и диктовать
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPendingMicConfirm(false)}
+                  className="btn-3d-navy min-h-[32px] px-3 rounded-md text-xs text-slate-300"
+                >
+                  Отмена
+                </button>
+              </div>
+            </div>
+          )}
+
+          {micError && (
+            <div className="rounded-lg bg-amber-950/55 border border-amber-500/50 px-3 py-2 text-xs text-amber-200">
+              <strong>Микрофон:</strong> {micError}
+            </div>
+          )}
 
           <form onSubmit={handleLogThought} className="space-y-3">
             <div className="grid grid-cols-2 gap-1.5">

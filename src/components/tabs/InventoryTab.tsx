@@ -13,6 +13,7 @@ import {
 import type { InventoryItem, ItemRarity, PlayerState, StatKey } from '../../types/rpg';
 import { STAT_META } from '../../utils/engine';
 import { compressImageFile, sanitizePhotoForStorage } from '../../utils/imageCompress';
+import { formatMediaPermissionError } from '../../utils/habitsAndBlindSpots';
 
 interface InventoryTabProps {
   state: PlayerState;
@@ -22,6 +23,7 @@ interface InventoryTabProps {
   onAddScannedItem: (item: InventoryItem, coords: { x: number; y: number }) => void;
   onPlayScanSound: () => void;
   onPlayErrorSound: () => void;
+  onConfirmMediaPermission?: (kind: 'camera' | 'mic') => void;
 }
 
 const RARITY_CONFIG: Record<
@@ -68,10 +70,12 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
   onAddScannedItem,
   onPlayScanSound,
   onPlayErrorSound,
+  onConfirmMediaPermission,
 }) => {
   const [filter, setFilter] = useState<'all' | ItemRarity>('all');
   const [isScanning, setIsScanning] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
+  const [pendingCameraConfirm, setPendingCameraConfirm] = useState(false);
   const [lastScanned, setLastScanned] = useState<InventoryItem | null>(null);
   const [uploadingItemId, setUploadingItemId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -226,7 +230,18 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
             <button
               type="button"
               disabled={isScanning}
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => {
+                if (state.mediaPermissions?.cameraConfirmed) {
+                  try {
+                    fileInputRef.current?.click();
+                  } catch (err) {
+                    onPlayErrorSound();
+                    setScanError(formatMediaPermissionError('camera', err));
+                  }
+                } else {
+                  setPendingCameraConfirm(true);
+                }
+              }}
               className="btn-3d-gold w-full sm:w-auto min-h-[44px] px-4 rounded-lg text-xs sm:text-sm flex items-center justify-center gap-2 whitespace-nowrap disabled:opacity-60"
             >
               {isScanning ? (
@@ -243,6 +258,42 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
             </button>
           </div>
         </div>
+
+        {pendingCameraConfirm && (
+          <div className="rounded-lg bg-[#0c1428] border border-[#d4af37]/55 p-3 space-y-2 text-xs">
+            <div className="font-semibold text-[#f5d77f]">
+              Подтвердить использование камеры (однократно)
+            </div>
+            <p className="text-slate-300 leading-relaxed">
+              Камера используется для сканирования предметов экипировки. Подтверждение сохранится в приложении и Google Drive, чтобы не спрашивать повторно.
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingCameraConfirm(false);
+                  onConfirmMediaPermission?.('camera');
+                  try {
+                    fileInputRef.current?.click();
+                  } catch (err) {
+                    onPlayErrorSound();
+                    setScanError(formatMediaPermissionError('camera', err));
+                  }
+                }}
+                className="btn-3d-gold min-h-[34px] px-3 rounded-md text-xs font-bold"
+              >
+                Подтвердить и выбрать фото
+              </button>
+              <button
+                type="button"
+                onClick={() => setPendingCameraConfirm(false)}
+                className="btn-3d-navy min-h-[34px] px-3 rounded-md text-xs text-slate-300"
+              >
+                Отмена
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Scan Error Alert */}
         {scanError && (

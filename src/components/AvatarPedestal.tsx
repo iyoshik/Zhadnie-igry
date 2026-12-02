@@ -411,6 +411,7 @@ export const NAV_TABS: {
   icon: React.ComponentType<{ className?: string }>;
 }[] = [
   { id: 'day_season', label: 'День и Сезон', shortLabel: 'День', icon: Calendar },
+  { id: 'habits_streaks', label: 'Привычки и стрики', shortLabel: 'Привычки', icon: Flame },
   { id: 'tree_stats', label: 'Дерево и Статы', shortLabel: 'Статы', icon: Brain },
   { id: 'inventory', label: 'Инвентарь', shortLabel: 'Вещи', icon: Package },
   { id: 'profession_books', label: 'Профессия и Книги', shortLabel: 'Книги', icon: BookOpen },
@@ -2990,10 +2991,10 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
         </div>
       </div>
 
-      {/* 7 Navigation Tabs Around Character */}
+      {/* 8 Navigation Tabs Around Character */}
       <div className="deco-divider" />
       <nav aria-label="Разделы RPG OS" className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-2 gap-2">
-        {NAV_TABS.map((tab, idx) => {
+        {NAV_TABS.map((tab) => {
           const Icon = tab.icon;
           const isActive = activeTab === tab.id;
           return (
@@ -3002,8 +3003,6 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
               type="button"
               onClick={() => onSelectTab(tab.id)}
               className={`min-h-[44px] rounded-lg px-2.5 py-2 text-left flex items-center gap-2 text-xs font-semibold transition-all ${
-                idx === 6 ? 'col-span-2 sm:col-span-2 lg:col-span-2 justify-center' : ''
-              } ${
                 isActive ? 'btn-3d-gold' : 'btn-3d-navy text-slate-200 hover:text-[#f5d77f]'
               }`}
             >

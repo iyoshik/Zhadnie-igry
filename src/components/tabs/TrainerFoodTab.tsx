@@ -55,6 +55,7 @@ import {
   calculateSleepDuration,
   inferSleepTimesFromFallback,
 } from '../../utils/adaptiveSteps';
+import { formatMediaPermissionError } from '../../utils/habitsAndBlindSpots';
 
 type BenchmarkField = 'pullups' | 'pushups' | 'squats60s';
 
@@ -114,6 +115,7 @@ interface TrainerFoodTabProps {
   onClearTodayFood: (dateKey?: string) => void;
   onPlayScanSound: () => void;
   onPlayErrorSound: () => void;
+  onConfirmMediaPermission?: (kind: 'camera' | 'mic') => void;
   driveAutoSyncActive?: boolean;
 }
 
@@ -189,12 +191,16 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
   onClearTodayFood,
   onPlayScanSound,
   onPlayErrorSound,
+  onConfirmMediaPermission,
   driveAutoSyncActive = false,
 }) => {
   const [isScanningFood, setIsScanningFood] = useState(false);
   const [foodScanStatus, setFoodScanStatus] = useState<string | null>(null);
   const [foodError, setFoodError] = useState<string | null>(null);
   const [lastScannedNote, setLastScannedNote] = useState<string | null>(null);
+  const [pendingCameraConfirm, setPendingCameraConfirm] = useState(false);
+  const [cameraPermissionError, setCameraPermissionError] = useState<string | null>(null);
+  const [sleepManualUnlock, setSleepManualUnlock] = useState(false);
   const [weightPhotoError, setWeightPhotoError] = useState<string | null>(null);
   const todayDateKey = getLocalDateKey();
   const [selectedFoodDate, setSelectedFoodDate] = useState<string>(() => getLocalDateKey());
@@ -276,6 +282,40 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
   );
   const savedSleepForSelectedDate = state.sleepLogByDate?.[sleepDateKey] ?? null;
   const savedHoursForSelectedDate = state.sleepByDate?.[sleepDateKey];
+  const isSleepCommittedForCurrentInputs = Boolean(
+    !sleepManualUnlock &&
+      sleepCalc.valid &&
+      savedSleepForSelectedDate &&
+      savedSleepForSelectedDate.bedtime === sleepCalc.bedtime &&
+      savedSleepForSelectedDate.wakeTime === sleepCalc.wakeTime &&
+      Math.abs(savedSleepForSelectedDate.hours - sleepCalc.hours) < 0.05
+  );
+
+  const handleOpenFoodCamera = () => {
+    setCameraPermissionError(null);
+    if (state.mediaPermissions?.cameraConfirmed) {
+      try {
+        foodCameraInputRef.current?.click();
+      } catch (err) {
+        onPlayErrorSound();
+        setCameraPermissionError(formatMediaPermissionError('camera', err));
+      }
+      return;
+    }
+    setPendingCameraConfirm(true);
+  };
+
+  const handleConfirmAndOpenFoodCamera = () => {
+    setPendingCameraConfirm(false);
+    setCameraPermissionError(null);
+    onConfirmMediaPermission?.('camera');
+    try {
+      foodCameraInputRef.current?.click();
+    } catch (err) {
+      onPlayErrorSound();
+      setCameraPermissionError(formatMediaPermissionError('camera', err));
+    }
+  };
 
   const availableFoodDates = useMemo(() => {
     const dateSet = new Set<string>([todayDateKey]);
@@ -480,8 +520,14 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
     onPlayScanSound();
 
     try {
-      const compressed = await compressImageFile(file, 800, 0.72);
-      const safePhoto = sanitizePhotoForStorage(compressed.dataUrl);
+      let compressed: Awaited<ReturnType<typeof compressImageFile>> | null =
+        await compressImageFile(file, 800, 0.72);
+      const requestPayload = JSON.stringify({
+        imageBase64: compressed.base64,
+        mimeType: compressed.mimeType,
+      });
+      // Release raw dataUrl/base64 wrapper early so large image buffers don't linger in memory
+      compressed = null;
 
       const clientRetryDelays = [1800, 2400];
       let data: Record<string, unknown> | null = null;
@@ -493,10 +539,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
           const response = await fetch('/api/vision/food', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              imageBase64: compressed.base64,
-              mimeType: compressed.mimeType,
-            }),
+            body: requestPayload,
           });
 
           const rawText = await response.text();
@@ -555,21 +598,19 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
         fat: Math.max(0, Math.round(Number(data.fat) || 0)),
         carbs: Math.max(0, Math.round(Number(data.carbs) || 0)),
         coachNote: typeof data.coachNote === 'string' ? data.coachNote : undefined,
-        photoDataUrl: safePhoto.photoDataUrl,
+        // Intentionally drop source photo after extraction so food photos never bloat RAM or storage quota
+        photoDataUrl: undefined,
         isoDate: activeFoodDate,
       };
 
-      const photoNotice = safePhoto.dropped
-        ? ' · Запись сохранена без тяжёлого фото (защита квоты localStorage)'
-        : '';
       const syncSuffix = driveAutoSyncActive
-        ? ' · Сохранено в localStorage и отправлено в greedy-games-rpg-sync.json'
-        : ' · Сохранено в localStorage';
+        ? ' · Сохранены только КБЖУ и заметка (фото очищено из памяти) · отправлено в Drive'
+        : ' · Сохранены только КБЖУ и заметка (фото очищено из памяти)';
 
       setLastScannedNote(
         `${entry.name} (${entry.calories} ккал, Б:${entry.protein}г, Ж:${entry.fat}г, У:${entry.carbs}г)${
           entry.coachNote ? `: ${entry.coachNote}` : ''
-        }${photoNotice}${syncSuffix}`
+        }${syncSuffix}`
       );
 
       onAddFood(entry, {
@@ -665,6 +706,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                   const val = e.target.value;
                   if (/^\d{4}-\d{2}-\d{2}$/.test(val)) {
                     setSleepDateKey(val);
+                    setSleepManualUnlock(false);
                   }
                 }}
                 className="min-h-[30px] rounded-md bg-[#0f172a] border border-slate-700 px-2 text-xs font-mono text-slate-100 focus:outline-none focus:border-[#d4af37]"
@@ -762,43 +804,62 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                     : `Активный сон дня: ${state.owner.sleepHours.toFixed(1)} ч (${state.owner.sleepWindow})`}
               </div>
             </div>
-            <button
-              type="button"
-              disabled={!sleepCalc.valid}
-              onClick={() => {
-                if (!sleepCalc.valid) return;
-                const saveResult = onSetSleepHours(sleepCalc.hours, true, {
-                  bedtime: sleepCalc.bedtime,
-                  wakeTime: sleepCalc.wakeTime,
-                  dateKey: sleepDateKey,
-                });
-                const committedMeta = getSleepMultiplier(saveResult.hours);
-                if (saveResult.ok) {
-                  setSleepSavedNotice({
-                    kind: 'ok',
-                    text: `Зафиксировано за ${sleepDateKey}: ${sleepCalc.bedtime} → ${sleepCalc.wakeTime} (${saveResult.hours.toFixed(1)} ч · ${committedMeta.multiplier}×) · сохранено в localStorage`,
+            <div className="flex flex-wrap items-center gap-2">
+              {isSleepCommittedForCurrentInputs && (
+                <button
+                  type="button"
+                  onClick={() => setSleepManualUnlock(true)}
+                  className="btn-3d-navy min-h-[34px] px-2.5 rounded-md text-[11px] text-slate-300 hover:text-[#f5d77f] flex items-center gap-1 whitespace-nowrap"
+                >
+                  <Edit3 className="w-3 h-3" />
+                  <span>Изменить / пересчитать</span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={!sleepCalc.valid || isSleepCommittedForCurrentInputs}
+                onClick={() => {
+                  if (!sleepCalc.valid || isSleepCommittedForCurrentInputs) return;
+                  const saveResult = onSetSleepHours(sleepCalc.hours, true, {
+                    bedtime: sleepCalc.bedtime,
+                    wakeTime: sleepCalc.wakeTime,
+                    dateKey: sleepDateKey,
                   });
-                } else {
-                  setSleepSavedNotice({
-                    kind: 'err',
-                    text:
-                      saveResult.error ??
-                      `Сон ${saveResult.hours.toFixed(1)} ч обновлён в текущей сессии, но не удалось записать в localStorage (проверьте квоту или доступ хранилища).`,
-                  });
+                  const committedMeta = getSleepMultiplier(saveResult.hours);
+                  if (saveResult.ok) {
+                    setSleepManualUnlock(false);
+                    setSleepSavedNotice({
+                      kind: 'ok',
+                      text: `Зафиксировано за ${sleepDateKey}: ${sleepCalc.bedtime} → ${sleepCalc.wakeTime} (${saveResult.hours.toFixed(1)} ч · ${committedMeta.multiplier}×) · сохранено в localStorage`,
+                    });
+                  } else {
+                    setSleepSavedNotice({
+                      kind: 'err',
+                      text:
+                        saveResult.error ??
+                        `Сон ${saveResult.hours.toFixed(1)} ч обновлён в текущей сессии, но не удалось записать в localStorage (проверьте квоту или доступ хранилища).`,
+                    });
+                  }
+                  window.setTimeout(() => {
+                    setSleepSavedNotice(null);
+                  }, 4500);
+                }}
+                className={
+                  isSleepCommittedForCurrentInputs
+                    ? 'min-h-[34px] px-3.5 rounded-md text-[11px] font-semibold flex items-center gap-1.5 whitespace-nowrap bg-slate-800/90 border border-slate-700 text-slate-400 cursor-not-allowed'
+                    : 'btn-3d-gold min-h-[34px] px-3.5 rounded-md text-[11px] font-bold flex items-center gap-1.5 whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed'
                 }
-                window.setTimeout(() => {
-                  setSleepSavedNotice(null);
-                }, 4500);
-              }}
-              className="btn-3d-gold min-h-[34px] px-3.5 rounded-md text-[11px] font-bold flex items-center gap-1.5 whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
-            >
-              <CheckCircle2 className="w-3.5 h-3.5" />
-              <span>
-                {sleepCalc.valid
-                  ? `Зафиксировать сон (${sleepCalc.hours.toFixed(1)} ч)`
-                  : 'Зафиксировать сон'}
-              </span>
-            </button>
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>
+                  {isSleepCommittedForCurrentInputs
+                    ? `Сон зафиксирован (${sleepCalc.hours.toFixed(1)} ч)`
+                    : sleepCalc.valid
+                      ? `Зафиксировать сон (${sleepCalc.hours.toFixed(1)} ч)`
+                      : 'Зафиксировать сон'}
+                </span>
+              </button>
+            </div>
           </div>
           {sleepSavedNotice && (
             <div
@@ -1715,7 +1776,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
             <button
               type="button"
               disabled={isScanningFood}
-              onClick={() => foodCameraInputRef.current?.click()}
+              onClick={handleOpenFoodCamera}
               className="btn-3d-gold min-h-[44px] px-3 sm:px-3.5 rounded-lg text-xs sm:text-sm flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-60"
             >
               {isScanningFood ? (
@@ -1814,6 +1875,39 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
             </div>
           </div>
         </div>
+
+        {pendingCameraConfirm && (
+          <div className="rounded-lg bg-[#0c1428] border border-[#d4af37]/55 p-3 space-y-2 text-xs">
+            <div className="font-semibold text-[#f5d77f]">
+              Подтвердить использование камеры (однократно)
+            </div>
+            <p className="text-slate-300 leading-relaxed">
+              Камера нужна только для распознавания порции еды (исходное фото удаляется из памяти сразу после расчёта КБЖУ). Подтверждение запомнится в приложении и Google Drive.
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleConfirmAndOpenFoodCamera}
+                className="btn-3d-gold min-h-[34px] px-3 rounded-md text-xs font-bold"
+              >
+                Подтвердить и открыть камеру
+              </button>
+              <button
+                type="button"
+                onClick={() => setPendingCameraConfirm(false)}
+                className="btn-3d-navy min-h-[34px] px-3 rounded-md text-xs text-slate-300"
+              >
+                Отмена
+              </button>
+            </div>
+          </div>
+        )}
+
+        {cameraPermissionError && (
+          <div className="rounded-lg bg-amber-950/55 border border-amber-500/50 px-3.5 py-2.5 text-xs text-amber-200">
+            <strong>Камера:</strong> {cameraPermissionError}
+          </div>
+        )}
 
         {isScanningFood && foodScanStatus && (
           <div className="rounded-lg bg-sky-950/45 border border-sky-500/40 px-3.5 py-2 text-xs text-sky-200 flex items-center gap-2">

@@ -17,12 +17,16 @@ import type {
   AvatarMode,
   AvatarViewMode,
   BookItem,
+  DeferredTaskItem,
   EveningReviewSummary,
   EventLogEntry,
   FinanceWeeklyFunnelState,
   FoodEntry,
   GoalArtifact,
+  HabitItem,
+  HabitStatus,
   InventoryItem,
+  MediaPermissionsState,
   MoodState,
   PersonalProfile,
   PlayerState,
@@ -34,6 +38,7 @@ import type {
   SleepLogEntry,
   StatKey,
   TabId,
+  TaskImportance,
   WorkoutProgramDay,
   WorkoutSessionRecord,
   XpParticle,
@@ -92,6 +97,16 @@ import {
   isValidTimeHHMM,
   normalizeArtifactUrl,
 } from './utils/adaptiveSteps';
+import {
+  computeHabitCycleMetrics,
+  createDefaultStarterHabits,
+  createHabitFromTemplate,
+  HABIT_SYNERGY_COMBOS,
+  loadMediaPermissions,
+  normalizeUniqueSortedDates,
+  saveMediaPermissions,
+  type HabitCatalogTemplate,
+} from './utils/habitsAndBlindSpots';
 import { soundEngine } from './utils/sound';
 import { sanitizePhotoForStorage, savePlayerStateSafely } from './utils/imageCompress';
 import {
@@ -108,6 +123,10 @@ import {
 } from './components/StartupDriveSyncBanner';
 import { XpParticles } from './components/XpParticles';
 import { DaySeasonTab, type QuestExecutionPayload } from './components/tabs/DaySeasonTab';
+import {
+  HabitsStreaksTab,
+  type CustomHabitCreatePayload,
+} from './components/tabs/HabitsStreaksTab';
 import { StatsTreeTab } from './components/tabs/StatsTreeTab';
 import { InventoryTab } from './components/tabs/InventoryTab';
 import {
@@ -225,6 +244,10 @@ function mirrorDailyKeysToLocalStorage(st: PlayerState): void {
     } catch {
       // Ignore storage quota/privacy mode failures
     }
+  }
+
+  if (st.mediaPermissions) {
+    saveMediaPermissions(st.mediaPermissions);
   }
 }
 
@@ -577,6 +600,41 @@ function mergeWithBaseState(
     }
   }
 
+  const mergedMediaPermissions: MediaPermissionsState = (() => {
+    const localPerms = hydrateFromLocalStorage ? loadMediaPermissions() : { cameraConfirmed: false, micConfirmed: false };
+    return {
+      cameraConfirmed: Boolean(parsed.mediaPermissions?.cameraConfirmed || localPerms.cameraConfirmed),
+      micConfirmed: Boolean(parsed.mediaPermissions?.micConfirmed || localPerms.micConfirmed),
+      cameraConfirmedAt:
+        parsed.mediaPermissions?.cameraConfirmedAt ?? localPerms.cameraConfirmedAt,
+      micConfirmedAt: parsed.mediaPermissions?.micConfirmedAt ?? localPerms.micConfirmedAt,
+    };
+  })();
+
+  const normalizedHabits: HabitItem[] = Array.isArray(parsed.habits)
+    ? parsed.habits
+        .filter((h): h is HabitItem => Boolean(h && typeof h.id === 'string' && typeof h.title === 'string'))
+        .map((h) => ({
+          ...h,
+          status: h.status === 'maintenance' || h.status === 'archived' ? h.status : 'active',
+          cycleNumber: Math.max(1, Math.round(Number(h.cycleNumber) || 1)),
+          cycleStartDate:
+            typeof h.cycleStartDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(h.cycleStartDate)
+              ? h.cycleStartDate
+              : todayKey,
+          completedDates: normalizeUniqueSortedDates(h.completedDates),
+          totalCompletedAllTime: Math.max(
+            0,
+            Math.round(Number(h.totalCompletedAllTime) || 0),
+            Array.isArray(h.completedDates) ? h.completedDates.length : 0
+          ),
+          bestStreak: Math.max(0, Math.round(Number(h.bestStreak) || 0)),
+          streakBonusWeeksAwarded: Array.isArray(h.streakBonusWeeksAwarded)
+            ? Array.from(new Set(h.streakBonusWeeksAwarded.filter((n) => typeof n === 'number')))
+            : [],
+        }))
+    : createDefaultStarterHabits(todayKey);
+
   const merged: PlayerState = {
     ...base,
     ...parsed,
@@ -647,6 +705,19 @@ function mergeWithBaseState(
     eveningReviewByDate:
       Object.keys(mergedEveningReviewByDate).length > 0 ? mergedEveningReviewByDate : undefined,
     financeWeeklyFunnel: mergedFinanceWeeklyFunnel,
+    habits: normalizedHabits,
+    habitComboClaims:
+      parsed.habitComboClaims && typeof parsed.habitComboClaims === 'object'
+        ? { ...parsed.habitComboClaims }
+        : undefined,
+    taskImportanceById:
+      parsed.taskImportanceById && typeof parsed.taskImportanceById === 'object'
+        ? { ...parsed.taskImportanceById }
+        : undefined,
+    deferredItems: Array.isArray(parsed.deferredItems)
+      ? (parsed.deferredItems.slice(0, 50) as DeferredTaskItem[])
+      : undefined,
+    mediaPermissions: mergedMediaPermissions,
     customPillarTasks: mergedCustomPillarTasks,
     lastAutoDifficulty: {
       ...base.lastAutoDifficulty,
@@ -3113,6 +3184,442 @@ export default function App() {
     }));
   };
 
+  // Habits (21-day 3×7 cycle), Synergy Combos, Task Importance, Blind Spots & Media Permissions
+  const lastHabitToggleRef = useRef<{ id: string; at: number } | null>(null);
+
+  const handleToggleHabitToday = (habitId: string, coords: { x: number; y: number }) => {
+    const nowMs = Date.now();
+    if (
+      lastHabitToggleRef.current &&
+      lastHabitToggleRef.current.id === habitId &&
+      nowMs - lastHabitToggleRef.current.at < 900
+    ) {
+      return;
+    }
+    lastHabitToggleRef.current = { id: habitId, at: nowMs };
+
+    const todayKey = getTodayIso();
+    const nowLabel = formatNow();
+    const nowIso = new Date().toISOString();
+
+    setState((prev) => {
+      const habits = prev.habits ?? [];
+      const target = habits.find((h) => h.id === habitId);
+      if (!target) return prev;
+
+      const prevDates = normalizeUniqueSortedDates(target.completedDates);
+      const alreadyDoneToday = prevDates.includes(todayKey);
+
+      if (alreadyDoneToday) {
+        soundEngine.playClick();
+        const nextDates = prevDates.filter((d) => d !== todayKey);
+        const updatedHabit: HabitItem = {
+          ...target,
+          completedDates: nextDates,
+          totalCompletedAllTime: Math.max(0, target.totalCompletedAllTime - 1),
+        };
+        return {
+          ...prev,
+          habits: habits.map((h) => (h.id === habitId ? updatedHabit : h)),
+          eventLog: [
+            {
+              id: `ev_hab_undo_${Date.now()}`,
+              timestamp: nowLabel,
+              isoDate: todayKey,
+              title: `Снята отметка привычки: ${target.title}`,
+              detail: `Цикл #${target.cycleNumber} (${nextDates.length}/21)`,
+              type: 'system',
+            },
+            ...prev.eventLog.slice(0, 249),
+          ],
+          lastSavedAt: nowIso,
+        };
+      }
+
+      if (prevDates.length >= 21) {
+        soundEngine.playClick();
+        return prev;
+      }
+
+      const nextDates = normalizeUniqueSortedDates([...prevDates, todayKey]);
+      const tempHabit: HabitItem = {
+        ...target,
+        completedDates: nextDates,
+        totalCompletedAllTime: target.totalCompletedAllTime + 1,
+      };
+      const metrics = computeHabitCycleMetrics(tempHabit, todayKey);
+      const streakMilestone = metrics.milestone7Ready;
+      const nextAwardedWeeks =
+        streakMilestone !== null
+          ? Array.from(new Set([...(target.streakBonusWeeksAwarded ?? []), streakMilestone])).sort()
+          : target.streakBonusWeeksAwarded ?? [];
+
+      const finalHabit: HabitItem = {
+        ...tempHabit,
+        bestStreak: metrics.bestStreak,
+        streakBonusWeeksAwarded: nextAwardedWeeks,
+      };
+
+      // Transparent progression: daily cell check-in (+15 XP) + 7/7 streak milestone bonus (+40 XP & stats)
+      const baseDailyXp = 15;
+      const streakBonusXp = streakMilestone !== null ? 40 : 0;
+      const totalAwardXp = baseDailyXp + streakBonusXp;
+
+      const nextBaseStats = { ...prev.baseStats };
+      const statDeltas: Partial<Record<StatKey, number>> = {};
+      const statStep = streakMilestone !== null ? 0.45 : 0.12;
+      for (const sk of target.targetStats.slice(0, 3)) {
+        nextBaseStats[sk] = Math.min(100, Number((nextBaseStats[sk] + statStep).toFixed(2)));
+        statDeltas[sk] = statStep;
+      }
+
+      const resDeltas = target.resourceBonus ?? {};
+      const resMult = streakMilestone !== null ? 2 : 1;
+      const appliedRes = {
+        hp: (resDeltas.hp ?? 0) * resMult,
+        mana: (resDeltas.mana ?? 0) * resMult,
+        spirit: (resDeltas.spirit ?? 0) * resMult,
+      };
+
+      const nextResources = {
+        hp: Math.min(100, Math.max(0, Math.round(prev.resources.hp + appliedRes.hp))),
+        mana: Math.min(100, Math.max(0, Math.round(prev.resources.mana + appliedRes.mana))),
+        spirit: Math.min(100, Math.max(0, Math.round(prev.resources.spirit + appliedRes.spirit))),
+      };
+
+      const prevLevel = getLevelInfo(prev.totalXp).level;
+      const nextTotalXp = prev.totalXp + totalAwardXp;
+      const nextLevel = getLevelInfo(nextTotalXp).level;
+
+      if (nextLevel > prevLevel || streakMilestone !== null) {
+        soundEngine.playLevelUp();
+        spawnParticle(
+          coords.x,
+          coords.y - 20,
+          streakMilestone !== null ? `СТРИК 7/7! +${totalAwardXp} XP` : `УРОВЕНЬ ${nextLevel}!`,
+          `${target.title} (${metrics.totalCycleDays}/21)`,
+          'emerald'
+        );
+      } else {
+        soundEngine.playXpGain();
+        spawnParticle(
+          coords.x,
+          coords.y,
+          `+${totalAwardXp} XP`,
+          `Нед.${metrics.currentWeekNumber}: ${metrics.currentWeekFilled}/7 · ${metrics.totalCycleDays}/21`,
+          'gold'
+        );
+      }
+
+      const evTitle =
+        streakMilestone !== null
+          ? `Бонус 7/7 стрика: ${target.title}`
+          : `Привычка отмечена (${metrics.currentWeekFilled}/7 · ${metrics.totalCycleDays}/21): ${target.title}`;
+
+      const evDetail =
+        streakMilestone !== null
+          ? `Закрыта неделя #${streakMilestone} (7/7 подряд, цикл #${target.cycleNumber}: ${metrics.totalCycleDays}/21) · Бонус стрика +${streakBonusXp} XP + база +${baseDailyXp} XP`
+          : `Цикл #${target.cycleNumber} (${metrics.totalCycleDays}/21) · Стрик: ${metrics.currentStreak}д подряд`;
+
+      const outcomeCard: ActionOutcomeCard = {
+        id: `out_hab_${Date.now()}`,
+        timestamp: nowLabel,
+        kind: 'quest',
+        title: evTitle,
+        factSummary: `Цикл 21д: ${metrics.totalCycleDays}/21 · Неделя ${metrics.currentWeekNumber}: ${metrics.currentWeekFilled}/7 · Стрик ${metrics.currentStreak}д`,
+        proofText: evDetail,
+        xpDelta: totalAwardXp,
+        statDeltas,
+        resourceDeltas: appliedRes,
+        highlightText:
+          streakMilestone !== null
+            ? `Бонус за 7-дневный стрик (7/7) зачислен и записан в Хронику!`
+            : metrics.cycleCompleted
+              ? `Цикл 21/21 завершён! Можно перевести в поддержку или начать цикл #${target.cycleNumber + 1}.`
+              : undefined,
+      };
+
+      return {
+        ...prev,
+        totalXp: nextTotalXp,
+        baseStats: nextBaseStats,
+        resources: nextResources,
+        habits: habits.map((h) => (h.id === habitId ? finalHabit : h)),
+        lastOutcomeCard: outcomeCard,
+        eventLog: [
+          {
+            id: `ev_hab_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+            timestamp: nowLabel,
+            isoDate: todayKey,
+            title: evTitle,
+            detail: evDetail,
+            xpDelta: totalAwardXp,
+            statDeltas,
+            resourceDeltas: appliedRes,
+            type: 'quest',
+          },
+          ...prev.eventLog.slice(0, 249),
+        ],
+        lastSavedAt: nowIso,
+      };
+    });
+  };
+
+  const handleActivateCatalogHabit = (template: HabitCatalogTemplate) => {
+    soundEngine.playClick();
+    const todayKey = getTodayIso();
+    setState((prev) => {
+      const habits = prev.habits ?? [];
+      const existing = habits.find((h) => h.id === template.id);
+      if (existing) {
+        if (existing.status === 'active') return prev;
+        return {
+          ...prev,
+          habits: habits.map((h) => (h.id === template.id ? { ...h, status: 'active' } : h)),
+          lastSavedAt: new Date().toISOString(),
+        };
+      }
+      const created = createHabitFromTemplate(template, todayKey);
+      return {
+        ...prev,
+        habits: [created, ...habits],
+        lastSavedAt: new Date().toISOString(),
+      };
+    });
+  };
+
+  const handleCreateCustomHabit = (payload: CustomHabitCreatePayload) => {
+    soundEngine.playClick();
+    const todayKey = getTodayIso();
+    const newHabit: HabitItem = {
+      id: `hab_custom_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      title: payload.title,
+      description: payload.description,
+      branch: payload.branch,
+      category: payload.category,
+      targetStats: payload.targetStats,
+      resourceBonus: payload.resourceBonus,
+      status: 'active',
+      cycleNumber: 1,
+      cycleStartDate: todayKey,
+      completedDates: [],
+      totalCompletedAllTime: 0,
+      bestStreak: 0,
+      streakBonusWeeksAwarded: [],
+      isCustom: true,
+      createdAt: new Date().toISOString(),
+    };
+    setState((prev) => ({
+      ...prev,
+      habits: [newHabit, ...(prev.habits ?? [])],
+      eventLog: [
+        {
+          id: `ev_hab_add_${Date.now()}`,
+          timestamp: formatNow(),
+          isoDate: todayKey,
+          title: `Добавлена привычка (21д): ${newHabit.title}`,
+          detail: newHabit.description,
+          type: 'system',
+        },
+        ...prev.eventLog.slice(0, 249),
+      ],
+      lastSavedAt: new Date().toISOString(),
+    }));
+  };
+
+  const handleSetHabitStatus = (habitId: string, status: HabitStatus) => {
+    soundEngine.playClick();
+    setState((prev) => ({
+      ...prev,
+      habits: (prev.habits ?? []).map((h) => (h.id === habitId ? { ...h, status } : h)),
+      lastSavedAt: new Date().toISOString(),
+    }));
+  };
+
+  const handleStartNextHabitCycle = (habitId: string) => {
+    soundEngine.playLevelUp();
+    const todayKey = getTodayIso();
+    setState((prev) => ({
+      ...prev,
+      habits: (prev.habits ?? []).map((h) =>
+        h.id === habitId
+          ? {
+              ...h,
+              status: 'active',
+              cycleNumber: (h.cycleNumber || 1) + 1,
+              cycleStartDate: todayKey,
+              completedDates: [],
+              streakBonusWeeksAwarded: [],
+            }
+          : h
+      ),
+      eventLog: [
+        {
+          id: `ev_hab_cycle_${Date.now()}`,
+          timestamp: formatNow(),
+          isoDate: todayKey,
+          title: 'Запущен новый 21-дневный цикл привычки',
+          detail: `Привычка переведена в следующий цикл 3×7 с сохранением общей истории отметок.`,
+          type: 'system',
+        },
+        ...prev.eventLog.slice(0, 249),
+      ],
+      lastSavedAt: new Date().toISOString(),
+    }));
+  };
+
+  const handleClaimSynergyCombo = (
+    comboId: string,
+    weekKey: string,
+    coords: { x: number; y: number }
+  ) => {
+    const combo = HABIT_SYNERGY_COMBOS.find((c) => c.id === comboId);
+    if (!combo) return;
+
+    const todayKey = getTodayIso();
+    const nowLabel = formatNow();
+    const nowIso = new Date().toISOString();
+
+    setState((prev) => {
+      if (prev.habitComboClaims?.[weekKey]) return prev;
+
+      const nextBaseStats = { ...prev.baseStats };
+      for (const [k, delta] of Object.entries(combo.bonusStats) as [StatKey, number][]) {
+        if (typeof delta === 'number' && delta !== 0) {
+          nextBaseStats[k] = Math.min(100, Number((nextBaseStats[k] + delta).toFixed(2)));
+        }
+      }
+
+      const nextResources = {
+        hp: Math.min(100, Math.round(prev.resources.hp + (combo.bonusResources.hp ?? 0))),
+        mana: Math.min(100, Math.round(prev.resources.mana + (combo.bonusResources.mana ?? 0))),
+        spirit: Math.min(100, Math.round(prev.resources.spirit + (combo.bonusResources.spirit ?? 0))),
+      };
+
+      soundEngine.playLevelUp();
+      spawnParticle(
+        coords.x,
+        coords.y - 20,
+        `СЕТ-БОНУС +${combo.bonusXp} XP`,
+        combo.name,
+        'emerald'
+      );
+
+      return {
+        ...prev,
+        totalXp: prev.totalXp + combo.bonusXp,
+        baseStats: nextBaseStats,
+        resources: nextResources,
+        habitComboClaims: {
+          ...(prev.habitComboClaims ?? {}),
+          [weekKey]: nowIso,
+        },
+        lastOutcomeCard: {
+          id: `out_combo_${Date.now()}`,
+          timestamp: nowLabel,
+          kind: 'quest',
+          title: `Синергия привычек 7/7: «${combo.name}»`,
+          factSummary: combo.bonusSummary,
+          proofText: combo.subtitle,
+          xpDelta: combo.bonusXp,
+          statDeltas: combo.bonusStats,
+          resourceDeltas: combo.bonusResources,
+          highlightText: 'Сет-бонус за 3 совместимые привычки (7/7) зачислен!',
+        },
+        eventLog: [
+          {
+            id: `ev_combo_${Date.now()}`,
+            timestamp: nowLabel,
+            isoDate: todayKey,
+            title: `Сет-бонус синергии: «${combo.name}» (7/7)`,
+            detail: `${combo.subtitle} · ${combo.bonusSummary}`,
+            xpDelta: combo.bonusXp,
+            statDeltas: combo.bonusStats,
+            resourceDeltas: combo.bonusResources,
+            type: 'quest',
+          },
+          ...prev.eventLog.slice(0, 249),
+        ],
+        lastSavedAt: nowIso,
+      };
+    });
+  };
+
+  const handleSetTaskImportance = (taskId: string, importance: TaskImportance) => {
+    soundEngine.playClick();
+    setState((prev) => ({
+      ...prev,
+      taskImportanceById: {
+        ...(prev.taskImportanceById ?? {}),
+        [taskId]: importance,
+      },
+      lastSavedAt: new Date().toISOString(),
+    }));
+  };
+
+  const handleDeferBlindSpotItem = (payload: {
+    targetId: string;
+    title: string;
+    reason: string;
+  }) => {
+    const cleanReason = payload.reason.trim();
+    if (cleanReason.length < 4) return;
+    soundEngine.playClick();
+    const todayKey = getTodayIso();
+    const tomorrowKey = getTomorrowLocalDateKey();
+    const nowLabel = formatNow();
+    const record: DeferredTaskItem = {
+      id: `def_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      targetId: payload.targetId,
+      title: payload.title,
+      reason: cleanReason,
+      deferredOnDate: todayKey,
+      deferUntilDate: tomorrowKey,
+      timestamp: nowLabel,
+    };
+    setState((prev) => ({
+      ...prev,
+      deferredItems: [
+        record,
+        ...(prev.deferredItems ?? []).filter((d) => d.targetId !== payload.targetId),
+      ].slice(0, 50),
+      eventLog: [
+        {
+          id: `ev_def_${Date.now()}`,
+          timestamp: nowLabel,
+          isoDate: todayKey,
+          title: `Честный перенос: ${payload.title}`,
+          detail: `Перенесено до ${tomorrowKey} · Причина: ${cleanReason}`,
+          type: 'system',
+        },
+        ...prev.eventLog.slice(0, 249),
+      ],
+      lastSavedAt: new Date().toISOString(),
+    }));
+  };
+
+  const handleConfirmMediaPermission = (kind: 'camera' | 'mic') => {
+    soundEngine.playClick();
+    const nowIso = new Date().toISOString();
+    setState((prev) => {
+      const nextPerms: MediaPermissionsState = {
+        cameraConfirmed: prev.mediaPermissions?.cameraConfirmed ?? false,
+        micConfirmed: prev.mediaPermissions?.micConfirmed ?? false,
+        cameraConfirmedAt: prev.mediaPermissions?.cameraConfirmedAt,
+        micConfirmedAt: prev.mediaPermissions?.micConfirmedAt,
+        ...(kind === 'camera'
+          ? { cameraConfirmed: true, cameraConfirmedAt: nowIso }
+          : { micConfirmed: true, micConfirmedAt: nowIso }),
+      };
+      saveMediaPermissions(nextPerms);
+      return {
+        ...prev,
+        mediaPermissions: nextPerms,
+        lastSavedAt: nowIso,
+      };
+    });
+  };
+
   const handleLogPillarToggle = (payload: {
     pillarId: string;
     time: string;
@@ -3574,6 +4081,8 @@ export default function App() {
                   <div className="text-slate-400 font-sans font-semibold">Локально сейчас</div>
                   <div>Питание сегодня: {blockedDriveConflict.risk.localSummary.foodToday}</div>
                   <div>4 Столпа сегодня: {blockedDriveConflict.risk.localSummary.pillarsToday}/4</div>
+                  <div>Привычки сегодня: {blockedDriveConflict.risk.localSummary.habitsToday}</div>
+                  <div>Ссылки-артефакты: {blockedDriveConflict.risk.localSummary.goalArtifactsCount}</div>
                   <div>Хроника: {blockedDriveConflict.risk.localSummary.chronicleTotal}</div>
                   <div>Опыт: {blockedDriveConflict.risk.localSummary.totalXp} XP</div>
                 </div>
@@ -3581,6 +4090,8 @@ export default function App() {
                   <div className="text-emerald-300 font-sans font-semibold">В Google Drive</div>
                   <div>Питание сегодня: {blockedDriveConflict.risk.cloudSummary.foodToday}</div>
                   <div>4 Столпа сегодня: {blockedDriveConflict.risk.cloudSummary.pillarsToday}/4</div>
+                  <div>Привычки сегодня: {blockedDriveConflict.risk.cloudSummary.habitsToday}</div>
+                  <div>Ссылки-артефакты: {blockedDriveConflict.risk.cloudSummary.goalArtifactsCount}</div>
                   <div>Хроника: {blockedDriveConflict.risk.cloudSummary.chronicleTotal}</div>
                   <div>Опыт: {blockedDriveConflict.risk.cloudSummary.totalXp} XP</div>
                 </div>
@@ -3671,6 +4182,23 @@ export default function App() {
                 onResolveRecoveryQuest={handleResolveRecoveryQuest}
                 onLogCleanDay={handleLogCleanDay}
                 onCloseDayEveningReview={handleCloseDayEveningReview}
+                onSelectTab={handleSelectTab}
+                onToggleHabitToday={handleToggleHabitToday}
+                onSetTaskImportance={handleSetTaskImportance}
+                onDeferBlindSpotItem={handleDeferBlindSpotItem}
+                onConfirmMediaPermission={handleConfirmMediaPermission}
+              />
+            )}
+
+            {activeTab === 'habits_streaks' && (
+              <HabitsStreaksTab
+                state={state}
+                onToggleHabitToday={handleToggleHabitToday}
+                onActivateCatalogHabit={handleActivateCatalogHabit}
+                onCreateCustomHabit={handleCreateCustomHabit}
+                onSetHabitStatus={handleSetHabitStatus}
+                onStartNextHabitCycle={handleStartNextHabitCycle}
+                onClaimSynergyCombo={handleClaimSynergyCombo}
               />
             )}
 
@@ -3687,6 +4215,7 @@ export default function App() {
                 onSetItemPhoto={handleSetItemPhoto}
                 onPlayScanSound={() => soundEngine.playScan()}
                 onPlayErrorSound={() => soundEngine.playError()}
+                onConfirmMediaPermission={handleConfirmMediaPermission}
               />
             )}
 
@@ -3904,6 +4433,7 @@ export default function App() {
                 }}
                 onPlayScanSound={() => soundEngine.playScan()}
                 onPlayErrorSound={() => soundEngine.playError()}
+                onConfirmMediaPermission={handleConfirmMediaPermission}
                 driveAutoSyncActive={driveAutoSyncInfo.confirmedInSession}
               />
             )}

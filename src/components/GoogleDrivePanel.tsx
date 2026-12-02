@@ -21,6 +21,7 @@ import {
 import type { PlayerState } from '../types/rpg';
 import {
   compareLocalVsDriveTimestamps,
+  deepMergePlayerStates,
   deleteDriveFile,
   downloadDriveFileText,
   DRIVE_AUTH_EVENT,
@@ -1078,13 +1079,78 @@ export const GoogleDrivePanel: React.FC<GoogleDrivePanelProps> = ({
               </button>
 
               {pendingConfirm.kind === 'sync_overwrite' && (
-                <button
-                  type="button"
-                  onClick={() => void handleSaveSnapshotToFolder(pendingConfirm.folderId)}
-                  className="btn-3d-navy min-h-[38px] px-3.5 rounded-lg text-xs text-[#f5d77f]"
-                >
-                  Сохранить как новый файл
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const targetFile = pendingConfirm.file;
+                      const targetFolderId = pendingConfirm.folderId;
+                      setPendingConfirm(null);
+                      const activeToken = token ?? (await getAccessToken());
+                      if (!activeToken) {
+                        setNeedsAuth(true);
+                        return;
+                      }
+                      setIsBusy(true);
+                      setStatusMessage(null);
+                      try {
+                        const cloudContent = await downloadDriveFileText(activeToken, targetFile.id);
+                        const cloudParsed = JSON.parse(cloudContent) as PlayerState;
+                        const merged =
+                          cloudParsed && typeof cloudParsed === 'object' && cloudParsed.owner
+                            ? deepMergePlayerStates(state, cloudParsed)
+                            : state;
+                        const mergedJson = JSON.stringify(merged, null, 2);
+                        onImportBackup(mergedJson, {
+                          fromDrive: false,
+                          mergeWithLocal: false,
+                        });
+                        const updated = await updateDriveFileContent(
+                          activeToken,
+                          targetFile.id,
+                          mergedJson
+                        );
+                        soundEngine.playLevelUp();
+                        persistSyncMeta({
+                          lastFileName: updated.name,
+                          fileId: updated.id,
+                          folderId: targetFolderId,
+                          lastSyncedAt: updated.modifiedTime ?? new Date().toISOString(),
+                        });
+                        setStatusMessage({
+                          kind: 'ok',
+                          text: `Локальные и облачные данные объединены без потерь и записаны в «${updated.name}».`,
+                        });
+                        await loadFiles(activeToken, filterMode, searchQuery);
+                      } catch (err) {
+                        if (err instanceof DriveAuthExpiredError) {
+                          setToken(null);
+                          setNeedsAuth(true);
+                        }
+                        soundEngine.playError();
+                        setStatusMessage({
+                          kind: 'err',
+                          text:
+                            err instanceof Error
+                              ? err.message
+                              : 'Не удалось выполнить объединение с файлом в Google Drive.',
+                        });
+                      } finally {
+                        setIsBusy(false);
+                      }
+                    }}
+                    className="btn-3d-emerald min-h-[38px] px-3.5 rounded-lg text-xs font-bold"
+                  >
+                    Объединить и сохранить (без потерь)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveSnapshotToFolder(pendingConfirm.folderId)}
+                    className="btn-3d-navy min-h-[38px] px-3.5 rounded-lg text-xs text-[#f5d77f]"
+                  >
+                    Сохранить как новый файл
+                  </button>
+                </>
               )}
 
               {pendingConfirm.kind === 'restore' && (

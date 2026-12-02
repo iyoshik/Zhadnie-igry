@@ -20,6 +20,7 @@ export type ActionCategory =
 
 export type TabId =
   | 'day_season'
+  | 'habits_streaks'
   | 'tree_stats'
   | 'inventory'
   | 'profession_books'
@@ -354,6 +355,52 @@ export interface GoalArtifact {
   timestamp: string;
 }
 
+export type HabitBranch =
+  | 'finance_ai'
+  | 'body_regime'
+  | 'youtube'
+  | 'focus_english_antirelapse';
+
+export type HabitStatus = 'active' | 'maintenance' | 'archived';
+
+export interface HabitItem {
+  id: string;
+  title: string;
+  description: string;
+  branch: HabitBranch;
+  category: ActionCategory;
+  targetStats: StatKey[];
+  resourceBonus?: ResourceDeltas;
+  status: HabitStatus;
+  cycleNumber: number;
+  cycleStartDate: string; // YYYY-MM-DD
+  completedDates: string[]; // unique sorted YYYY-MM-DD in current cycle
+  totalCompletedAllTime: number;
+  bestStreak: number;
+  streakBonusWeeksAwarded: number[]; // milestones 1 (7d), 2 (14d), 3 (21d)
+  isCustom?: boolean;
+  createdAt: string;
+}
+
+export type TaskImportance = 'must_today' | 'important' | 'background';
+
+export interface DeferredTaskItem {
+  id: string;
+  targetId: string;
+  title: string;
+  reason: string;
+  deferredOnDate: string; // YYYY-MM-DD
+  deferUntilDate?: string; // YYYY-MM-DD
+  timestamp: string;
+}
+
+export interface MediaPermissionsState {
+  cameraConfirmed: boolean;
+  micConfirmed: boolean;
+  cameraConfirmedAt?: string;
+  micConfirmedAt?: string;
+}
+
 export interface EveningReviewSummary {
   moved: string;
   trigger: string;
@@ -471,5 +518,10 @@ export interface PlayerState {
   quickActionTodayCounts?: Record<string, { date: string; count: number }>;
   eveningReviewByDate?: Record<string, EveningReviewSummary>;
   financeWeeklyFunnel?: FinanceWeeklyFunnelState;
+  habits?: HabitItem[];
+  habitComboClaims?: Record<string, string>;
+  taskImportanceById?: Record<string, TaskImportance>;
+  deferredItems?: DeferredTaskItem[];
+  mediaPermissions?: MediaPermissionsState;
   lastSavedAt: string;
 }
