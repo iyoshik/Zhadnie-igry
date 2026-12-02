@@ -2647,54 +2647,100 @@ export default function App() {
     );
   };
 
-  const handleAddFood = (
-    entry: Omit<FoodEntry, 'id' | 'timestamp'>,
+  const isValidFoodEntryForSave = (entry: Omit<FoodEntry, 'id' | 'timestamp'>): boolean => {
+    const cleanName = typeof entry.name === 'string' ? entry.name.trim() : '';
+    if (cleanName.length < 2) return false;
+    const cal = Math.max(0, Math.round(Number(entry.calories) || 0));
+    const pro = Math.max(0, Math.round(Number(entry.protein) || 0));
+    const fat = Math.max(0, Math.round(Number(entry.fat) || 0));
+    const carb = Math.max(0, Math.round(Number(entry.carbs) || 0));
+    const isZeroCalDrink =
+      /(вод[аыу]|минералк|чай без сахара|ч[её]рный чай|зел[её]ный чай|эспрессо|американо без молока|ч[её]рный кофе)/i.test(
+        cleanName
+      );
+    if (cal === 0 && pro === 0 && fat === 0 && carb === 0 && !isZeroCalDrink) {
+      return false;
+    }
+    return true;
+  };
+
+  const handleAddFoodBatch = (
+    entries: Omit<FoodEntry, 'id' | 'timestamp'>[],
     coords: { x: number; y: number }
   ) => {
-    // Keep only text/macros data for food entries (never persist food photoDataUrl in IndexedDB or Drive)
-    const { photoDataUrl: _discardedPhoto, ...textOnlyEntry } = entry;
-    const sanitizedEntry: Omit<FoodEntry, 'id' | 'timestamp'> = {
-      ...textOnlyEntry,
-      photoDataUrl: undefined,
-    };
+    // Keep only valid text/macros entries (never persist food photoDataUrl or broken "0 kcal" records)
+    const cleanEntries = entries
+      .filter(isValidFoodEntryForSave)
+      .map((entry) => {
+        const { photoDataUrl: _discardedPhoto, ...textOnlyEntry } = entry;
+        return {
+          ...textOnlyEntry,
+          name: textOnlyEntry.name.trim(),
+          grams: Math.max(10, Math.round(Number(textOnlyEntry.grams) || 100)),
+          calories: Math.max(0, Math.round(Number(textOnlyEntry.calories) || 0)),
+          protein: Math.max(0, Math.round(Number(textOnlyEntry.protein) || 0)),
+          fat: Math.max(0, Math.round(Number(textOnlyEntry.fat) || 0)),
+          carbs: Math.max(0, Math.round(Number(textOnlyEntry.carbs) || 0)),
+          photoDataUrl: undefined,
+        };
+      });
+
+    if (cleanEntries.length === 0) {
+      soundEngine.playError();
+      return;
+    }
+
+    const totalCal = cleanEntries.reduce((s, e) => s + e.calories, 0);
+    const totalPro = cleanEntries.reduce((s, e) => s + e.protein, 0);
 
     soundEngine.playXpGain();
     spawnParticle(
       coords.x,
       coords.y,
-      `+${sanitizedEntry.calories} ккал`,
-      `Белок +${sanitizedEntry.protein} г`,
+      `+${totalCal} ккал`,
+      cleanEntries.length > 1
+        ? `${cleanEntries.length} поз. · Белок +${totalPro} г`
+        : `Белок +${totalPro} г`,
       'emerald'
     );
+
     setState((prev) => {
       const todayKey = getTodayIso();
-      const targetDateKey =
-        sanitizedEntry.isoDate && /^\d{4}-\d{2}-\d{2}$/.test(sanitizedEntry.isoDate)
-          ? sanitizedEntry.isoDate
-          : todayKey;
-      const nextFoodLog: FoodEntry[] = [
-        {
-          ...sanitizedEntry,
-          id: `fd_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-          timestamp: new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }),
+      const nowTimeLabel = new Date().toLocaleTimeString('ru-RU', {
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+      const nowEventLabel = formatNow();
+      const baseTs = Date.now();
+
+      const createdFoodItems: FoodEntry[] = cleanEntries.map((item, idx) => {
+        const targetDateKey =
+          item.isoDate && /^\d{4}-\d{2}-\d{2}$/.test(item.isoDate) ? item.isoDate : todayKey;
+        return {
+          ...item,
+          id: `fd_${baseTs + idx}_${Math.random().toString(36).slice(2, 5)}`,
+          timestamp: nowTimeLabel,
           isoDate: targetDateKey,
-        },
+        };
+      });
+
+      const createdEvents: EventLogEntry[] = createdFoodItems.map((item, idx) => ({
+        id: `ev_${baseTs + idx}_${Math.random().toString(36).slice(2, 5)}`,
+        timestamp: nowEventLabel,
+        isoDate: item.isoDate || todayKey,
+        title: `Питание${item.isEstimated ? ' (~оценка)' : ''}: ${item.name}`,
+        detail: `${item.calories} ккал · Б ${item.protein}г · Ж ${item.fat}г · У ${item.carbs}г`,
+        type: 'food',
+      }));
+
+      const nextFoodLog: FoodEntry[] = [
+        ...createdFoodItems,
         ...prev.foodLog.map(stripFoodEntryPhoto),
       ];
       const next: PlayerState = {
         ...prev,
         foodLog: nextFoodLog,
-        eventLog: [
-          {
-            id: `ev_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-            timestamp: formatNow(),
-            isoDate: targetDateKey,
-            title: `Питание: ${sanitizedEntry.name}`,
-            detail: `${sanitizedEntry.calories} ккал · Б ${sanitizedEntry.protein}г · Ж ${sanitizedEntry.fat}г · У ${sanitizedEntry.carbs}г`,
-            type: 'food',
-          },
-          ...prev.eventLog.slice(0, 249),
-        ],
+        eventLog: [...createdEvents, ...prev.eventLog].slice(0, 250),
         lastSavedAt: new Date().toISOString(),
       };
       if (!storageWriteBlockedRef.current && isIdbHydratedRef.current) {
@@ -2702,6 +2748,13 @@ export default function App() {
       }
       return next;
     });
+  };
+
+  const handleAddFood = (
+    entry: Omit<FoodEntry, 'id' | 'timestamp'>,
+    coords: { x: number; y: number }
+  ) => {
+    handleAddFoodBatch([entry], coords);
   };
 
   // Finance Handlers (Proof-of-Action enforced)
@@ -4480,6 +4533,7 @@ export default function App() {
                 onUpdateWorkoutProgram={handleUpdateWorkoutProgram}
                 onLogStructuredWorkout={handleLogStructuredWorkout}
                 onAddFood={handleAddFood}
+                onAddFoodBatch={handleAddFoodBatch}
                 onRemoveFood={(id) => {
                   soundEngine.playClick();
                   setState((prev) => {

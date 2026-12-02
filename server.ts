@@ -4,7 +4,13 @@ import type { Request, Response } from 'express';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { GoogleGenAI, Type } from '@google/genai';
+import { Type } from '@google/genai';
+import {
+  callAiWithCascade,
+  formatAiHttpError,
+  parseJsonFromAiText,
+  resolveAiRuntimeConfig,
+} from './server/aiProvider';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -12,19 +18,23 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
 
-function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw new Error('GEMINI_API_KEY не задан на сервере. Проверьте настройки Secrets.');
-  }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
+function createRequestAbortController(res: Response): {
+  signal: AbortSignal;
+  cleanup: () => void;
+} {
+  const controller = new AbortController();
+  const onClose = () => {
+    if (!res.writableEnded) {
+      controller.abort();
+    }
+  };
+  res.on('close', onClose);
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      res.off('close', onClose);
     },
-  });
+  };
 }
 
 function validateImagePayload(body: unknown): { data: string; mimeType: string } | null {
@@ -44,60 +54,62 @@ function validateImagePayload(body: unknown): { data: string; mimeType: string }
   return { data: cleanData, mimeType };
 }
 
-function sleepMs(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+interface ParsedNutritionItem {
+  name: string;
+  grams: number;
+  calories: number;
+  protein: number;
+  fat: number;
+  carbs: number;
+  isEstimated: boolean;
+  coachNote?: string;
 }
 
-function isTemporaryOverloadError(err: unknown): boolean {
-  if (!err) return false;
-  const record = err as { status?: unknown; code?: unknown; message?: unknown };
-  if (record.status === 503 || record.code === 503) return true;
-  const text = [
-    typeof record.message === 'string' ? record.message : '',
-    err instanceof Error ? err.message : String(err),
-  ]
-    .join(' ')
-    .toLowerCase();
-  return (
-    text.includes('503') ||
-    text.includes('unavailable') ||
-    text.includes('high demand') ||
-    text.includes('overloaded') ||
-    text.includes('temporarily unavailable')
-  );
-}
+const ZERO_CAL_DRINK_RE = /(вод[аыу]|минералк|чай без сахара|ч[её]рный чай|зел[её]ный чай|эспрессо|американо без молока|ч[её]рный кофе)/i;
 
-function formatVisionErrorForClient(err: unknown, context: 'food' | 'item'): {
-  status: number;
-  error: string;
-  code?: string;
-  retryable?: boolean;
-} {
-  if (isTemporaryOverloadError(err)) {
-    return {
-      status: 503,
-      code: 'MODEL_OVERLOADED',
-      retryable: true,
-      error:
-        context === 'food'
-          ? 'Сервис распознавания еды сейчас перегружен (временная ошибка 503). Мы сделали 2 автоповтора — попробуйте снова через 15–30 секунд или добавьте блюдо из быстрых пресетов.'
-          : 'Сервис распознавания сейчас перегружен (временная ошибка 503). Попробуйте повторить через 15–30 секунд.',
-    };
-  }
+function sanitizeNutritionItems(
+  rawItems: unknown[],
+  defaultEstimated: boolean
+): ParsedNutritionItem[] {
+  const clean: ParsedNutritionItem[] = [];
+  for (const raw of rawItems) {
+    if (!raw || typeof raw !== 'object') continue;
+    const rec = raw as Record<string, unknown>;
+    const name = typeof rec.name === 'string' ? rec.name.trim() : '';
+    if (!name || name.length < 2) continue;
 
-  const rawMsg = err instanceof Error ? err.message : '';
-  const trimmed = rawMsg.trim();
-  const looksLikeRawJson = trimmed.startsWith('{') || trimmed.startsWith('[');
-  if (!trimmed || looksLikeRawJson) {
-    return {
-      status: 500,
-      error:
-        context === 'food'
-          ? 'Не удалось распознать блюдо через Gemini Vision. Попробуйте снять фото ближе или выберите пресет.'
-          : 'Не удалось распознать предмет через Gemini Vision. Попробуйте другое фото.',
-    };
+    const grams = Math.max(10, Math.min(3000, Math.round(Number(rec.grams) || 0)));
+    const calories = Math.max(0, Math.min(5000, Math.round(Number(rec.calories) || 0)));
+    const protein = Math.max(0, Math.min(400, Math.round(Number(rec.protein) || 0)));
+    const fat = Math.max(0, Math.min(400, Math.round(Number(rec.fat) || 0)));
+    const carbs = Math.max(0, Math.min(600, Math.round(Number(rec.carbs) || 0)));
+
+    // Strictly forbid broken "0 kcal" entries unless it is explicitly a zero-calorie drink (e.g. water/plain tea)
+    const allZero = calories === 0 && protein === 0 && fat === 0 && carbs === 0;
+    if (allZero && !ZERO_CAL_DRINK_RE.test(name)) {
+      continue;
+    }
+    if (grams < 10) continue;
+
+    const coachNote =
+      typeof rec.coachNote === 'string' && rec.coachNote.trim().length > 0
+        ? rec.coachNote.trim()
+        : undefined;
+    const isEstimated =
+      typeof rec.isEstimated === 'boolean' ? rec.isEstimated : defaultEstimated;
+
+    clean.push({
+      name,
+      grams,
+      calories,
+      protein,
+      fat,
+      carbs,
+      isEstimated,
+      ...(coachNote ? { coachNote } : {}),
+    });
   }
-  return { status: 500, error: trimmed };
+  return clean.slice(0, 15);
 }
 
 type AdvisorRole = 'scenarist' | 'copywriter' | 'assistant' | 'researcher';
@@ -178,43 +190,40 @@ const ADVISOR_ROLE_PROMPTS: Record<AdvisorRole, string> = {
   ].join('\n'),
 };
 
-function formatAdvisorErrorForClient(err: unknown): {
-  status: number;
-  error: string;
-  code?: string;
-  retryable?: boolean;
-} {
-  if (isTemporaryOverloadError(err)) {
-    return {
-      status: 503,
-      code: 'MODEL_OVERLOADED',
-      retryable: true,
-      error:
-        'AI-советник временно перегружен (ошибка 503). Выполнено 2 автоповтора — попробуйте снова через 15–30 секунд.',
-    };
-  }
-
-  const rawMsg = err instanceof Error ? err.message : '';
-  const trimmed = rawMsg.trim();
-  if (trimmed.includes('GEMINI_API_KEY')) {
-    return {
-      status: 500,
-      code: 'MISSING_API_KEY',
-      error:
-        'На сервере не задан GEMINI_API_KEY. Добавьте ключ в переменные окружения (.env / Secrets) и перезапустите сервер.',
-    };
-  }
-
-  const looksLikeRawJson = trimmed.startsWith('{') || trimmed.startsWith('[');
-  if (!trimmed || looksLikeRawJson) {
-    return {
-      status: 500,
-      error: 'Не удалось получить ответ от AI-советника. Проверьте соединение и повторите запрос.',
-    };
-  }
-
-  return { status: 500, error: trimmed };
-}
+const NUTRITION_ITEMS_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    items: {
+      type: Type.ARRAY,
+      description: 'Список распознанных блюд и напитков (каждая позиция отдельно)',
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          name: { type: Type.STRING, description: 'Название блюда или напитка на русском' },
+          grams: { type: Type.INTEGER, description: 'Примерный вес или объём (г/мл), минимум 10' },
+          calories: { type: Type.INTEGER, description: 'Калорийность порции (ккал)' },
+          protein: { type: Type.INTEGER, description: 'Белки в граммах' },
+          fat: { type: Type.INTEGER, description: 'Жиры в граммах' },
+          carbs: { type: Type.INTEGER, description: 'Углеводы в граммах' },
+          isEstimated: {
+            type: Type.BOOLEAN,
+            description: 'true, если вес оценён примерно без кухонных весов',
+          },
+          coachNote: {
+            type: Type.STRING,
+            description: 'Краткая пометка по оценке порции (1 короткое предложение на русском)',
+          },
+        },
+        required: ['name', 'grams', 'calories', 'protein', 'fat', 'carbs', 'isEstimated'],
+      },
+    },
+    dayNote: {
+      type: Type.STRING,
+      description: 'Короткий практичный комментарий нутрициолога по приёму пищи (1 предложение)',
+    },
+  },
+  required: ['items', 'dayNote'],
+};
 
 async function startServer() {
   const app = express();
@@ -222,11 +231,13 @@ async function startServer() {
 
   // Health check
   app.get('/api/health', (_req: Request, res: Response) => {
-    res.json({ ok: true });
+    const cfg = resolveAiRuntimeConfig();
+    res.json({ ok: true, aiProvider: cfg.provider, aiModels: cfg.textModels });
   });
 
-  // Gemini Vision: Inventory Item Recognition
+  // AI Vision: Inventory Item Recognition
   app.post('/api/vision/item', async (req: Request, res: Response) => {
+    const abortCtrl = createRequestAbortController(res);
     try {
       const payload = validateImagePayload(req.body);
       if (!payload) {
@@ -234,164 +245,238 @@ async function startServer() {
         return;
       }
 
-      const ai = getGeminiClient();
-
       const prompt =
         'Ты — система анализа экипировки для персональной RPG OS «Жадные Игры» (владелец Владимир, 35 лет, AI-разработчик, тренируется с собственным весом/турником, развивает YouTube). ' +
-        'Проанализируй предмет на фотографии. Определи точное название предмета на русском языке, его основной цвет (название на русском и hex-код), категорию, RPG-грейд (gray, green, blue, purple или gold в зависимости от практической ценности/технологичности/состояния вещи), короткое описание и реалистичные бонусы к 1-3 характеристикам (strength, flexibility, endurance, intelligence, focus, discipline, resilience, charisma, mastery) от +1 до +6.';
+        'Проанализируй предмет на фотографии. Определи точное название предмета на русском языке, его основной цвет (название на русском и hex-код), категорию, RPG-грейд (gray, green, blue, purple или gold в зависимости от практической ценности/технологичности/состояния вещи), короткое описание и реалистичные бонусы к 1-3 характеристикам (strength, flexibility, endurance, intelligence, focus, discipline, resilience, charisma, mastery) от +1 до +6. Верни строго JSON.';
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: {
-          parts: [
-            {
-              inlineData: {
-                mimeType: payload.mimeType,
-                data: payload.data,
-              },
-            },
-            { text: prompt },
-          ],
-        },
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              name: { type: Type.STRING, description: 'Название предмета на русском' },
-              colorName: { type: Type.STRING, description: 'Основной цвет на русском' },
-              colorHex: { type: Type.STRING, description: 'HEX код цвета, например #1e293b' },
-              category: { type: Type.STRING, description: 'Одежда, Электроника, Спорт, Инструмент или Аксессуар' },
-              rarity: { type: Type.STRING, description: 'Одно из: gray, green, blue, purple, gold' },
-              description: { type: Type.STRING, description: 'Короткое практичное RPG-описание на русском (1 предложение)' },
-              bonuses: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    stat: {
-                      type: Type.STRING,
-                      description:
-                        'Одно из: strength, flexibility, endurance, intelligence, focus, discipline, resilience, charisma, mastery',
-                    },
-                    value: { type: Type.INTEGER, description: 'Бонус от 1 до 6' },
+      const aiRes = await callAiWithCascade({
+        kind: 'vision',
+        label: 'vision-item',
+        userPrompt: prompt,
+        image: payload,
+        jsonMode: true,
+        signal: abortCtrl.signal,
+        geminiResponseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            name: { type: Type.STRING, description: 'Название предмета на русском' },
+            colorName: { type: Type.STRING, description: 'Основной цвет на русском' },
+            colorHex: { type: Type.STRING, description: 'HEX код цвета, например #1e293b' },
+            category: { type: Type.STRING, description: 'Одежда, Электроника, Спорт, Инструмент или Аксессуар' },
+            rarity: { type: Type.STRING, description: 'Одно из: gray, green, blue, purple, gold' },
+            description: { type: Type.STRING, description: 'Короткое практичное RPG-описание на русском (1 предложение)' },
+            bonuses: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  stat: {
+                    type: Type.STRING,
+                    description:
+                      'Одно из: strength, flexibility, endurance, intelligence, focus, discipline, resilience, charisma, mastery',
                   },
-                  required: ['stat', 'value'],
+                  value: { type: Type.INTEGER, description: 'Бонус от 1 до 6' },
                 },
+                required: ['stat', 'value'],
               },
             },
-            required: ['name', 'colorName', 'colorHex', 'category', 'rarity', 'description', 'bonuses'],
           },
+          required: ['name', 'colorName', 'colorHex', 'category', 'rarity', 'description', 'bonuses'],
         },
       });
 
-      const rawText = (response.text ?? '').trim();
-      if (!rawText) {
-        res.status(502).json({ error: 'Gemini Vision вернул пустой ответ. Попробуйте другое фото.' });
-        return;
-      }
-
-      const parsed = JSON.parse(rawText);
-      res.json(parsed);
+      const parsed = parseJsonFromAiText<Record<string, unknown>>(aiRes.text);
+      res.json({ ...parsed, modelUsed: aiRes.modelUsed });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Ошибка анализа фото через Gemini Vision API';
+      if (abortCtrl.signal.aborted) return;
       console.error('[Vision Item Error]', err);
-      res.status(500).json({ error: message });
+      const formatted = formatAiHttpError(err);
+      res.status(formatted.status).json({
+        error: formatted.error,
+        code: formatted.code,
+        retryable: formatted.retryable,
+      });
+    } finally {
+      abortCtrl.cleanup();
     }
   });
 
-  // Gemini Vision: Food & Macros (КБЖУ) Recognition
+  // AI Vision: Food & Macros (КБЖУ) Recognition (supports optional user caption from gallery/camera)
   app.post('/api/vision/food', async (req: Request, res: Response) => {
+    const abortCtrl = createRequestAbortController(res);
     try {
       const payload = validateImagePayload(req.body);
       if (!payload) {
-        res.status(400).json({ error: 'Некорректное изображение еды. Сделайте фото порции.' });
+        res.status(400).json({ error: 'Некорректное изображение еды. Выберите фото из галереи или сделайте снимок.' });
         return;
       }
 
-      const ai = getGeminiClient();
+      const rawCaption =
+        req.body && typeof (req.body as { caption?: unknown }).caption === 'string'
+          ? (req.body as { caption: string }).caption.trim().slice(0, 600)
+          : '';
 
-      const prompt =
-        'Ты — спортивный нутрициолог в RPG OS для Владимира (мужчина, 35 лет, 183 см, 75.3 кг, цель — набор сухой мышечной массы, дневная цель ~2850 ккал и 143 г белка). ' +
-        'Распознай еду/блюдо на фотографии, оцени примерный вес порции в граммах и рассчитай реалистичные КБЖУ (калории, белки, жиры, углеводы). ' +
-        'Дай короткий, конкретный совет тренера (1 предложение) на русском языке.';
+      const prompt = [
+        'Ты — спортивный нутрициолог в RPG OS для Владимира (мужчина, 35 лет, 183 см, 75.3 кг, цель — набор сухой мышечной массы, дневная цель ~2850 ккал и 143 г белка).',
+        'Проанализируй фото еды (и подпись пользователя, если она указана).',
+        rawCaption
+          ? `Подпись пользователя к фото (обязательно учти количество, состав и уточнения): «${rawCaption}».`
+          : 'Подписи нет — оцени по фотографии.',
+        'Если вес не указан точно (нет весов) — оцени по реалистичным бытовым порциям и поставь isEstimated: true.',
+        'Если на фото или в подписи несколько разных блюд/напитков (например, гарнир + котлеты + напиток) — можешь вернуть их отдельными позициями в массиве items или одним полным блюдом, если это единая тарелка. Никогда не ставь 0 ккал для реальной еды.',
+        'Верни строго JSON по схеме: { "items": [{ "name", "grams", "calories", "protein", "fat", "carbs", "isEstimated", "coachNote" }], "dayNote": "..." }.',
+      ].join('\n');
 
-      const retryDelaysMs = [1800, 2400];
-      let response: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
-      let lastErr: unknown = null;
+      const aiRes = await callAiWithCascade({
+        kind: 'vision',
+        label: 'vision-food',
+        userPrompt: prompt,
+        image: payload,
+        jsonMode: true,
+        signal: abortCtrl.signal,
+        geminiResponseSchema: NUTRITION_ITEMS_SCHEMA,
+      });
 
-      for (let attempt = 0; attempt <= retryDelaysMs.length; attempt += 1) {
-        try {
-          response = await ai.models.generateContent({
-            model: 'gemini-4-hydrogen',
-            contents: {
-              parts: [
-                {
-                  inlineData: {
-                    mimeType: payload.mimeType,
-                    data: payload.data,
-                  },
-                },
-                { text: prompt },
-              ],
-            },
-            config: {
-              responseMimeType: 'application/json',
-              responseSchema: {
-                type: Type.OBJECT,
-                properties: {
-                  name: { type: Type.STRING, description: 'Название блюда или продуктов на русском' },
-                  grams: { type: Type.INTEGER, description: 'Примерный вес порции в граммах' },
-                  calories: { type: Type.INTEGER, description: 'Калорийность порции (ккал)' },
-                  protein: { type: Type.INTEGER, description: 'Белки в граммах' },
-                  fat: { type: Type.INTEGER, description: 'Жиры в граммах' },
-                  carbs: { type: Type.INTEGER, description: 'Углеводы в граммах' },
-                  coachNote: { type: Type.STRING, description: 'Краткий практичный совет тренера на русском' },
-                },
-                required: ['name', 'grams', 'calories', 'protein', 'fat', 'carbs', 'coachNote'],
-              },
-            },
-          });
-          lastErr = null;
-          break;
-        } catch (err) {
-          lastErr = err;
-          if (attempt < retryDelaysMs.length && isTemporaryOverloadError(err)) {
-            console.warn(
-              `[Vision Food] Temporary 503/overload on attempt ${attempt + 1}, retrying in ${retryDelaysMs[attempt]}ms...`
-            );
-            await sleepMs(retryDelaysMs[attempt]);
-            continue;
-          }
-          throw err;
-        }
-      }
+      const parsed = parseJsonFromAiText<{
+        items?: unknown[];
+        dayNote?: unknown;
+        name?: unknown;
+        grams?: unknown;
+        calories?: unknown;
+        protein?: unknown;
+        fat?: unknown;
+        carbs?: unknown;
+        coachNote?: unknown;
+        isEstimated?: unknown;
+      }>(aiRes.text);
 
-      if (!response) {
-        throw lastErr ?? new Error('Пустой ответ Gemini Vision');
-      }
+      const rawList = Array.isArray(parsed.items)
+        ? parsed.items
+        : typeof parsed.name === 'string'
+          ? [parsed]
+          : [];
 
-      const rawText = (response.text ?? '').trim();
-      if (!rawText) {
-        res.status(502).json({ error: 'Gemini Vision не смог распознать блюдо. Попробуйте снять ближе.' });
+      const items = sanitizeNutritionItems(rawList, true);
+      if (items.length === 0) {
+        res.status(422).json({
+          error:
+            'Не удалось определить блюдо и его калорийность по фото (запись с 0 ккал не создана). Добавьте текстовую подпись к фото или запишите приём текстом без фото.',
+          code: 'EMPTY_NUTRITION',
+          retryable: false,
+        });
         return;
       }
 
-      const parsed = JSON.parse(rawText);
-      res.json(parsed);
+      const dayNote =
+        typeof parsed.dayNote === 'string' && parsed.dayNote.trim()
+          ? parsed.dayNote.trim()
+          : items[0].coachNote || 'Порция оценена примерно без весов.';
+
+      // Return both items[] and top-level first-item fields for backwards compatibility
+      res.json({
+        ...items[0],
+        items,
+        dayNote,
+        modelUsed: aiRes.modelUsed,
+      });
     } catch (err) {
+      if (abortCtrl.signal.aborted) return;
       console.error('[Vision Food Error]', err);
-      const formatted = formatVisionErrorForClient(err, 'food');
+      const formatted = formatAiHttpError(err);
       res.status(formatted.status).json({
         error: formatted.error,
-        ...(formatted.code ? { code: formatted.code } : {}),
-        ...(formatted.retryable ? { retryable: formatted.retryable } : {}),
+        code: formatted.code,
+        retryable: formatted.retryable,
       });
+    } finally {
+      abortCtrl.cleanup();
+    }
+  });
+
+  // AI Nutrition: Parse text-only meals & drinks (no scales, no photo, supports multi-item lists)
+  app.post('/api/nutrition/parse-text', async (req: Request, res: Response) => {
+    const abortCtrl = createRequestAbortController(res);
+    try {
+      const rawText =
+        req.body && typeof (req.body as { text?: unknown }).text === 'string'
+          ? (req.body as { text: string }).text.trim()
+          : '';
+
+      if (rawText.length < 2) {
+        res.status(400).json({
+          error: 'Опишите, что вы съели или выпили (например: тарелка макарон, 4 котлеты и кофе с молоком).',
+        });
+        return;
+      }
+      if (rawText.length > 2000) {
+        res.status(400).json({
+          error: 'Описание слишком длинное (максимум 2000 символов). Сократите текст и повторите.',
+        });
+        return;
+      }
+
+      const prompt = [
+        'Ты — спортивный нутрициолог в RPG OS для Владимира (мужчина, 35 лет, 183 см, 75.3 кг, цель — набор сухой мышечной массы, ~2850 ккал и 143 г белка в день).',
+        'Разбери текстовое описание съеденной еды и напитков БЕЗ фото и БЕЗ кухонных весов.',
+        'Правила:',
+        '1. Если в сообщении перечислено несколько блюд или напитков — обязательно верни КАЖДУЮ позицию отдельным элементом в массиве items (например: макароны отдельно, котлеты отдельно, Snickers отдельно, кофе с молоком отдельно, чай с лимоном отдельно).',
+        '2. Если вес не указан — оценивай по реалистичным бытовым порциям (например: стандартная тарелка варёных макарон ~250г, домашняя говяжья котлета ~85г × количество штук, батончик Snickers стандартный ~50г, американо с молоком ~250мл / ~35–55 ккал, чай с лимоном без сахара ~250мл / ~5–10 ккал) и ставь isEstimated: true.',
+        '3. Если пользователь указал точные граммы на упаковке/весах — опирайся на них и ставь isEstimated: false.',
+        '4. Никогда не ставь 0 ккал для еды или напитков с молоком/сахаром. Оценивай реалистично и честно.',
+        '5. Верни строго JSON: { "items": [{ "name", "grams", "calories", "protein", "fat", "carbs", "isEstimated", "coachNote" }], "dayNote": "..." }.',
+        '',
+        `Сообщение пользователя: «${rawText}»`,
+      ].join('\n');
+
+      const aiRes = await callAiWithCascade({
+        kind: 'text',
+        label: 'nutrition-text',
+        userPrompt: prompt,
+        jsonMode: true,
+        signal: abortCtrl.signal,
+        geminiResponseSchema: NUTRITION_ITEMS_SCHEMA,
+      });
+
+      const parsed = parseJsonFromAiText<{ items?: unknown[]; dayNote?: unknown }>(aiRes.text);
+      const items = sanitizeNutritionItems(Array.isArray(parsed.items) ? parsed.items : [], true);
+
+      if (items.length === 0) {
+        res.status(422).json({
+          error:
+            'Не удалось выделить конкретные продукты и КБЖУ из текста (запись с 0 ккал не создана). Уточните названия блюд или порции.',
+          code: 'EMPTY_NUTRITION',
+          retryable: false,
+        });
+        return;
+      }
+
+      const dayNote =
+        typeof parsed.dayNote === 'string' && parsed.dayNote.trim()
+          ? parsed.dayNote.trim()
+          : 'Порции оценены примерно по бытовым меркам без весов.';
+
+      res.json({
+        items,
+        dayNote,
+        modelUsed: aiRes.modelUsed,
+      });
+    } catch (err) {
+      if (abortCtrl.signal.aborted) return;
+      console.error('[Nutrition Text Error]', err);
+      const formatted = formatAiHttpError(err);
+      res.status(formatted.status).json({
+        error: formatted.error,
+        code: formatted.code,
+        retryable: formatted.retryable,
+      });
+    } finally {
+      abortCtrl.cleanup();
     }
   });
 
   // AI-Штаб / Советники (строго по явному клику пользователя, без фоновых запросов)
   app.post('/api/advisors/run', async (req: Request, res: Response) => {
+    const abortCtrl = createRequestAbortController(res);
     try {
       const body = req.body as {
         role?: unknown;
@@ -428,65 +513,36 @@ async function startServer() {
       const rawContext =
         typeof body.contextSummary === 'string' ? body.contextSummary.trim().slice(0, 4000) : '';
 
-      const ai = getGeminiClient();
       const systemInstruction = `${ADVISOR_COMMON_STYLE_RULES}\n\n${ADVISOR_ROLE_PROMPTS[role]}`;
       const userPrompt = rawContext
         ? `Краткая сводка дня из RPG OS (только для контекста, не пересказывай целиком):\n${rawContext}\n\nЗапрос пользователя:\n${rawInput}`
         : rawInput;
 
-      const retryDelaysMs = [1800, 2400];
-      let response: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
-      let lastErr: unknown = null;
-
-      for (let attempt = 0; attempt <= retryDelaysMs.length; attempt += 1) {
-        try {
-          response = await ai.models.generateContent({
-            model: 'gemini-4-hydrogen',
-            contents: userPrompt,
-            config: {
-              systemInstruction,
-            },
-          });
-          lastErr = null;
-          break;
-        } catch (err) {
-          lastErr = err;
-          if (attempt < retryDelaysMs.length && isTemporaryOverloadError(err)) {
-            console.warn(
-              `[Advisor:${role}] Temporary 503/overload on attempt ${attempt + 1}, retrying in ${retryDelaysMs[attempt]}ms...`
-            );
-            await sleepMs(retryDelaysMs[attempt]);
-            continue;
-          }
-          throw err;
-        }
-      }
-
-      if (!response) {
-        throw lastErr ?? new Error('Пустой ответ от Gemini');
-      }
-
-      const text = (response.text ?? '').trim();
-      if (!text) {
-        res.status(502).json({
-          error: 'AI-советник вернул пустой ответ. Уточните запрос и попробуйте снова.',
-        });
-        return;
-      }
+      const aiRes = await callAiWithCascade({
+        kind: 'text',
+        label: `advisor-${role}`,
+        systemInstruction,
+        userPrompt,
+        signal: abortCtrl.signal,
+      });
 
       res.json({
-        text,
+        text: aiRes.text,
         role,
+        modelUsed: aiRes.modelUsed,
         generatedAt: new Date().toISOString(),
       });
     } catch (err) {
+      if (abortCtrl.signal.aborted) return;
       console.error('[Advisor Run Error]', err);
-      const formatted = formatAdvisorErrorForClient(err);
+      const formatted = formatAiHttpError(err);
       res.status(formatted.status).json({
         error: formatted.error,
-        ...(formatted.code ? { code: formatted.code } : {}),
-        ...(formatted.retryable ? { retryable: formatted.retryable } : {}),
+        code: formatted.code,
+        retryable: formatted.retryable,
       });
+    } finally {
+      abortCtrl.cleanup();
     }
   });
 

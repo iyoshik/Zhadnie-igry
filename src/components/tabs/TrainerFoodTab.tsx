@@ -15,10 +15,12 @@ import {
   Moon,
   Plus,
   Scale,
+  Send,
   Sparkles,
   Sun,
   Trash2,
   Utensils,
+  X,
 } from 'lucide-react';
 import {
   Area,
@@ -111,6 +113,10 @@ interface TrainerFoodTabProps {
     coords: { x: number; y: number }
   ) => void;
   onAddFood: (entry: Omit<FoodEntry, 'id' | 'timestamp'>, coords: { x: number; y: number }) => void;
+  onAddFoodBatch?: (
+    entries: Omit<FoodEntry, 'id' | 'timestamp'>[],
+    coords: { x: number; y: number }
+  ) => void;
   onRemoveFood: (id: string) => void;
   onClearTodayFood: (dateKey?: string) => void;
   onPlayScanSound: () => void;
@@ -150,31 +156,72 @@ const DEFAULT_WORKOUT_DRAFT: WorkoutFormDraft = {
   proofText: '',
 };
 
-function isTemporaryFoodVisionError(status: number, rawMessage: string): boolean {
-  if (status === 503) return true;
-  const lower = rawMessage.toLowerCase();
-  return (
-    lower.includes('503') ||
-    lower.includes('unavailable') ||
-    lower.includes('high demand') ||
-    lower.includes('overloaded') ||
-    lower.includes('model_overloaded')
-  );
-}
+const ZERO_CAL_DRINK_RE =
+  /(вод[аыу]|минералк|чай без сахара|ч[её]рный чай|зел[её]ный чай|эспрессо|американо без молока|ч[её]рный кофе)/i;
 
-function formatFoodVisionErrorMessage(status: number, rawMessage: string): string {
+function formatNutritionErrorMessage(status: number, rawMessage: string): string {
   const trimmed = rawMessage.trim();
-  if (isTemporaryFoodVisionError(status, trimmed)) {
-    return 'Сервис распознавания еды сейчас перегружен (временная ошибка 503). После автоповторов модель всё ещё занята — попробуйте ещё раз через 15–30 секунд или добавьте блюдо из быстрых пресетов ниже.';
+  if (trimmed && !trimmed.startsWith('{') && !trimmed.startsWith('[') && !trimmed.startsWith('<')) {
+    return trimmed;
   }
-  if (!trimmed || trimmed.startsWith('{') || trimmed.startsWith('[')) {
-    return 'Не удалось распознать блюдо по фото (временный сбой ответа сервиса). Попробуйте снять ближе или выберите блюдо из пресетов ниже.';
+  if (status === 503) {
+    return 'Сервер ИИ сейчас перегружен (503). Каскад резервных моделей тоже занят — повторите через 15–30 секунд или выберите пресет ниже.';
   }
-  return trimmed;
+  if (status === 429) {
+    return 'Достигнут временный лимит бесплатного API (429). Подождите 20–40 секунд и повторите запрос.';
+  }
+  if (status === 504 || status === 408) {
+    return 'Превышено время ожидания ответа от ИИ. Проверьте интернет и повторите.';
+  }
+  if (status === 401 || status === 403) {
+    return 'Ключ API отклонён сервером (401/403). Проверьте настройки API-ключа.';
+  }
+  return 'Не удалось распознать питание (временный сбой ответа). Запись с 0 ккал не создана — повторите запрос или выберите пресет.';
 }
 
-function waitMs(ms: number): Promise<void> {
-  return new Promise((resolve) => window.setTimeout(resolve, ms));
+function extractValidNutritionEntries(
+  data: Record<string, unknown>,
+  targetDateKey: string
+): Omit<FoodEntry, 'id' | 'timestamp'>[] {
+  const rawList: unknown[] = Array.isArray(data.items)
+    ? data.items
+    : typeof data.name === 'string'
+      ? [data]
+      : [];
+
+  const entries: Omit<FoodEntry, 'id' | 'timestamp'>[] = [];
+  for (const raw of rawList) {
+    if (!raw || typeof raw !== 'object') continue;
+    const rec = raw as Record<string, unknown>;
+    const name = typeof rec.name === 'string' ? rec.name.trim() : '';
+    if (name.length < 2) continue;
+    const grams = Math.max(10, Math.min(3000, Math.round(Number(rec.grams) || 0)));
+    const calories = Math.max(0, Math.min(5000, Math.round(Number(rec.calories) || 0)));
+    const protein = Math.max(0, Math.min(400, Math.round(Number(rec.protein) || 0)));
+    const fat = Math.max(0, Math.min(400, Math.round(Number(rec.fat) || 0)));
+    const carbs = Math.max(0, Math.min(600, Math.round(Number(rec.carbs) || 0)));
+
+    if (calories === 0 && protein === 0 && fat === 0 && carbs === 0 && !ZERO_CAL_DRINK_RE.test(name)) {
+      continue;
+    }
+
+    entries.push({
+      name,
+      grams: grams >= 10 ? grams : 100,
+      calories,
+      protein,
+      fat,
+      carbs,
+      isEstimated: typeof rec.isEstimated === 'boolean' ? rec.isEstimated : true,
+      coachNote:
+        typeof rec.coachNote === 'string' && rec.coachNote.trim().length > 0
+          ? rec.coachNote.trim()
+          : undefined,
+      photoDataUrl: undefined,
+      isoDate: targetDateKey,
+    });
+  }
+  return entries;
 }
 
 export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
@@ -187,6 +234,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
   onUpdateWorkoutProgram,
   onLogStructuredWorkout,
   onAddFood,
+  onAddFoodBatch,
   onRemoveFood,
   onClearTodayFood,
   onPlayScanSound,
@@ -196,6 +244,15 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
 }) => {
   const [isScanningFood, setIsScanningFood] = useState(false);
   const [foodScanStatus, setFoodScanStatus] = useState<string | null>(null);
+  const [foodNoteInput, setFoodNoteInput] = useState('');
+  const foodAbortRef = useRef<AbortController | null>(null);
+  const foodInFlightRef = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      foodAbortRef.current?.abort();
+    };
+  }, []);
   const [foodError, setFoodError] = useState<string | null>(null);
   const [lastScannedNote, setLastScannedNote] = useState<string | null>(null);
   const [pendingCameraConfirm, setPendingCameraConfirm] = useState(false);
@@ -519,123 +576,246 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
     }
   };
 
+  const handleCancelFoodAnalysis = () => {
+    foodAbortRef.current?.abort();
+    foodAbortRef.current = null;
+    foodInFlightRef.current = false;
+    setIsScanningFood(false);
+    setFoodScanStatus(null);
+  };
+
+  const commitParsedFoodEntries = (
+    entries: Omit<FoodEntry, 'id' | 'timestamp'>[],
+    dayNote: string | undefined,
+    sourceLabel: string
+  ) => {
+    const sumCal = entries.reduce((s, e) => s + e.calories, 0);
+    const sumPro = entries.reduce((s, e) => s + e.protein, 0);
+    const sumFat = entries.reduce((s, e) => s + e.fat, 0);
+    const sumCarb = entries.reduce((s, e) => s + e.carbs, 0);
+    const syncSuffix = driveAutoSyncActive ? ' · отправлено в Drive' : '';
+    const summaryPrefix =
+      entries.length > 1
+        ? `Добавлено ${entries.length} поз. (${sumCal} ккал, Б:${sumPro}г, Ж:${sumFat}г, У:${sumCarb}г)`
+        : `${entries[0].name} (${sumCal} ккал, Б:${sumPro}г, Ж:${sumFat}г, У:${sumCarb}г)`;
+    setLastScannedNote(
+      `${summaryPrefix}${dayNote ? `: ${dayNote}` : ''} · ${sourceLabel}${syncSuffix}`
+    );
+
+    const coords = {
+      x: window.innerWidth / 2,
+      y: window.innerHeight * 0.35,
+    };
+    if (onAddFoodBatch) {
+      onAddFoodBatch(entries, coords);
+    } else {
+      for (const item of entries) {
+        onAddFood(item, coords);
+      }
+    }
+  };
+
   const handleFoodPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file) return;
+    if (!file || foodInFlightRef.current || isScanningFood) return;
 
+    foodInFlightRef.current = true;
     setIsScanningFood(true);
-    setFoodScanStatus('Анализ фото...');
+    setFoodScanStatus('Сжимаем фото и оцениваем КБЖУ...');
     setFoodError(null);
     setLastScannedNote(null);
     onPlayScanSound();
 
+    foodAbortRef.current?.abort();
+    const controller = new AbortController();
+    foodAbortRef.current = controller;
+    let timedOut = false;
+    const timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 65_000);
+
     let requestPayload = '';
+    const caption = foodNoteInput.trim();
     try {
       let compressed: Awaited<ReturnType<typeof compressImageFile>> | null =
         await compressImageFile(file, 800, 0.72);
       requestPayload = JSON.stringify({
         imageBase64: compressed.base64,
         mimeType: compressed.mimeType,
+        ...(caption ? { caption } : {}),
       });
       // Release raw dataUrl/base64 wrapper early so large image buffers don't linger in memory
       compressed = null;
 
-      const clientRetryDelays = [1800, 2400];
-      let data: Record<string, unknown> | null = null;
-      let lastStatus = 0;
-      let lastRawError = '';
+      setFoodScanStatus(
+        caption ? 'Анализ фото с вашей подписью (без весов)...' : 'Анализ фото (каскад моделей)...'
+      );
 
-      for (let attempt = 0; attempt <= clientRetryDelays.length; attempt += 1) {
+      const response = await fetch('/api/vision/food', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: requestPayload,
+        signal: controller.signal,
+      });
+
+      const rawText = await response.text();
+      let parsedBody: Record<string, unknown> = {};
+      if (rawText.trim()) {
         try {
-          const response = await fetch('/api/vision/food', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: requestPayload,
-          });
-
-          const rawText = await response.text();
-          let parsedBody: Record<string, unknown> = {};
-          try {
-            parsedBody = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : {};
-          } catch {
-            parsedBody = { error: rawText };
-          }
-
-          if (response.ok) {
-            data = parsedBody;
-            break;
-          }
-
-          lastStatus = response.status;
-          lastRawError =
-            typeof parsedBody.error === 'string' && parsedBody.error.trim().length > 0
-              ? parsedBody.error
-              : rawText;
-
-          const serverAlreadyRetried = parsedBody.code === 'MODEL_OVERLOADED';
-          const canRetryClient =
-            !serverAlreadyRetried &&
-            attempt < clientRetryDelays.length &&
-            isTemporaryFoodVisionError(response.status, lastRawError);
-
-          if (canRetryClient) {
-            setFoodScanStatus(`Модель занята (503), повтор ${attempt + 1}/${clientRetryDelays.length}...`);
-            await waitMs(clientRetryDelays[attempt]);
-            continue;
-          }
-
-          throw new Error(formatFoodVisionErrorMessage(response.status, lastRawError));
-        } catch (fetchErr) {
-          const errMsg = fetchErr instanceof Error ? fetchErr.message : String(fetchErr);
-          const alreadyFriendly = errMsg.includes('Сервис распознавания еды');
-          if (!alreadyFriendly && attempt < clientRetryDelays.length && isTemporaryFoodVisionError(lastStatus, errMsg)) {
-            setFoodScanStatus(`Модель занята, повтор ${attempt + 1}/${clientRetryDelays.length}...`);
-            await waitMs(clientRetryDelays[attempt]);
-            continue;
-          }
-          throw fetchErr;
+          parsedBody = JSON.parse(rawText) as Record<string, unknown>;
+        } catch {
+          parsedBody = { error: rawText };
         }
       }
 
-      if (!data) {
-        throw new Error(formatFoodVisionErrorMessage(lastStatus || 503, lastRawError));
+      if (!response.ok) {
+        const msg =
+          typeof parsedBody.error === 'string' && parsedBody.error.trim().length > 0
+            ? parsedBody.error
+            : rawText;
+        throw new Error(formatNutritionErrorMessage(response.status, msg));
       }
 
-      const entry: Omit<FoodEntry, 'id' | 'timestamp'> = {
-        name: String(data.name || 'Распознанное блюдо'),
-        grams: Math.max(10, Math.round(Number(data.grams) || 200)),
-        calories: Math.max(0, Math.round(Number(data.calories) || 0)),
-        protein: Math.max(0, Math.round(Number(data.protein) || 0)),
-        fat: Math.max(0, Math.round(Number(data.fat) || 0)),
-        carbs: Math.max(0, Math.round(Number(data.carbs) || 0)),
-        coachNote: typeof data.coachNote === 'string' ? data.coachNote : undefined,
-        // Intentionally drop source photo after extraction so food photos never bloat RAM or storage quota
-        photoDataUrl: undefined,
-        isoDate: activeFoodDate,
-      };
+      const entries = extractValidNutritionEntries(parsedBody, activeFoodDate);
+      if (entries.length === 0) {
+        throw new Error(
+          'Не удалось определить состав и калорийность блюда (запись с 0 ккал не создана). Добавьте короткую подпись к фото или запишите текстом.'
+        );
+      }
 
-      const syncSuffix = driveAutoSyncActive
-        ? ' · Сохранены только КБЖУ и заметка (фото очищено из памяти) · отправлено в Drive'
-        : ' · Сохранены только КБЖУ и заметка (фото очищено из памяти)';
+      const dayNote =
+        typeof parsedBody.dayNote === 'string' && parsedBody.dayNote.trim()
+          ? parsedBody.dayNote.trim()
+          : entries[0].coachNote;
 
-      setLastScannedNote(
-        `${entry.name} (${entry.calories} ккал, Б:${entry.protein}г, Ж:${entry.fat}г, У:${entry.carbs}г)${
-          entry.coachNote ? `: ${entry.coachNote}` : ''
-        }${syncSuffix}`
-      );
-
-      onAddFood(entry, {
-        x: window.innerWidth / 2,
-        y: window.innerHeight * 0.35,
-      });
+      commitParsedFoodEntries(entries, dayNote, 'фото очищено из памяти');
+      if (caption) {
+        setFoodNoteInput('');
+      }
     } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        if (timedOut) {
+          onPlayErrorSound();
+          setFoodError(
+            'Превышено время ожидания ответа (65 сек). Запись с 0 ккал не создана — повторите запрос или запишите текстом.'
+          );
+        }
+        return;
+      }
       onPlayErrorSound();
+      const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
       const raw = err instanceof Error ? err.message : 'Ошибка анализа фото еды.';
-      setFoodError(formatFoodVisionErrorMessage(0, raw));
+      setFoodError(
+        offline
+          ? 'Нет подключения к интернету. Запись не создана — проверьте сеть и повторите.'
+          : formatNutritionErrorMessage(0, raw)
+      );
     } finally {
-      // Immediately clear serialized base64 image buffer from memory
+      window.clearTimeout(timeoutId);
+      // Immediately clear serialized base64 image buffer and abort handle from memory
       requestPayload = '';
+      if (foodAbortRef.current === controller) {
+        foodAbortRef.current = null;
+      }
+      foodInFlightRef.current = false;
+      setIsScanningFood(false);
+      setFoodScanStatus(null);
+    }
+  };
+
+  const handleAnalyzeFoodText = async () => {
+    if (foodInFlightRef.current || isScanningFood) return;
+    const text = foodNoteInput.trim();
+    if (text.length < 2) {
+      onPlayErrorSound();
+      setFoodError(
+        'Напишите, что вы съели или выпили (например: тарелка макарон с 4 говяжьими котлетами, Snickers и кофе с молоком).'
+      );
+      return;
+    }
+
+    foodInFlightRef.current = true;
+    setIsScanningFood(true);
+    setFoodScanStatus('Оцениваем блюда и напитки по бытовым порциям (без весов)...');
+    setFoodError(null);
+    setLastScannedNote(null);
+    onPlayScanSound();
+
+    foodAbortRef.current?.abort();
+    const controller = new AbortController();
+    foodAbortRef.current = controller;
+    let timedOut = false;
+    const timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 65_000);
+
+    try {
+      const response = await fetch('/api/nutrition/parse-text', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text }),
+        signal: controller.signal,
+      });
+
+      const rawText = await response.text();
+      let parsedBody: Record<string, unknown> = {};
+      if (rawText.trim()) {
+        try {
+          parsedBody = JSON.parse(rawText) as Record<string, unknown>;
+        } catch {
+          parsedBody = { error: rawText };
+        }
+      }
+
+      if (!response.ok) {
+        const msg =
+          typeof parsedBody.error === 'string' && parsedBody.error.trim().length > 0
+            ? parsedBody.error
+            : rawText;
+        throw new Error(formatNutritionErrorMessage(response.status, msg));
+      }
+
+      const entries = extractValidNutritionEntries(parsedBody, activeFoodDate);
+      if (entries.length === 0) {
+        throw new Error(
+          'Не удалось выделить продукты и КБЖУ из текста (запись с 0 ккал не создана). Уточните названия блюд или напитков.'
+        );
+      }
+
+      const dayNote =
+        typeof parsedBody.dayNote === 'string' && parsedBody.dayNote.trim()
+          ? parsedBody.dayNote.trim()
+          : entries[0].coachNote;
+
+      commitParsedFoodEntries(entries, dayNote, 'оценка по тексту без весов');
+      setFoodNoteInput('');
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        if (timedOut) {
+          onPlayErrorSound();
+          setFoodError(
+            'Превышено время ожидания ответа (65 сек). Запись с 0 ккал не создана — повторите запрос.'
+          );
+        }
+        return;
+      }
+      onPlayErrorSound();
+      const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+      const raw = err instanceof Error ? err.message : 'Ошибка оценки питания по тексту.';
+      setFoodError(
+        offline
+          ? 'Нет подключения к интернету. Запись не создана — проверьте сеть и повторите.'
+          : formatNutritionErrorMessage(0, raw)
+      );
+    } finally {
+      window.clearTimeout(timeoutId);
+      if (foodAbortRef.current === controller) {
+        foodAbortRef.current = null;
+      }
+      foodInFlightRef.current = false;
       setIsScanningFood(false);
       setFoodScanStatus(null);
     }
@@ -1767,7 +1947,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
               Питание, КБЖУ и Нутрициолог
             </h3>
             <p className="text-xs text-slate-400">
-              Быстрые пресеты рациона или распознавание порции по фото с камеры / из галереи iPhone
+              Ввод еды и напитков текстом без весов/фото, фото из галереи с подписью или быстрые пресеты
             </p>
           </div>
 
@@ -1826,12 +2006,77 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
           </div>
         </div>
 
+        {/* Text Meal Entry (no photo / no scales) + Optional Photo Caption */}
+        <div className="rounded-xl bg-[#060a14]/85 border border-[#d4af37]/30 p-3 sm:p-3.5 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label
+              htmlFor="food-text-or-caption"
+              className="text-xs font-semibold text-[#f5d77f]"
+            >
+              Еда и напитки текстом (без весов и фото) или подпись к фото
+            </label>
+            <span className="text-[10px] font-mono text-slate-400">
+              Дата: {activeFoodDate}
+            </span>
+          </div>
+          <textarea
+            id="food-text-or-caption"
+            value={foodNoteInput}
+            onChange={(e) => setFoodNoteInput(e.target.value)}
+            rows={2}
+            maxLength={1500}
+            disabled={isScanningFood}
+            placeholder="Например: тарелка макарон и 4 котлеты из говяжьего фарша; Snickers, кофе американо с молоком и чай с лимоном..."
+            className="w-full rounded-lg bg-[#0b1224] border border-slate-700/90 focus:border-[#d4af37] focus:outline-none px-3 py-2 text-xs sm:text-sm text-slate-100 placeholder:text-slate-500 resize-y disabled:opacity-60"
+          />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] text-slate-400 leading-snug">
+              Можно перечислить всё одним текстом и нажать «Посчитать текстом» — или сначала написать подпись, а потом выбрать фото «Из галереи».
+            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              {isScanningFood && (
+                <button
+                  type="button"
+                  onClick={handleCancelFoodAnalysis}
+                  className="btn-3d-navy min-h-[36px] px-3 rounded-lg text-xs text-slate-200 flex items-center gap-1"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>Отменить</span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={isScanningFood || foodNoteInput.trim().length < 2}
+                onClick={() => void handleAnalyzeFoodText()}
+                className="btn-3d-gold min-h-[36px] px-3.5 rounded-lg text-xs font-bold flex items-center gap-1.5 whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                {isScanningFood ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Считаем...</span>
+                  </>
+                ) : (
+                  <>
+                    <Send className="w-3.5 h-3.5" />
+                    <span>Посчитать текстом</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+
         {/* Embedded «Нутрициолог» Advisor Panel */}
         <div className="rounded-xl bg-[#060a14]/90 border border-emerald-500/35 p-3.5 sm:p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="text-sm font-bold text-emerald-300 flex items-center gap-2">
               <Apple className="w-4 h-4 shrink-0" />
-              <span>Нутрициолог · Баланс дня и следующий приём</span>
+              <span>
+                Нутрициолог ·{' '}
+                {isViewingTodayFood
+                  ? 'Баланс дня и что добрать до конца дня'
+                  : `Итог за ${activeFoodDate.split('-').reverse().join('.')}`}
+              </span>
             </div>
             <span
               className={`text-[11px] font-semibold font-mono ${
@@ -1848,30 +2093,58 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
             </span>
           </div>
 
-          {/* Remaining to Daily Targets */}
+          {/* Remaining / Deficit to Daily Targets */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono tabular-nums text-xs">
             <div className="rounded-lg bg-[#0f172a]/85 border border-slate-800 px-2.5 py-2">
-              <div className="text-[10px] font-sans text-slate-400">Остаток калорий</div>
+              <div className="text-[10px] font-sans text-slate-400">
+                {totals.calories >= targets.bulkCalories ? 'Калории (цель закрыта)' : 'Не добрал ккал'}
+              </div>
               <div className="text-sm font-bold text-[#f5d77f]">
-                {nutritionAdvice.remainingCalories} ккал
+                {totals.calories >= targets.bulkCalories
+                  ? `+${totals.calories - targets.bulkCalories} ккал`
+                  : `${nutritionAdvice.remainingCalories} ккал`}
+              </div>
+              <div className="text-[10px] text-slate-500">
+                {totals.calories} / {targets.bulkCalories}
               </div>
             </div>
             <div className="rounded-lg bg-[#0f172a]/85 border border-slate-800 px-2.5 py-2">
-              <div className="text-[10px] font-sans text-slate-400">Остаток белка</div>
+              <div className="text-[10px] font-sans text-slate-400">
+                {totals.protein >= targets.proteinGrams ? 'Белок (цель закрыта)' : 'Не добрал белка'}
+              </div>
               <div className="text-sm font-bold text-emerald-300">
-                {nutritionAdvice.remainingProtein} г
+                {totals.protein >= targets.proteinGrams
+                  ? `+${totals.protein - targets.proteinGrams} г`
+                  : `${nutritionAdvice.remainingProtein} г`}
+              </div>
+              <div className="text-[10px] text-slate-500">
+                {totals.protein} / {targets.proteinGrams} г
               </div>
             </div>
             <div className="rounded-lg bg-[#0f172a]/85 border border-slate-800 px-2.5 py-2">
-              <div className="text-[10px] font-sans text-slate-400">Остаток жиров</div>
+              <div className="text-[10px] font-sans text-slate-400">
+                {totals.fat >= targets.fatGrams ? 'Жиры (цель закрыта)' : 'Не добрал жиров'}
+              </div>
               <div className="text-sm font-bold text-amber-200">
-                {nutritionAdvice.remainingFat} г
+                {totals.fat >= targets.fatGrams
+                  ? `+${totals.fat - targets.fatGrams} г`
+                  : `${nutritionAdvice.remainingFat} г`}
+              </div>
+              <div className="text-[10px] text-slate-500">
+                {totals.fat} / {targets.fatGrams} г
               </div>
             </div>
             <div className="rounded-lg bg-[#0f172a]/85 border border-slate-800 px-2.5 py-2">
-              <div className="text-[10px] font-sans text-slate-400">Остаток углеводов</div>
+              <div className="text-[10px] font-sans text-slate-400">
+                {totals.carbs >= targets.carbsGrams ? 'Углеводы (цель закрыта)' : 'Не добрал углеводов'}
+              </div>
               <div className="text-sm font-bold text-sky-300">
-                {nutritionAdvice.remainingCarbs} г
+                {totals.carbs >= targets.carbsGrams
+                  ? `+${totals.carbs - targets.carbsGrams} г`
+                  : `${nutritionAdvice.remainingCarbs} г`}
+              </div>
+              <div className="text-[10px] text-slate-500">
+                {totals.carbs} / {targets.carbsGrams} г
               </div>
             </div>
           </div>
@@ -1938,7 +2211,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
 
         {lastScannedNote && (
           <div className="rounded-lg bg-emerald-950/50 border border-emerald-500/45 px-3.5 py-2.5 text-xs text-emerald-200">
-            <strong>Совет тренера (Gemini Vision):</strong> {lastScannedNote}
+            <strong>Нутрициолог (ИИ):</strong> {lastScannedNote}
           </div>
         )}
 

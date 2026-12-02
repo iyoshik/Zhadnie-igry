@@ -166,6 +166,32 @@ function formatGeneratedAt(iso: string): string {
   return d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 
+function formatAdvisorHttpError(status: number, serverError?: string, rawText?: string): string {
+  if (serverError && serverError.trim().length > 0) {
+    return serverError.trim();
+  }
+  if (status === 503) {
+    return 'Сервер ИИ сейчас перегружен (503). Каскад резервных моделей тоже занят — повторите через 15–30 секунд.';
+  }
+  if (status === 429) {
+    return 'Достигнут временный лимит бесплатного API (429). Подождите 20–40 секунд и повторите запрос.';
+  }
+  if (status === 504 || status === 408) {
+    return 'Превышено время ожидания ответа от ИИ. Проверьте интернет и повторите запрос.';
+  }
+  if (status === 502) {
+    return 'Промежуточный сервер или провайдер ИИ вернул некорректный ответ (502). Повторите через несколько секунд.';
+  }
+  if (status === 401 || status === 403) {
+    return 'Доступ к API отклонён (401/403). Проверьте ключ API на сервере.';
+  }
+  const trimmedRaw = (rawText ?? '').trim();
+  if (trimmedRaw.startsWith('<')) {
+    return `Сервер вернул HTML-страницу ошибки вместо JSON (HTTP ${status}). Проверьте, что backend запущен.`;
+  }
+  return `Ошибка сервера советников (HTTP ${status}). Повторите запрос чуть позже.`;
+}
+
 export const AiHqTab: React.FC<AiHqTabProps> = ({ state }) => {
   const [selectedRole, setSelectedRole] = useState<AiAdvisorRole>('scenarist');
   const [inputText, setInputText] = useState('');
@@ -214,6 +240,11 @@ export const AiHqTab: React.FC<AiHqTabProps> = ({ state }) => {
     abortControllerRef.current?.abort();
     const controller = new AbortController();
     abortControllerRef.current = controller;
+    let timedOut = false;
+    const timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 65_000);
 
     try {
       const contextSummary = includeDaySummary ? buildReadOnlyDaySummary(state) : undefined;
@@ -228,27 +259,54 @@ export const AiHqTab: React.FC<AiHqTabProps> = ({ state }) => {
         signal: controller.signal,
       });
 
-      const payload = (await response.json().catch(() => null)) as {
+      const rawText = await response.text();
+      let payload: {
         text?: unknown;
         role?: unknown;
         generatedAt?: unknown;
         error?: unknown;
-      } | null;
+      } | null = null;
+      if (rawText.trim()) {
+        try {
+          payload = JSON.parse(rawText) as {
+            text?: unknown;
+            role?: unknown;
+            generatedAt?: unknown;
+            error?: unknown;
+          };
+        } catch {
+          payload = null;
+        }
+      }
 
       if (!response.ok) {
-        const msg =
-          typeof payload?.error === 'string' && payload.error.trim()
-            ? payload.error
-            : `Ошибка сервера (${response.status}). Попробуйте повторить запрос.`;
         soundEngine.playError();
-        setErrorMessage(msg);
+        setErrorMessage(
+          formatAdvisorHttpError(
+            response.status,
+            typeof payload?.error === 'string' ? payload.error : undefined,
+            rawText
+          )
+        );
         return;
       }
 
-      const text = typeof payload?.text === 'string' ? payload.text.trim() : '';
+      if (!payload) {
+        soundEngine.playError();
+        setErrorMessage(
+          'Сервер вернул некорректный ответ (не JSON). Проверьте соединение и повторите запрос.'
+        );
+        return;
+      }
+
+      const text = typeof payload.text === 'string' ? payload.text.trim() : '';
       if (!text) {
         soundEngine.playError();
-        setErrorMessage('Советник вернул пустой ответ. Уточните запрос и повторите.');
+        setErrorMessage(
+          typeof payload.error === 'string' && payload.error.trim()
+            ? payload.error.trim()
+            : 'Провайдер ИИ завершил запрос без текста ответа. Повторите попытку чуть позже.'
+        );
         return;
       }
 
@@ -256,22 +314,32 @@ export const AiHqTab: React.FC<AiHqTabProps> = ({ state }) => {
         role: selectedRole,
         text,
         generatedAt:
-          typeof payload?.generatedAt === 'string'
+          typeof payload.generatedAt === 'string'
             ? payload.generatedAt
             : new Date().toISOString(),
       });
       soundEngine.playXpGain();
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
+        if (timedOut) {
+          soundEngine.playError();
+          setErrorMessage(
+            'Превышено время ожидания ответа от ИИ (65 сек). Сервер перегружен или пропала сеть — попробуйте повторить.'
+          );
+        }
         return;
       }
       soundEngine.playError();
+      const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
       setErrorMessage(
-        err instanceof Error && err.message
-          ? `Сетевая ошибка: ${err.message}`
-          : 'Не удалось связаться с сервером советников. Проверьте подключение.'
+        offline
+          ? 'Нет подключения к интернету. Проверьте сеть и повторите запрос.'
+          : err instanceof Error && err.message
+            ? `Сбой сети при обращении к серверу: ${err.message}`
+            : 'Не удалось связаться с сервером советников. Проверьте подключение.'
       );
     } finally {
+      window.clearTimeout(timeoutId);
       if (abortControllerRef.current === controller) {
         abortControllerRef.current = null;
       }
