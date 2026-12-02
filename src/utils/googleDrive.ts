@@ -172,6 +172,8 @@ let isSigningIn = false;
 let cachedAccessToken: string | null = null;
 // Session-only explicit confirmation for automatic Drive updates after changes.
 let autoSyncConfirmedInSession = false;
+// Gate ensuring primary cloud read & merge finishes before debounce auto-save can overwrite cloud.
+let initialDriveSyncCompleted = false;
 
 export function broadcastDriveAuthChange(): void {
   if (typeof window !== 'undefined') {
@@ -183,6 +185,14 @@ export const getCurrentAuthUser = (): User | null => auth.currentUser;
 
 export const isDriveAutoSyncConfirmed = (): boolean =>
   autoSyncConfirmedInSession && Boolean(cachedAccessToken);
+
+export const isInitialDriveSyncCompleted = (): boolean =>
+  initialDriveSyncCompleted && Boolean(cachedAccessToken);
+
+export const setInitialDriveSyncCompleted = (completed: boolean): void => {
+  initialDriveSyncCompleted = completed && Boolean(cachedAccessToken);
+  broadcastDriveAuthChange();
+};
 
 export const setDriveAutoSyncConfirmed = (confirmed: boolean): void => {
   autoSyncConfirmedInSession = confirmed && Boolean(cachedAccessToken);
@@ -212,11 +222,13 @@ export const initAuth = (
       } else if (!isSigningIn) {
         cachedAccessToken = null;
         autoSyncConfirmedInSession = false;
+        initialDriveSyncCompleted = false;
         onAuthFailure?.(user);
       }
     } else {
       cachedAccessToken = null;
       autoSyncConfirmedInSession = false;
+      initialDriveSyncCompleted = false;
       onAuthFailure?.(null);
     }
   };
@@ -273,6 +285,7 @@ export const getAccessToken = async (): Promise<string | null> => {
 export const logoutGoogle = async (): Promise<void> => {
   cachedAccessToken = null;
   autoSyncConfirmedInSession = false;
+  initialDriveSyncCompleted = false;
   clearDriveAccountMeta();
   await auth.signOut();
   broadcastDriveAuthChange();
@@ -719,32 +732,51 @@ function mergeById<T extends { id: string }>(primary: T[], secondary: T[]): T[] 
   return Array.from(map.values());
 }
 
+function sanitizeFoodEntryTextOnly(item: FoodEntry): FoodEntry {
+  const { photoDataUrl: _droppedPhoto, ...textOnly } = item;
+  return textOnly;
+}
+
 function mergeFoodLogs(localList: FoodEntry[], cloudList: FoodEntry[]): FoodEntry[] {
-  const seen = new Set<string>();
+  const seenIds = new Set<string>();
+  const seenNoIdSignatures = new Set<string>();
   const result: FoodEntry[] = [];
-  for (const item of [...localList, ...cloudList]) {
-    if (!item) continue;
-    const dedupeKey =
-      item.id || `${item.isoDate ?? ''}|${item.timestamp}|${item.name}|${item.calories}`;
-    const contentKey = `${item.isoDate ?? ''}|${item.timestamp}|${item.name}|${item.calories}`;
-    if (seen.has(dedupeKey) || seen.has(contentKey)) continue;
-    seen.add(dedupeKey);
-    seen.add(contentKey);
+
+  for (const raw of [...localList, ...cloudList]) {
+    if (!raw || typeof raw !== 'object') continue;
+    const item = sanitizeFoodEntryTextOnly(raw);
+    const id = typeof item.id === 'string' ? item.id.trim() : '';
+    if (id) {
+      if (seenIds.has(id)) continue;
+      seenIds.add(id);
+      result.push(item);
+      continue;
+    }
+    const fallbackSig = `${item.isoDate ?? ''}|${item.timestamp}|${item.name}|${item.grams}|${item.calories}`;
+    if (seenNoIdSignatures.has(fallbackSig)) continue;
+    seenNoIdSignatures.add(fallbackSig);
     result.push(item);
   }
   return result;
 }
 
 function mergeEventLogs(localList: EventLogEntry[], cloudList: EventLogEntry[]): EventLogEntry[] {
-  const seen = new Set<string>();
+  const seenIds = new Set<string>();
+  const seenNoIdSignatures = new Set<string>();
   const result: EventLogEntry[] = [];
+
   for (const ev of [...localList, ...cloudList]) {
-    if (!ev) continue;
-    const idKey = ev.id;
-    const sigKey = `${ev.isoDate ?? ''}|${ev.timestamp}|${ev.title}`;
-    if ((idKey && seen.has(idKey)) || seen.has(sigKey)) continue;
-    if (idKey) seen.add(idKey);
-    seen.add(sigKey);
+    if (!ev || typeof ev !== 'object') continue;
+    const idKey = typeof ev.id === 'string' ? ev.id.trim() : '';
+    if (idKey) {
+      if (seenIds.has(idKey)) continue;
+      seenIds.add(idKey);
+      result.push(ev);
+      continue;
+    }
+    const sigKey = `${ev.isoDate ?? ''}|${ev.timestamp}|${ev.title}|${ev.detail ?? ''}`;
+    if (seenNoIdSignatures.has(sigKey)) continue;
+    seenNoIdSignatures.add(sigKey);
     result.push(ev);
   }
   return result.slice(0, 250);
@@ -833,17 +865,36 @@ function mergeHabits(primaryHabits: HabitItem[], secondaryHabits: HabitItem[]): 
   return order.map((id) => map.get(id)!);
 }
 
+function isLikelyFreshStarterState(st: Partial<PlayerState>): boolean {
+  const xp = typeof st.totalXp === 'number' ? st.totalXp : 0;
+  const foods = Array.isArray(st.foodLog) ? st.foodLog.length : 0;
+  const events = Array.isArray(st.eventLog) ? st.eventLog.length : 0;
+  const quickCount = Array.isArray(st.quickActionLog) ? st.quickActionLog.length : 0;
+  const habitCheckins = Array.isArray(st.habits)
+    ? st.habits.reduce((s, h) => s + (Array.isArray(h.completedDates) ? h.completedDates.length : 0), 0)
+    : 0;
+  return xp <= 120 && foods <= 1 && events <= 4 && quickCount === 0 && habitCheckins === 0;
+}
+
 /**
  * Non-destructive deep field-level merge of local and cloud PlayerState objects.
  * Preserves food, sleep, 21-day habits & streaks, goals/steps/artifacts, relapses,
  * chronicle, importance/blind-spots, and settings/permissions.
+ * Never lets an empty/fresh or shorter snapshot wipe a richer daily record set.
  */
 export function deepMergePlayerStates(
   localState: PlayerState,
   cloudState: PlayerState
 ): PlayerState {
   const cmp = compareLocalVsDriveTimestamps(localState.lastSavedAt, undefined, cloudState.lastSavedAt);
-  const localIsNewer = cmp.relation !== 'drive_newer';
+  const localLooksFresh = isLikelyFreshStarterState(localState);
+  const cloudLooksFresh = isLikelyFreshStarterState(cloudState);
+  const localIsNewer =
+    localLooksFresh && !cloudLooksFresh
+      ? false
+      : !localLooksFresh && cloudLooksFresh
+        ? true
+        : cmp.relation !== 'drive_newer';
   const primary = localIsNewer ? localState : cloudState;
   const secondary = localIsNewer ? cloudState : localState;
 

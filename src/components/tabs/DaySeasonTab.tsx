@@ -59,7 +59,11 @@ import {
   STAT_META,
   validateProofText,
 } from '../../utils/engine';
-import { buildPsychologistGuidance, buildYoutubeProducerIdeas } from '../../utils/advisors';
+import {
+  buildPsychologistGuidance,
+  buildYoutubeProducerIdeas,
+  detectRecommendedMoodState,
+} from '../../utils/advisors';
 import {
   DAILY_PILLARS,
   DAILY_SYNC_EVENT,
@@ -290,7 +294,7 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
   const [medJustCompleted, setMedJustCompleted] = useState<string | null>(null);
   const medContainerRef = useRef<HTMLDivElement | null>(null);
 
-  const [selectedMood, setSelectedMood] = useState<MoodState>('elevated');
+  const [manualMoodOverride, setManualMoodOverride] = useState<MoodState | null>(null);
   const [thoughtText, setThoughtText] = useState('');
 
   useEffect(() => {
@@ -391,6 +395,17 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
   // Fixed UTC vs local date mismatch: use local date key consistently with App.tsx
   const todayIso = getLocalDateKey();
   const cleanDayAlreadyLoggedToday = state.relapseControl.lastCleanDayDate === todayIso;
+  const autoMoodDetection = useMemo(
+    () =>
+      detectRecommendedMoodState(
+        state,
+        todayLocalKey,
+        todayPillarsMap,
+        todayMainStep.completed
+      ),
+    [state, todayLocalKey, todayPillarsMap, todayMainStep.completed]
+  );
+  const selectedMood: MoodState = manualMoodOverride ?? autoMoodDetection.mood;
   const psychGuidance = buildPsychologistGuidance(state, selectedMood);
   const youtubeProducer = buildYoutubeProducerIdeas(state);
 
@@ -1518,19 +1533,58 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            {MOOD_OPTIONS.map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                onClick={() => setSelectedMood(m.id)}
-                className={`min-h-[34px] px-2.5 rounded-md text-[11px] font-semibold border transition-colors ${
-                  selectedMood === m.id
-                    ? 'bg-sky-500/20 border-sky-400 text-sky-200'
-                    : 'bg-[#060a14]/75 border-slate-700 text-slate-300 hover:border-slate-500'
-                }`}
+            <button
+              type="button"
+              onClick={() => setManualMoodOverride(null)}
+              className={`min-h-[34px] px-2.5 rounded-md text-[11px] font-semibold border transition-colors ${
+                manualMoodOverride === null
+                  ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                  : 'bg-[#060a14]/75 border-slate-700 text-slate-300 hover:border-emerald-400/60'
+              }`}
+              title="Автоматически определять состояние по сну, срывам и шагам дня"
+            >
+              Авто ({autoMoodDetection.label})
+            </button>
+            {MOOD_OPTIONS.map((m) => {
+              const isSelected = selectedMood === m.id;
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setManualMoodOverride(m.id)}
+                  className={`min-h-[34px] px-2.5 rounded-md text-[11px] font-semibold border transition-colors ${
+                    isSelected
+                      ? 'bg-sky-500/20 border-sky-400 text-sky-200'
+                      : 'bg-[#060a14]/75 border-slate-700 text-slate-300 hover:border-slate-500'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Deterministic Auto-Detection Explanation */}
+        <div className="rounded-lg bg-sky-950/25 border border-sky-500/30 px-3 py-2 text-[11px] space-y-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-sky-200 leading-snug">
+              <strong className="text-sky-300">
+                {manualMoodOverride === null
+                  ? `Автосостояние · ${autoMoodDetection.label}: `
+                  : `Режим выбран вручную (авторекомендация: ${autoMoodDetection.label}): `}
+              </strong>
+              {autoMoodDetection.reason}
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-1.5 font-mono text-[10px] text-slate-300">
+            {autoMoodDetection.signals.map((sig) => (
+              <span
+                key={sig}
+                className="px-1.5 py-0.5 rounded bg-[#060a14]/85 border border-slate-800"
               >
-                {m.label}
-              </button>
+                {sig}
+              </span>
             ))}
           </div>
         </div>
@@ -2148,7 +2202,7 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                 <button
                   key={m.id}
                   type="button"
-                  onClick={() => setSelectedMood(m.id)}
+                  onClick={() => setManualMoodOverride(m.id)}
                   className={`min-h-[40px] rounded-lg px-2.5 text-left border transition-colors ${
                     selectedMood === m.id
                       ? 'bg-[#d4af37]/20 border-[#f5d77f] text-[#f5d77f]'

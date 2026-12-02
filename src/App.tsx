@@ -64,13 +64,18 @@ import {
 import { buildCoachRecommendation } from './utils/advisors';
 import {
   deepMergePlayerStates,
+  downloadDriveFileText,
   DRIVE_AUTH_EVENT,
   DRIVE_SYNC_FILENAME,
   DriveAuthExpiredError,
+  findBackupFolder,
+  findLatestSyncBackupInFolder,
   getAccessToken,
   isDriveAutoSyncConfirmed,
+  isInitialDriveSyncCompleted,
   loadDriveSyncMeta,
   setDriveAutoSyncConfirmed,
+  setInitialDriveSyncCompleted,
   syncStateToDriveCanonicalFile,
   type CloudRegressionRisk,
   type DriveFileItem,
@@ -160,8 +165,37 @@ function getTodayIso(): string {
 }
 
 const STORAGE_RECOVERY_KEY = `${STORAGE_KEY}_recovery`;
+const FOOD_LOG_MIRROR_KEY = 'rpg_os_food_log_v1';
 const SLEEP_MIN_HOURS = 0.5;
 const SLEEP_MAX_HOURS = 16.0;
+
+function stripFoodEntryPhoto(entry: FoodEntry): FoodEntry {
+  const { photoDataUrl: _dropped, ...textOnly } = entry;
+  return textOnly;
+}
+
+function saveFoodLogMirror(foodLog: FoodEntry[]): void {
+  try {
+    const clean = foodLog.map(stripFoodEntryPhoto);
+    localStorage.setItem(FOOD_LOG_MIRROR_KEY, JSON.stringify(clean));
+  } catch {
+    // Ignore storage quota/privacy mode failures
+  }
+}
+
+function loadFoodLogMirror(): FoodEntry[] {
+  try {
+    const raw = localStorage.getItem(FOOD_LOG_MIRROR_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item): item is FoodEntry => Boolean(item && typeof item === 'object' && typeof (item as FoodEntry).name === 'string'))
+      .map(stripFoodEntryPhoto);
+  } catch {
+    return [];
+  }
+}
 
 function normalizeSleepHours(hours: number): number {
   const clamped = Math.max(SLEEP_MIN_HOURS, Math.min(SLEEP_MAX_HOURS, hours));
@@ -248,6 +282,10 @@ function mirrorDailyKeysToLocalStorage(st: PlayerState): void {
 
   if (st.mediaPermissions) {
     saveMediaPermissions(st.mediaPermissions);
+  }
+
+  if (Array.isArray(st.foodLog)) {
+    saveFoodLogMirror(st.foodLog);
   }
 }
 
@@ -406,9 +444,26 @@ function mergeWithBaseState(
   const hasNonDefaultOwnerSleep =
     parsedOwnerSleep !== null && parsedOwnerSleep !== base.owner.sleepHours;
 
-  let mergedFoodLog: FoodEntry[] = Array.isArray(parsed.foodLog)
-    ? [...parsed.foodLog]
-    : [...base.foodLog];
+  // Strip heavy photoDataUrl from foodLog entries so food stays compact text-only,
+  // and union with lightweight local foodLog mirror during local hydration so daily meals never vanish.
+  let mergedFoodLog: FoodEntry[] = (
+    Array.isArray(parsed.foodLog) ? parsed.foodLog : base.foodLog
+  ).map(stripFoodEntryPhoto);
+
+  if (hydrateFromLocalStorage) {
+    const mirroredFood = loadFoodLogMirror();
+    if (mirroredFood.length > 0 && mergedFoodLog.length === 0) {
+      mergedFoodLog = mirroredFood;
+    } else if (mirroredFood.length > 0) {
+      // Recover any text food entries persisted in the tiny mirror (e.g. if main state hit quota),
+      // while respecting explicit delete/clear (which updates the mirror immediately).
+      const seenIds = new Set(mergedFoodLog.map((f) => f.id).filter(Boolean));
+      const extras = mirroredFood.filter((f) => f.id && !seenIds.has(f.id));
+      if (extras.length > 0) {
+        mergedFoodLog = [...extras, ...mergedFoodLog];
+      }
+    }
+  }
 
   const needsDec1SleepAndFoodSeed = parsed.dec1SleepAndFoodApplied !== true;
   if (needsDec1SleepAndFoodSeed) {
@@ -819,6 +874,7 @@ export default function App() {
   const [particles, setParticles] = useState<XpParticle[]>([]);
   const [driveAutoSyncInfo, setDriveAutoSyncInfo] = useState<DriveAutoSyncInfo>(() => ({
     confirmedInSession: isDriveAutoSyncConfirmed(),
+    initialSyncComplete: isInitialDriveSyncCompleted(),
     status: 'idle',
     lastSyncedAt: loadDriveSyncMeta()?.lastSyncedAt,
   }));
@@ -849,9 +905,11 @@ export default function App() {
     const syncDriveFlags = () => {
       const meta = loadDriveSyncMeta();
       const confirmed = isDriveAutoSyncConfirmed();
+      const initialDone = isInitialDriveSyncCompleted();
       setDriveAutoSyncInfo((prev) => ({
         ...prev,
         confirmedInSession: confirmed,
+        initialSyncComplete: initialDone,
         lastSyncedAt: meta?.lastSyncedAt ?? prev.lastSyncedAt,
         status: !confirmed && prev.status === 'syncing' ? 'idle' : prev.status,
       }));
@@ -955,16 +1013,102 @@ export default function App() {
 
   const handleConfirmSessionAutoSync = useCallback(
     (enabled: boolean, options?: { syncNow?: boolean }) => {
-      setDriveAutoSyncConfirmed(enabled);
-      const isNowConfirmed = enabled && isDriveAutoSyncConfirmed();
-      setDriveAutoSyncInfo((prev) => ({
-        ...prev,
-        confirmedInSession: isNowConfirmed,
-        errorMessage: undefined,
-      }));
-      if (isNowConfirmed && options?.syncNow !== false) {
-        void pushLocalToDriveNow(latestStateRef.current);
+      if (!enabled) {
+        setDriveAutoSyncConfirmed(false);
+        setDriveAutoSyncInfo((prev) => ({
+          ...prev,
+          confirmedInSession: false,
+          status: 'idle',
+          errorMessage: undefined,
+        }));
+        return;
       }
+
+      void (async () => {
+        const token = await getAccessToken();
+        if (!token) {
+          setDriveAutoSyncConfirmed(false);
+          setDriveAutoSyncInfo((prev) => ({
+            ...prev,
+            confirmedInSession: false,
+            status: 'needs_reauth',
+            errorMessage: 'Требуется вход в Google Drive для включения автосинхронизации.',
+          }));
+          return;
+        }
+
+        // Strict primary sync gate: ALWAYS read & non-destructively merge from the dedicated folder
+        // before permitting debounce auto-save to write over the cloud file.
+        if (!isInitialDriveSyncCompleted()) {
+          setDriveAutoSyncInfo((prev) => ({
+            ...prev,
+            status: 'checking',
+            errorMessage: undefined,
+          }));
+          try {
+            const folder = await findBackupFolder(token);
+            if (folder) {
+              const latest = await findLatestSyncBackupInFolder(token, folder.id);
+              if (latest) {
+                const cloudText = await downloadDriveFileText(token, latest.id);
+                const cloudParsed = JSON.parse(cloudText) as Partial<PlayerState>;
+                if (cloudParsed && typeof cloudParsed === 'object' && cloudParsed.owner) {
+                  const hydratedCloud = mergeWithBaseState(cloudParsed, false, {
+                    hydrateFromLocalStorage: false,
+                  });
+                  const merged = mergeWithBaseState(
+                    deepMergePlayerStates(latestStateRef.current, hydratedCloud),
+                    false,
+                    { hydrateFromLocalStorage: false }
+                  );
+                  merged.lastSavedAt = new Date().toISOString();
+                  storageWriteBlockedRef.current = false;
+                  latestStateRef.current = merged;
+                  const saveRes = savePlayerStateSafely(STORAGE_KEY, merged);
+                  if (saveRes.ok) {
+                    lastPersistedStateRef.current = merged;
+                    mirrorDailyKeysToLocalStorage(merged);
+                  }
+                  suppressNextAutoSyncRef.current = true;
+                  setState(merged);
+                }
+              }
+            }
+            setInitialDriveSyncCompleted(true);
+          } catch (err) {
+            if (err instanceof DriveAuthExpiredError) {
+              setDriveAutoSyncInfo((prev) => ({
+                ...prev,
+                confirmedInSession: false,
+                initialSyncComplete: false,
+                status: 'needs_reauth',
+                errorMessage: err.message,
+              }));
+              return;
+            }
+            setDriveAutoSyncInfo((prev) => ({
+              ...prev,
+              confirmedInSession: false,
+              status: 'error',
+              errorMessage:
+                'Не удалось выполнить первичную проверку папки Google Drive — автоперезапись остановлена для защиты данных.',
+            }));
+            return;
+          }
+        }
+
+        setDriveAutoSyncConfirmed(true);
+        const isNowConfirmed = isDriveAutoSyncConfirmed();
+        setDriveAutoSyncInfo((prev) => ({
+          ...prev,
+          confirmedInSession: isNowConfirmed,
+          initialSyncComplete: isInitialDriveSyncCompleted(),
+          errorMessage: undefined,
+        }));
+        if (isNowConfirmed && options?.syncNow !== false) {
+          void pushLocalToDriveNow(latestStateRef.current);
+        }
+      })();
     },
     [pushLocalToDriveNow]
   );
@@ -1004,7 +1148,7 @@ export default function App() {
       return;
     }
 
-    if (!driveAutoSyncInfo.confirmedInSession) {
+    if (!driveAutoSyncInfo.confirmedInSession || !driveAutoSyncInfo.initialSyncComplete) {
       return;
     }
 
@@ -1021,7 +1165,12 @@ export default function App() {
         window.clearTimeout(autoSyncTimerRef.current);
       }
     };
-  }, [state, driveAutoSyncInfo.confirmedInSession, pushLocalToDriveNow]);
+  }, [
+    state,
+    driveAutoSyncInfo.confirmedInSession,
+    driveAutoSyncInfo.initialSyncComplete,
+    pushLocalToDriveNow,
+  ]);
 
   const spawnParticle = useCallback(
     (x: number, y: number, text: string, subtext?: string, tone: XpParticle['tone'] = 'gold') => {
@@ -2510,16 +2659,12 @@ export default function App() {
     entry: Omit<FoodEntry, 'id' | 'timestamp'>,
     coords: { x: number; y: number }
   ) => {
-    const safePhoto = sanitizePhotoForStorage(entry.photoDataUrl);
+    // Keep only text/macros data for food entries (never persist food photoDataUrl in state/localStorage)
+    const { photoDataUrl: _discardedPhoto, ...textOnlyEntry } = entry;
     const sanitizedEntry: Omit<FoodEntry, 'id' | 'timestamp'> = {
-      ...entry,
-      photoDataUrl: safePhoto.photoDataUrl,
+      ...textOnlyEntry,
+      photoDataUrl: undefined,
     };
-    if (safePhoto.dropped) {
-      setStorageWarning(
-        `Запись питания «${entry.name}» сохранена без тяжёлого фото, чтобы не переполнить квоту localStorage.`
-      );
-    }
 
     soundEngine.playXpGain();
     spawnParticle(
@@ -2535,20 +2680,21 @@ export default function App() {
         sanitizedEntry.isoDate && /^\d{4}-\d{2}-\d{2}$/.test(sanitizedEntry.isoDate)
           ? sanitizedEntry.isoDate
           : todayKey;
+      const nextFoodLog: FoodEntry[] = [
+        {
+          ...sanitizedEntry,
+          id: `fd_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          timestamp: new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }),
+          isoDate: targetDateKey,
+        },
+        ...prev.foodLog.map(stripFoodEntryPhoto),
+      ];
       const next: PlayerState = {
         ...prev,
-        foodLog: [
-          {
-            ...sanitizedEntry,
-            id: `fd_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-            timestamp: new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }),
-            isoDate: targetDateKey,
-          },
-          ...prev.foodLog,
-        ],
+        foodLog: nextFoodLog,
         eventLog: [
           {
-            id: `ev_${Date.now()}`,
+            id: `ev_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
             timestamp: formatNow(),
             isoDate: targetDateKey,
             title: `Питание: ${sanitizedEntry.name}`,
@@ -2560,6 +2706,7 @@ export default function App() {
         lastSavedAt: new Date().toISOString(),
       };
       if (!storageWriteBlockedRef.current) {
+        saveFoodLogMirror(nextFoodLog);
         const saveRes = savePlayerStateSafely(STORAGE_KEY, next);
         if (saveRes.ok) {
           lastPersistedStateRef.current = next;
@@ -3769,7 +3916,7 @@ export default function App() {
   const handleImportBackup = (
     jsonText: string,
     options?: { fromDrive?: boolean; fallbackTimestamp?: string; mergeWithLocal?: boolean }
-  ): { ok: boolean; error?: string } => {
+  ): { ok: boolean; mergedState?: PlayerState; error?: string } => {
     try {
       const parsed = JSON.parse(jsonText) as Partial<PlayerState>;
       if (!parsed || typeof parsed !== 'object' || !parsed.baseStats || !parsed.owner) {
@@ -3812,7 +3959,7 @@ export default function App() {
             ? `Бэкап восстановлен; чтобы уложиться в квоту localStorage, пропущены тяжёлые фото (${saveRes.strippedPhotos} шт.), все текстовые данные сохранены.`
             : null
       );
-      return { ok: true };
+      return { ok: true, mergedState: finalState };
     } catch {
       soundEngine.playError();
       return { ok: false, error: 'Ошибка чтения JSON. Проверьте целостность файла.' };
@@ -3933,15 +4080,29 @@ export default function App() {
             >
               <Cloud
                 className={`w-4 h-4 ${
-                  driveAutoSyncInfo.status === 'syncing'
+                  driveAutoSyncInfo.status === 'syncing' || driveAutoSyncInfo.status === 'checking'
                     ? 'text-[#f5d77f] animate-pulse'
-                    : driveAutoSyncInfo.confirmedInSession
-                      ? 'text-emerald-400'
-                      : 'text-[#d4af37]'
+                    : driveAutoSyncInfo.status === 'error' ||
+                        driveAutoSyncInfo.status === 'needs_reauth'
+                      ? 'text-amber-400'
+                      : driveAutoSyncInfo.confirmedInSession && driveAutoSyncInfo.initialSyncComplete
+                        ? 'text-emerald-400'
+                        : 'text-[#d4af37]'
                 }`}
               />
               <span className="hidden sm:inline">
-                {driveAutoSyncInfo.status === 'syncing' ? 'Drive...' : 'Drive'}
+                {driveAutoSyncInfo.status === 'checking'
+                  ? 'Сверка...'
+                  : driveAutoSyncInfo.status === 'syncing'
+                    ? 'Синхр...'
+                    : driveAutoSyncInfo.status === 'needs_reauth'
+                      ? 'Drive: вход'
+                      : driveAutoSyncInfo.status === 'error'
+                        ? 'Drive: !'
+                        : driveAutoSyncInfo.confirmedInSession &&
+                            driveAutoSyncInfo.initialSyncComplete
+                          ? 'Drive ✓'
+                          : 'Локально'}
               </span>
             </button>
 
@@ -4403,11 +4564,22 @@ export default function App() {
                 onAddFood={handleAddFood}
                 onRemoveFood={(id) => {
                   soundEngine.playClick();
-                  setState((prev) => ({
-                    ...prev,
-                    foodLog: prev.foodLog.filter((f) => f.id !== id),
-                    lastSavedAt: new Date().toISOString(),
-                  }));
+                  setState((prev) => {
+                    const nextFoodLog = prev.foodLog.filter((f) => f.id !== id);
+                    const next: PlayerState = {
+                      ...prev,
+                      foodLog: nextFoodLog,
+                      lastSavedAt: new Date().toISOString(),
+                    };
+                    if (!storageWriteBlockedRef.current) {
+                      saveFoodLogMirror(nextFoodLog);
+                      const saveRes = savePlayerStateSafely(STORAGE_KEY, next);
+                      if (saveRes.ok) {
+                        lastPersistedStateRef.current = next;
+                      }
+                    }
+                    return next;
+                  });
                 }}
                 onClearTodayFood={(dateKey) => {
                   soundEngine.playClick();
@@ -4415,14 +4587,16 @@ export default function App() {
                   const targetDateKey =
                     dateKey && /^\d{4}-\d{2}-\d{2}$/.test(dateKey) ? dateKey : todayKey;
                   setState((prev) => {
+                    const nextFoodLog = prev.foodLog.filter(
+                      (f) => (f.isoDate || todayKey) !== targetDateKey
+                    );
                     const next: PlayerState = {
                       ...prev,
-                      foodLog: prev.foodLog.filter(
-                        (f) => (f.isoDate || todayKey) !== targetDateKey
-                      ),
+                      foodLog: nextFoodLog,
                       lastSavedAt: new Date().toISOString(),
                     };
                     if (!storageWriteBlockedRef.current) {
+                      saveFoodLogMirror(nextFoodLog);
                       const saveRes = savePlayerStateSafely(STORAGE_KEY, next);
                       if (saveRes.ok) {
                         lastPersistedStateRef.current = next;

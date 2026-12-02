@@ -48,7 +48,7 @@ interface GoalsLoreTabProps {
   onImportBackup: (
     jsonText: string,
     options?: { fromDrive?: boolean; fallbackTimestamp?: string; mergeWithLocal?: boolean }
-  ) => { ok: boolean; error?: string };
+  ) => { ok: boolean; mergedState?: PlayerState; error?: string };
   onResetToPointA: () => void;
 }
 

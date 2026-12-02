@@ -176,6 +176,148 @@ export interface PsychologistGuidance {
   antiShameRule: string;
 }
 
+export interface AutoMoodDetectionResult {
+  mood: MoodState;
+  label: string;
+  reason: string;
+  signals: string[];
+}
+
+const MOOD_LABELS: Record<MoodState, string> = {
+  elevated: 'Подъём',
+  focused: 'Фокус',
+  tired: 'Усталость',
+  overloaded: 'Перегруз',
+};
+
+function getPrevDateKeySimple(dateKey: string): string {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  if (!y || !m || !d) return dateKey;
+  const dt = new Date(y, m - 1, d - 1);
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+}
+
+/**
+ * Deterministically detects recommended psychological mode from real PlayerState facts
+ * (sleep hours/quality, recent/active relapses, closed vs stalling steps/habits/resources).
+ */
+export function detectRecommendedMoodState(
+  state: PlayerState,
+  todayKey: string,
+  todayPillarsMap?: Record<string, boolean>,
+  mainStepCompleted?: boolean
+): AutoMoodDetectionResult {
+  const yesterdayKey = getPrevDateKeySimple(todayKey);
+  const sleepHours =
+    state.sleepLogByDate?.[todayKey]?.hours ??
+    state.sleepByDate?.[todayKey] ??
+    state.owner.sleepHours;
+  const sleepInfo = getSleepMultiplier(sleepHours);
+
+  const hasActiveRelapse = Boolean(state.relapseControl.debuffActive);
+  const recentRelapse = state.relapseControl.history.find(
+    (r) => r.isoDate === todayKey || r.isoDate === yesterdayKey
+  );
+
+  const pillarsMap = todayPillarsMap ?? state.dailyPillarsByDate?.[todayKey] ?? {};
+  const closedPillarsCount = Object.values(pillarsMap).filter(Boolean).length;
+  const closedQuestsToday = state.quests.filter((q) => q.completedToday).length;
+  const stallingQuestsCount = state.quests.filter(
+    (q) => !q.completedToday && q.completedCount === 0
+  ).length;
+  const activeHabitsDoneToday = (state.habits ?? []).filter(
+    (h) => h.status === 'active' && (h.completedDates ?? []).includes(todayKey)
+  ).length;
+  const isMainDone =
+    mainStepCompleted ?? Boolean(state.mainStepByDate?.[todayKey]?.completed);
+  const lowResources = state.resources.hp < 50 || state.resources.mana < 45;
+
+  const signals: string[] = [
+    `Сон: ${sleepHours.toFixed(1)} ч (${sleepInfo.multiplier}×)`,
+    hasActiveRelapse
+      ? `Срыв: дебафф ${state.relapseControl.penaltyMultiplier.toFixed(2)}×`
+      : recentRelapse
+        ? 'Недавний срыв (сегодня/вчера)'
+        : `Чистых дней: ${state.relapseControl.cleanDaysStreak}`,
+    `Столпы: ${closedPillarsCount}/4`,
+    stallingQuestsCount > 0 ? `Зависших квестов: ${stallingQuestsCount}` : `Закрыто квестов: ${closedQuestsToday}`,
+  ];
+
+  // 1. Overloaded: active relapse OR severe sleep deficit (<6.0h) OR sleep debuff combined with stress/stalling
+  if (
+    hasActiveRelapse ||
+    sleepHours < 6.0 ||
+    (sleepHours < 6.5 && (Boolean(recentRelapse) || stallingQuestsCount >= 3 || lowResources))
+  ) {
+    const reasons: string[] = [];
+    if (hasActiveRelapse) reasons.push('активен дебафф срыва (0.75×)');
+    if (sleepHours < 6.0) reasons.push(`сильный недосып (${sleepHours.toFixed(1)} ч)`);
+    else if (sleepHours < 6.5) reasons.push(`недосып (${sleepHours.toFixed(1)} ч)`);
+    if (recentRelapse && !hasActiveRelapse) reasons.push('был срыв сегодня/вчера');
+    if (stallingQuestsCount >= 3) reasons.push(`накопилось ${stallingQuestsCount} зависших квестов`);
+    if (lowResources) reasons.push('просели HP/Mana');
+    return {
+      mood: 'overloaded',
+      label: MOOD_LABELS.overloaded,
+      reason: `Определено автоматически: ${reasons.join(' + ')} — сначала разгрузка и один малый посильный шаг.`,
+      signals,
+    };
+  }
+
+  // 2. Tired: incomplete sleep (<7.0h), recent resolved relapse, or blackout + sub-optimal sleep
+  if (
+    sleepHours < 7.0 ||
+    Boolean(recentRelapse) ||
+    (lowResources && closedPillarsCount === 0) ||
+    (state.owner.blackoutMode && sleepHours < 7.2)
+  ) {
+    const reasons: string[] = [];
+    if (sleepHours < 7.0) reasons.push(`неполный сон (${sleepHours.toFixed(1)} ч < 7.0 ч)`);
+    if (recentRelapse) reasons.push('восстановление после недавнего срыва');
+    if (state.owner.blackoutMode && sleepHours < 7.2) reasons.push('зимний режим света + неполный сон');
+    if (lowResources && closedPillarsCount === 0) reasons.push('низкий стартовый ресурс');
+    return {
+      mood: 'tired',
+      label: MOOD_LABELS.tired,
+      reason: `Определено автоматически: ${reasons.join(' · ')} — сегодня выгоднее бережный минимум вместо форсирования.`,
+      signals,
+    };
+  }
+
+  // 3. Elevated: solid sleep (>=7.5h), clean contour, and tangible momentum today or strong streak
+  if (
+    sleepHours >= 7.5 &&
+    (closedPillarsCount >= 2 ||
+      isMainDone ||
+      closedQuestsToday >= 1 ||
+      activeHabitsDoneToday >= 2 ||
+      state.relapseControl.cleanDaysStreak >= 3)
+  ) {
+    const wins: string[] = [`хороший сон (${sleepHours.toFixed(1)} ч)`];
+    if (closedPillarsCount >= 2) wins.push(`закрыто ${closedPillarsCount}/4 столпов`);
+    if (isMainDone) wins.push('закрыт Главный шаг дня');
+    if (closedQuestsToday >= 1) wins.push(`выполнено квестов: ${closedQuestsToday}`);
+    if (activeHabitsDoneToday >= 2) wins.push(`привычек сегодня: ${activeHabitsDoneToday}`);
+    if (state.relapseControl.cleanDaysStreak >= 3) {
+      wins.push(`серия чистых дней: ${state.relapseControl.cleanDaysStreak}`);
+    }
+    return {
+      mood: 'elevated',
+      label: MOOD_LABELS.elevated,
+      reason: `Определено автоматически: ${wins.join(', ')} — направь импульс в один главный артефакт без распыления.`,
+      signals,
+    };
+  }
+
+  // 4. Focused: steady baseline workday
+  return {
+    mood: 'focused',
+    label: MOOD_LABELS.focused,
+    reason: `Определено автоматически: сон ${sleepHours.toFixed(1)} ч, контур чистый, столпов закрыто ${closedPillarsCount}/4 — спокойный рабочий фокус на приоритетах дня.`,
+    signals,
+  };
+}
+
 export function buildPsychologistGuidance(
   state: PlayerState,
   selectedMood: MoodState

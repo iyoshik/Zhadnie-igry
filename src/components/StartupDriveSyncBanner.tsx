@@ -25,6 +25,7 @@ import {
   isDriveAutoSyncConfirmed,
   loadDriveStartupSyncEnabled,
   loadDriveSyncMeta,
+  setInitialDriveSyncCompleted,
   updateDriveSyncMeta,
   type DriveFileItem,
   type DriveSyncMeta,
@@ -34,7 +35,8 @@ import { soundEngine } from '../utils/sound';
 
 export interface DriveAutoSyncInfo {
   confirmedInSession: boolean;
-  status: 'idle' | 'syncing' | 'synced' | 'error' | 'needs_reauth';
+  initialSyncComplete?: boolean;
+  status: 'idle' | 'checking' | 'syncing' | 'synced' | 'error' | 'needs_reauth';
   lastSyncedAt?: string;
   errorMessage?: string;
 }
@@ -122,6 +124,7 @@ export const StartupDriveSyncBanner: React.FC<StartupDriveSyncBannerProps> = ({
     async (token: string) => {
       const folder = await findBackupFolder(token);
       if (!folder) {
+        setInitialDriveSyncCompleted(true);
         setStatusNotice({
           kind: 'info',
           text: `Папка «${DRIVE_BACKUP_FOLDER_NAME}» ещё не создана в Drive. Локальные данные сохранены — можно создать первый бэкап.`,
@@ -131,6 +134,7 @@ export const StartupDriveSyncBanner: React.FC<StartupDriveSyncBannerProps> = ({
 
       const latest = await findLatestSyncBackupInFolder(token, folder.id);
       if (!latest) {
+        setInitialDriveSyncCompleted(true);
         setStatusNotice({
           kind: 'info',
           text: `В папке «${DRIVE_BACKUP_FOLDER_NAME}» пока нет JSON-бэкапа. Локальный прогресс на месте.`,
@@ -147,6 +151,7 @@ export const StartupDriveSyncBanner: React.FC<StartupDriveSyncBannerProps> = ({
       );
 
       if (comparison.relation === 'equal') {
+        setInitialDriveSyncCompleted(true);
         updateDriveSyncMeta({
           folderId: folder.id,
           folderName: folder.name,
@@ -231,6 +236,7 @@ export const StartupDriveSyncBanner: React.FC<StartupDriveSyncBannerProps> = ({
       mergeWithLocal,
     });
     if (res.ok) {
+      setInitialDriveSyncCompleted(true);
       updateDriveSyncMeta({
         lastSyncedAt: comparison.effectiveDriveIso ?? file.modifiedTime ?? new Date().toISOString(),
         lastFileName: file.name,
@@ -265,6 +271,7 @@ export const StartupDriveSyncBanner: React.FC<StartupDriveSyncBannerProps> = ({
     try {
       const res = await onPushLocalToDrive();
       if (res.ok) {
+        setInitialDriveSyncCompleted(true);
         if (enableAutoSyncAfterAction) {
           onConfirmSessionAutoSync(true, { syncNow: false });
         }

@@ -55,7 +55,7 @@ interface GoogleDrivePanelProps {
   onImportBackup: (
     jsonText: string,
     options?: { fromDrive?: boolean; fallbackTimestamp?: string; mergeWithLocal?: boolean }
-  ) => { ok: boolean; error?: string };
+  ) => { ok: boolean; mergedState?: PlayerState; error?: string };
 }
 
 type FilterMode = 'folder' | 'backups' | 'all';
@@ -1095,16 +1095,20 @@ export const GoogleDrivePanel: React.FC<GoogleDrivePanelProps> = ({
                       setStatusMessage(null);
                       try {
                         const cloudContent = await downloadDriveFileText(activeToken, targetFile.id);
-                        const cloudParsed = JSON.parse(cloudContent) as PlayerState;
-                        const merged =
-                          cloudParsed && typeof cloudParsed === 'object' && cloudParsed.owner
-                            ? deepMergePlayerStates(state, cloudParsed)
-                            : state;
-                        const mergedJson = JSON.stringify(merged, null, 2);
-                        onImportBackup(mergedJson, {
-                          fromDrive: false,
-                          mergeWithLocal: false,
+                        const importRes = onImportBackup(cloudContent, {
+                          fromDrive: true,
+                          fallbackTimestamp: targetFile.modifiedTime,
+                          mergeWithLocal: true,
                         });
+                        if (!importRes.ok) {
+                          throw new Error(
+                            importRes.error ?? 'Не удалось объединить файл бэкапа из Google Drive.'
+                          );
+                        }
+                        const mergedStateToUpload =
+                          importRes.mergedState ??
+                          deepMergePlayerStates(state, JSON.parse(cloudContent) as PlayerState);
+                        const mergedJson = JSON.stringify(mergedStateToUpload, null, 2);
                         const updated = await updateDriveFileContent(
                           activeToken,
                           targetFile.id,

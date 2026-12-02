@@ -786,7 +786,8 @@ export function createInitialState(): PlayerState {
       },
     ],
     booksHonestResetDone: true,
-    lastSavedAt: new Date().toISOString(),
+    // Fixed Point-A baseline timestamp so an empty/fresh session never pretends to be newer than a real Drive backup
+    lastSavedAt: '2026-11-24T00:00:00.000Z',
   };
 }
 
