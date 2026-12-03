@@ -12,6 +12,9 @@ export interface Avatar3DLoadStatus {
   missingMorphKeys: Avatar3DMorphKey[];
   extraMorphKeys: string[];
   meshCount: number;
+  rigName: string | null;
+  boneCount: number;
+  unweightedSkinnedConverted: number;
   hasAnimations: boolean;
 }
 
@@ -19,6 +22,8 @@ interface Avatar3DCanvasProps {
   modelUrl: string | null;
   modelBuffer: ArrayBuffer | null;
   modelLabel: string;
+  isWaitingForSource?: boolean;
+  waitingMessage?: string;
   morphValues: Avatar3DMorphValues;
   autoRotate: boolean;
   rotationSpeed: number;
@@ -44,6 +49,13 @@ interface FallbackMannequinParts {
   armR: THREE.Mesh;
   legL: THREE.Mesh;
   legR: THREE.Mesh;
+}
+
+interface SceneSanitizeReport {
+  meshCount: number;
+  rigName: string | null;
+  boneCount: number;
+  unweightedSkinnedConverted: number;
 }
 
 function disposeObject3D(obj: THREE.Object3D): void {
@@ -236,10 +248,211 @@ function resolveMorphKeyMatch(
   return undefined;
 }
 
+/**
+ * Checks whether a SkinnedMesh has usable skinIndex/skinWeight attributes and non-zero weights.
+ * Blender rigs exported without vertex weights (or with zero weights) collapse to (0,0,0)
+ * or crash WebGL skinning shaders unless safely converted to a regular Mesh.
+ */
+function hasValidSkinningWeights(skinned: THREE.SkinnedMesh): boolean {
+  const skeleton = skinned.skeleton;
+  if (!skeleton || !Array.isArray(skeleton.bones) || skeleton.bones.length === 0) {
+    return false;
+  }
+  const geo = skinned.geometry;
+  if (!geo) return false;
+
+  const skinIndex = geo.getAttribute('skinIndex');
+  const skinWeight = geo.getAttribute('skinWeight');
+  if (!skinIndex || !skinWeight || skinIndex.count === 0 || skinWeight.count === 0) {
+    return false;
+  }
+
+  const maxBoneIndex = skeleton.bones.length - 1;
+  const sampleCount = skinWeight.count;
+  // Scan up to 1500 evenly spaced vertices (fast on low-RAM CPU, accurate even on large meshes)
+  const step = Math.max(1, Math.floor(sampleCount / 1500));
+  let nonZeroCount = 0;
+
+  for (let i = 0; i < sampleCount; i += step) {
+    const w0 = skinWeight.getX(i);
+    const w1 = skinWeight.getY(i);
+    const w2 = skinWeight.getZ(i);
+    const w3 = skinWeight.getW(i);
+    const sum =
+      (Number.isFinite(w0) ? w0 : 0) +
+      (Number.isFinite(w1) ? w1 : 0) +
+      (Number.isFinite(w2) ? w2 : 0) +
+      (Number.isFinite(w3) ? w3 : 0);
+
+    if (sum > 0.001) {
+      const i0 = skinIndex.getX(i);
+      if (Number.isFinite(i0) && i0 >= 0 && i0 <= maxBoneIndex) {
+        nonZeroCount += 1;
+      }
+    }
+  }
+
+  return nonZeroCount > 0;
+}
+
+/**
+ * Normalizes a parsed GLTF scene so meshes with missing skinning weights, missing normals,
+ * or missing default morphTargetInfluences render reliably alongside YoshikRig skeletons.
+ */
+function sanitizeGltfSceneForSafeRendering(root: THREE.Object3D): SceneSanitizeReport {
+  let rigName: string | null = null;
+  let boneCount = 0;
+  let unweightedSkinnedConverted = 0;
+  const replacements: Array<{ parent: THREE.Object3D; oldObj: THREE.SkinnedMesh; newObj: THREE.Mesh }> = [];
+
+  root.traverse((obj) => {
+    if ((obj as THREE.Bone).isBone) {
+      boneCount += 1;
+      if (!rigName && obj.parent && !(obj.parent as THREE.Bone).isBone && obj.parent.name) {
+        rigName = obj.parent.name;
+      }
+    } else if (!rigName && /rig|armature|skeleton/i.test(obj.name)) {
+      rigName = obj.name;
+    }
+
+    const maybeSkinned = obj as THREE.SkinnedMesh;
+    if (maybeSkinned.isSkinnedMesh) {
+      if (!hasValidSkinningWeights(maybeSkinned)) {
+        const geo = maybeSkinned.geometry;
+        if (geo) {
+          if (geo.getAttribute('skinIndex')) geo.deleteAttribute('skinIndex');
+          if (geo.getAttribute('skinWeight')) geo.deleteAttribute('skinWeight');
+        }
+        const safeMat =
+          maybeSkinned.material ||
+          new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.6, metalness: 0.1 });
+        const staticMesh = new THREE.Mesh(geo, safeMat);
+        staticMesh.name = maybeSkinned.name;
+        staticMesh.position.copy(maybeSkinned.position);
+        staticMesh.quaternion.copy(maybeSkinned.quaternion);
+        staticMesh.scale.copy(maybeSkinned.scale);
+        staticMesh.visible = maybeSkinned.visible;
+        staticMesh.frustumCulled = false;
+
+        if (maybeSkinned.morphTargetDictionary) {
+          staticMesh.morphTargetDictionary = { ...maybeSkinned.morphTargetDictionary };
+          const dictLen = Object.keys(maybeSkinned.morphTargetDictionary).length;
+          staticMesh.morphTargetInfluences =
+            Array.isArray(maybeSkinned.morphTargetInfluences) &&
+            maybeSkinned.morphTargetInfluences.length >= dictLen
+              ? [...maybeSkinned.morphTargetInfluences]
+              : new Array<number>(dictLen).fill(0);
+        }
+
+        if (maybeSkinned.parent) {
+          replacements.push({ parent: maybeSkinned.parent, oldObj: maybeSkinned, newObj: staticMesh });
+        }
+        unweightedSkinnedConverted += 1;
+      } else {
+        maybeSkinned.frustumCulled = false;
+        try {
+          maybeSkinned.skeleton.update();
+        } catch {
+          // Ignore skeleton update edge cases on exotic rigs
+        }
+      }
+    }
+  });
+
+  for (const { parent, oldObj, newObj } of replacements) {
+    while (oldObj.children.length > 0) {
+      newObj.add(oldObj.children[0]);
+    }
+    parent.add(newObj);
+    parent.remove(oldObj);
+  }
+
+  let meshCount = 0;
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    meshCount += 1;
+
+    if (!mesh.material) {
+      mesh.material = new THREE.MeshStandardMaterial({
+        color: 0x94a3b8,
+        roughness: 0.6,
+        metalness: 0.1,
+      });
+    }
+
+    if (mesh.geometry && !mesh.geometry.getAttribute('normal')) {
+      try {
+        mesh.geometry.computeVertexNormals();
+      } catch {
+        // Ignore if geometry has no position attribute
+      }
+    }
+
+    if (mesh.morphTargetDictionary) {
+      mesh.frustumCulled = false;
+      const expectedLen = Object.keys(mesh.morphTargetDictionary).length;
+      if (!mesh.morphTargetInfluences || mesh.morphTargetInfluences.length < expectedLen) {
+        mesh.updateMorphTargets();
+      }
+    }
+  });
+
+  return {
+    meshCount,
+    rigName,
+    boneCount,
+    unweightedSkinnedConverted,
+  };
+}
+
+/**
+ * Computes a bounding box strictly from visible mesh geometries so stray rig helpers,
+ * empties, or unweighted bones never skew framing or produce Infinity/NaN bounds.
+ */
+function computeSafeMeshBounds(root: THREE.Object3D): THREE.Box3 {
+  root.updateMatrixWorld(true);
+  const combined = new THREE.Box3();
+  const tempBox = new THREE.Box3();
+
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh || !mesh.visible || !mesh.geometry) return;
+    if (!mesh.geometry.boundingBox) {
+      mesh.geometry.computeBoundingBox();
+    }
+    if (mesh.geometry.boundingBox && !mesh.geometry.boundingBox.isEmpty()) {
+      tempBox.copy(mesh.geometry.boundingBox).applyMatrix4(mesh.matrixWorld);
+      if (
+        Number.isFinite(tempBox.min.x) &&
+        Number.isFinite(tempBox.min.y) &&
+        Number.isFinite(tempBox.min.z) &&
+        Number.isFinite(tempBox.max.x) &&
+        Number.isFinite(tempBox.max.y) &&
+        Number.isFinite(tempBox.max.z)
+      ) {
+        combined.union(tempBox);
+      }
+    }
+  });
+
+  if (combined.isEmpty()) {
+    try {
+      combined.setFromObject(root);
+    } catch {
+      combined.set(new THREE.Vector3(-0.4, 0, -0.3), new THREE.Vector3(0.4, 1.8, 0.3));
+    }
+  }
+
+  return combined;
+}
+
 export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
   modelUrl,
   modelBuffer,
   modelLabel,
+  isWaitingForSource = false,
+  waitingMessage,
   morphValues,
   autoRotate,
   rotationSpeed,
@@ -293,6 +506,9 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
         missingMorphKeys: [...AVATAR_MORPH_KEYS],
         extraMorphKeys: [],
         meshCount: 0,
+        rigName: null,
+        boneCount: 0,
+        unweightedSkinnedConverted: 0,
         hasAnimations: false,
       });
       return;
@@ -410,7 +626,9 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
       const curr = currentMorphsRef.current;
       const alpha = Math.min(1, dt * 10);
       for (const key of AVATAR_MORPH_KEYS) {
-        curr[key] = curr[key] + (targetMorphs[key] - curr[key]) * alpha;
+        const target = Number.isFinite(targetMorphs[key]) ? targetMorphs[key] : 0;
+        const next = curr[key] + (target - curr[key]) * alpha;
+        curr[key] = Math.abs(target - next) < 0.0005 ? target : next;
       }
 
       // Drive loaded GLB morphTargetInfluences
@@ -431,9 +649,13 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
         applyMorphsToFallback(fb, curr);
       }
 
-      // Advance optional GLB animation mixer
+      // Advance optional GLB animation mixer safely
       if (mixerRef.current) {
-        mixerRef.current.update(dt);
+        try {
+          mixerRef.current.update(dt);
+        } catch {
+          mixerRef.current = null;
+        }
       }
 
       // Gentle auto-rotation
@@ -447,7 +669,34 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
       }
 
       controls.update();
-      renderer.render(scene, camera);
+
+      try {
+        renderer.render(scene, camera);
+      } catch (renderErr) {
+        // Recover cleanly to fallback mannequin if an exotic GLB triggers a draw error
+        if (activeModelGroupRef.current) {
+          scene.remove(activeModelGroupRef.current);
+          disposeObject3D(activeModelGroupRef.current);
+          activeModelGroupRef.current = null;
+          boundMorphsRef.current = [];
+          mixerRef.current = null;
+          if (fb) fb.root.visible = true;
+          onStatusChangeRef.current?.({
+            phase: 'fallback',
+            message: `Фолбэк-режим: ошибка рендера загруженной модели (${
+              renderErr instanceof Error ? renderErr.message : 'WebGL draw error'
+            }).`,
+            detectedMorphKeys: [],
+            missingMorphKeys: [...AVATAR_MORPH_KEYS],
+            extraMorphKeys: [],
+            meshCount: 0,
+            rigName: null,
+            boneCount: 0,
+            unweightedSkinnedConverted: 0,
+            hasAnimations: false,
+          });
+        }
+      }
     };
 
     rafId = window.requestAnimationFrame(animate);
@@ -508,6 +757,22 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
     const scene = sceneRef.current;
     if (!scene || webglError) return;
 
+    if (isWaitingForSource) {
+      onStatusChangeRef.current?.({
+        phase: 'loading',
+        message: waitingMessage || `Восстановление модели (${modelLabel})...`,
+        detectedMorphKeys: [],
+        missingMorphKeys: [...AVATAR_MORPH_KEYS],
+        extraMorphKeys: [],
+        meshCount: 0,
+        rigName: null,
+        boneCount: 0,
+        unweightedSkinnedConverted: 0,
+        hasAnimations: false,
+      });
+      return;
+    }
+
     let cancelled = false;
     const abortController = new AbortController();
 
@@ -533,6 +798,9 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
         missingMorphKeys: [...AVATAR_MORPH_KEYS],
         extraMorphKeys: [],
         meshCount: 0,
+        rigName: null,
+        boneCount: 0,
+        unweightedSkinnedConverted: 0,
         hasAnimations: false,
       });
     };
@@ -549,35 +817,35 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
       const root = gltf.scene;
       wrapper.add(root);
 
-      // Normalize scale and ground model neatly on y = 0
-      const box = new THREE.Box3().setFromObject(root);
+      // Harden unweighted SkinnedMeshes, missing normals, and morphTargetInfluences BEFORE bounds/render
+      const sanitizeReport = sanitizeGltfSceneForSafeRendering(root);
+
+      // Normalize scale and ground model neatly on y = 0 using safe mesh-only bounds
+      const box = computeSafeMeshBounds(root);
       const size = new THREE.Vector3();
-      const center = new THREE.Vector3();
       box.getSize(size);
-      box.getCenter(center);
 
       const maxDim = Math.max(size.x, size.y, size.z, 0.001);
       const targetHeight = 1.82;
-      const scale = size.y > 0.001 ? targetHeight / size.y : targetHeight / maxDim;
+      const rawScale = size.y > 0.001 ? targetHeight / size.y : targetHeight / maxDim;
+      const scale = Number.isFinite(rawScale) && rawScale > 0 ? Math.min(100, Math.max(0.001, rawScale)) : 1;
       root.scale.setScalar(scale);
 
-      const scaledBox = new THREE.Box3().setFromObject(root);
+      const scaledBox = computeSafeMeshBounds(root);
       const scaledCenter = new THREE.Vector3();
       scaledBox.getCenter(scaledCenter);
-      root.position.x -= scaledCenter.x;
-      root.position.z -= scaledCenter.z;
-      root.position.y -= scaledBox.min.y;
+      if (Number.isFinite(scaledCenter.x)) root.position.x -= scaledCenter.x;
+      if (Number.isFinite(scaledCenter.z)) root.position.z -= scaledCenter.z;
+      if (Number.isFinite(scaledBox.min.y)) root.position.y -= scaledBox.min.y;
 
       // Discover all morphTargetDictionary entries safely across every mesh in the GLB
       const bound: BoundMorphTarget[] = [];
       const detectedSet = new Set<Avatar3DMorphKey>();
       const extraSet = new Set<string>();
-      let meshCount = 0;
 
       root.traverse((obj) => {
         const mesh = obj as THREE.Mesh;
         if (!mesh.isMesh) return;
-        meshCount += 1;
 
         const dict = mesh.morphTargetDictionary;
         const influences = mesh.morphTargetInfluences;
@@ -599,16 +867,25 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
         }
       });
 
-      // Play subtle idle animation if the GLB ships with embedded clips
+      // Play subtle idle animation if the GLB ships with embedded clips (only when valid rig exists)
       let hasAnimations = false;
-      if (Array.isArray(gltf.animations) && gltf.animations.length > 0) {
+      if (
+        Array.isArray(gltf.animations) &&
+        gltf.animations.length > 0 &&
+        sanitizeReport.unweightedSkinnedConverted === 0
+      ) {
         hasAnimations = true;
-        const mixer = new THREE.AnimationMixer(root);
-        const idleClip =
-          gltf.animations.find((clip) => /idle/i.test(clip.name)) ?? gltf.animations[0];
-        if (idleClip) {
-          mixer.clipAction(idleClip).play();
-          mixerRef.current = mixer;
+        try {
+          const mixer = new THREE.AnimationMixer(root);
+          const idleClip =
+            gltf.animations.find((clip) => /idle/i.test(clip.name)) ?? gltf.animations[0];
+          if (idleClip) {
+            mixer.clipAction(idleClip).play();
+            mixerRef.current = mixer;
+          }
+        } catch {
+          mixerRef.current = null;
+          hasAnimations = false;
         }
       }
 
@@ -623,12 +900,22 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
       const detectedMorphKeys = AVATAR_MORPH_KEYS.filter((k) => detectedSet.has(k));
       const missingMorphKeys = AVATAR_MORPH_KEYS.filter((k) => !detectedSet.has(k));
 
+      const rigNote = sanitizeReport.rigName
+        ? ` · скелет ${sanitizeReport.rigName}${sanitizeReport.boneCount > 0 ? ` (${sanitizeReport.boneCount} костей)` : ''}`
+        : sanitizeReport.boneCount > 0
+          ? ` · скелет (${sanitizeReport.boneCount} костей)`
+          : '';
+      const skinFallbackNote =
+        sanitizeReport.unweightedSkinnedConverted > 0
+          ? ' · меш без весов скининга безопасно переведён в статичный рендер с сохранением морфов'
+          : '';
+
       const statusText =
         detectedMorphKeys.length === AVATAR_MORPH_KEYS.length
-          ? `Модель «${modelLabel}» загружена · все ${AVATAR_MORPH_KEYS.length}/9 Shape Keys активны`
+          ? `Модель «${modelLabel}» загружена · все ${AVATAR_MORPH_KEYS.length}/9 Shape Keys активны${rigNote}${skinFallbackNote}`
           : detectedMorphKeys.length > 0
-            ? `Модель «${modelLabel}» загружена · активно ${detectedMorphKeys.length}/9 Shape Keys (отсутствующие безопасно пропущены)`
-            : `Модель «${modelLabel}» загружена без Shape Keys из списка (отображение работает в безопасном режиме)`;
+            ? `Модель «${modelLabel}» загружена · активно ${detectedMorphKeys.length}/9 Shape Keys (отсутствующие пропущены)${rigNote}${skinFallbackNote}`
+            : `Модель «${modelLabel}» загружена без целевых Shape Keys (отображение работает в безопасном режиме)${rigNote}${skinFallbackNote}`;
 
       onStatusChangeRef.current?.({
         phase: 'loaded',
@@ -636,7 +923,10 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
         detectedMorphKeys,
         missingMorphKeys,
         extraMorphKeys: Array.from(extraSet).slice(0, 12),
-        meshCount,
+        meshCount: sanitizeReport.meshCount,
+        rigName: sanitizeReport.rigName,
+        boneCount: sanitizeReport.boneCount,
+        unweightedSkinnedConverted: sanitizeReport.unweightedSkinnedConverted,
         hasAnimations,
       });
     };
@@ -651,6 +941,9 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
         missingMorphKeys: [...AVATAR_MORPH_KEYS],
         extraMorphKeys: [],
         meshCount: 0,
+        rigName: null,
+        boneCount: 0,
+        unweightedSkinnedConverted: 0,
         hasAnimations: false,
       });
 
@@ -664,7 +957,7 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
           const res = await fetch(modelUrl.trim(), { signal: abortController.signal });
           if (!res.ok) {
             showFallback(
-              `Файл «${modelUrl.trim()}» пока не найден (${res.status}). Показан интерактивный 3D-манекен — выберите .glb с устройства, Google Диска или укажите путь.`
+              `Файл «${modelUrl.trim()}» пока не найден (${res.status}). Показан интерактивный 3D-манекен — выберите yoshik_avatar.glb с устройства, Google Диска или положите его в public/models/yoshik_avatar.glb.`
             );
             return;
           }
@@ -682,21 +975,36 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
             magic[3] === 0x46;   // F
           const looksLikeHtml = contentType.includes('text/html');
 
-          if (looksLikeHtml || (!isGlbMagic && fetchedBuf.byteLength < 64)) {
+          if (looksLikeHtml || !isGlbMagic) {
             showFallback(
-              `По пути «${modelUrl.trim()}» нет .glb файла. Показан интерактивный 3D-манекен — выберите yoshik_avatar.glb с устройства или Google Диска.`
+              `По пути «${modelUrl.trim()}» нет корректного .glb файла. Показан интерактивный 3D-манекен — выберите yoshik_avatar.glb с устройства или Google Диска.`
             );
             return;
           }
           bufferToParse = fetchedBuf;
         } else {
           showFallback(
-            '3D-модель ещё не выбрана. Показан интерактивный манекен — загрузите yoshik_avatar.glb с устройства, Google Диска или по пути к ассету.'
+            '3D-модель ещё не выбрана. Показан интерактивный 3D-манекен — загрузите yoshik_avatar.glb с устройства, Google Диска или укажите путь.'
           );
           return;
         }
 
         if (cancelled || !bufferToParse) return;
+
+        // Validate binary GLB magic header before parsing so corrupt files fall back cleanly
+        const header = new Uint8Array(bufferToParse.slice(0, 4));
+        const hasGlbHeader =
+          header.length === 4 &&
+          header[0] === 0x67 &&
+          header[1] === 0x6c &&
+          header[2] === 0x54 &&
+          header[3] === 0x46;
+        if (!hasGlbHeader) {
+          showFallback(
+            `Файл «${modelLabel}» не является бинарным .glb (неверный заголовок glTF). Показан безопасный 3D-манекен.`
+          );
+          return;
+        }
 
         await new Promise<void>((resolve, reject) => {
           loader.parse(
@@ -725,7 +1033,7 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
       cancelled = true;
       abortController.abort();
     };
-  }, [modelBuffer, modelLabel, modelUrl, webglError]);
+  }, [isWaitingForSource, modelBuffer, modelLabel, modelUrl, waitingMessage, webglError]);
 
   if (webglError) {
     return (

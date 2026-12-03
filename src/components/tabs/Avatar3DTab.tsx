@@ -5,6 +5,7 @@ import {
   Check,
   Cloud,
   CloudDownload,
+  Database,
   Dumbbell,
   FolderOpen,
   HardDrive,
@@ -41,7 +42,6 @@ import {
   type DriveFileItem,
 } from '../../utils/googleDrive';
 import {
-  clearAvatarGlbFromIdb,
   readAvatarGlbFromIdb,
   saveAvatarGlbToIdb,
 } from '../../utils/stateStorage';
@@ -63,11 +63,36 @@ const MUSCLE_KEYS: readonly Avatar3DMorphKey[] = [
   'muscle_legs',
 ] as const;
 
+type ResolvedDeliverySource =
+  | 'device_session'
+  | 'idb_cache'
+  | 'drive_live'
+  | 'drive_cached'
+  | 'asset_path'
+  | 'fallback';
+
 function formatBytes(bytes?: number): string {
   if (!bytes || bytes <= 0) return '';
   if (bytes < 1024) return `${bytes} Б`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} КБ`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} МБ`;
+}
+
+function getDeliverySourceLabel(source: ResolvedDeliverySource): string {
+  switch (source) {
+    case 'device_session':
+      return 'Устройство (локальный .glb + кэш IndexedDB)';
+    case 'idb_cache':
+      return 'Кэш IndexedDB (avatar_3d_glb_blob_v1)';
+    case 'drive_live':
+      return 'Google Диск (загружен + сохранён в IndexedDB)';
+    case 'drive_cached':
+      return 'Google Диск (из кэша IndexedDB)';
+    case 'asset_path':
+      return 'Путь к ассету приложения';
+    default:
+      return 'Безопасный 3D-фолбэк';
+  }
 }
 
 export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
@@ -85,7 +110,17 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
 
   const [assetPathInput, setAssetPathInput] = useState<string>(settings.assetPath);
   const [modelBuffer, setModelBuffer] = useState<ArrayBuffer | null>(null);
-  const [cachedBufferName, setCachedBufferName] = useState<string | null>(null);
+  const [cachedBufferInfo, setCachedBufferInfo] = useState<{
+    name: string;
+    size: number;
+    buffer: ArrayBuffer;
+  } | null>(null);
+  const [isHydratingSource, setIsHydratingSource] = useState<boolean>(
+    () => settings.sourceType !== 'asset'
+  );
+  const [deliverySource, setDeliverySource] = useState<ResolvedDeliverySource>(
+    () => (settings.sourceType === 'asset' ? 'asset_path' : 'idb_cache')
+  );
   const [resetCameraSignal, setResetCameraSignal] = useState<number>(0);
 
   const [loadStatus, setLoadStatus] = useState<Avatar3DLoadStatus>({
@@ -95,6 +130,9 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
     missingMorphKeys: [...AVATAR_MORPH_KEYS],
     extraMorphKeys: [],
     meshCount: 0,
+    rigName: null,
+    boneCount: 0,
+    unweightedSkinnedConverted: 0,
     hasAnimations: false,
   });
 
@@ -108,31 +146,51 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const driveAutoFetchTriedRef = useRef<string | null>(null);
+  const modelBufferRef = useRef<ArrayBuffer | null>(null);
+  modelBufferRef.current = modelBuffer;
 
   // Sync text input when settings hydrate from IndexedDB / Drive
   useEffect(() => {
     setAssetPathInput(settings.assetPath);
   }, [settings.assetPath]);
 
-  // Hydrate cached .glb binary from IndexedDB when source is local_file or drive
+  // Hydrate cached .glb binary from IndexedDB (avatar_3d_glb_blob_v1) without clearing existing cache
   useEffect(() => {
     let cancelled = false;
-    if (settings.sourceType === 'asset') {
-      setModelBuffer(null);
-      setCachedBufferName(null);
-      return;
-    }
 
     void (async () => {
+      if (settings.sourceType !== 'asset' && !modelBufferRef.current) {
+        setIsHydratingSource(true);
+      }
+
       const cached = await readAvatarGlbFromIdb();
       if (cancelled) return;
+
       if (cached && cached.buffer.byteLength > 0) {
-        setModelBuffer(cached.buffer);
-        setCachedBufferName(cached.name);
+        setCachedBufferInfo({
+          name: cached.name,
+          size: cached.size,
+          buffer: cached.buffer,
+        });
+      } else {
+        setCachedBufferInfo(null);
+      }
+
+      if (settings.sourceType === 'asset') {
+        setModelBuffer(null);
+        setDeliverySource('asset_path');
+        setIsHydratingSource(false);
         return;
       }
 
-      // If source is Google Drive and we have a saved driveFileId + active token, fetch it automatically
+      if (cached && cached.buffer.byteLength > 0) {
+        setModelBuffer(cached.buffer);
+        setDeliverySource(settings.sourceType === 'drive' ? 'drive_cached' : 'idb_cache');
+        setIsHydratingSource(false);
+        return;
+      }
+
+      // If source is Google Drive and cache is empty on this device, auto-download when Drive token is ready
       if (
         settings.sourceType === 'drive' &&
         settings.driveFileId &&
@@ -140,27 +198,37 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
       ) {
         driveAutoFetchTriedRef.current = settings.driveFileId;
         const token = await getAccessToken();
-        if (!token || cancelled) return;
-        setDriveBusy(true);
-        setDriveError(null);
-        try {
-          const buf = await downloadDriveFileArrayBuffer(token, settings.driveFileId);
-          if (cancelled) return;
-          const fileName = settings.driveFileName || 'yoshik_avatar.glb';
-          await saveAvatarGlbToIdb(buf, fileName);
-          setModelBuffer(buf);
-          setCachedBufferName(fileName);
-        } catch (err) {
-          if (!cancelled) {
-            setDriveError(
-              err instanceof Error
-                ? err.message
-                : 'Не удалось загрузить .glb с Google Диска.'
-            );
+        if (token && !cancelled) {
+          setDriveBusy(true);
+          setDriveError(null);
+          try {
+            const buf = await downloadDriveFileArrayBuffer(token, settings.driveFileId);
+            if (cancelled) return;
+            const fileName = settings.driveFileName || 'yoshik_avatar.glb';
+            await saveAvatarGlbToIdb(buf, fileName);
+            setCachedBufferInfo({ name: fileName, size: buf.byteLength, buffer: buf });
+            setModelBuffer(buf);
+            setDeliverySource('drive_live');
+            setIsHydratingSource(false);
+            return;
+          } catch (err) {
+            if (!cancelled) {
+              setDriveError(
+                err instanceof Error
+                  ? err.message
+                  : 'Не удалось загрузить .glb с Google Диска.'
+              );
+            }
+          } finally {
+            if (!cancelled) setDriveBusy(false);
           }
-        } finally {
-          if (!cancelled) setDriveBusy(false);
         }
+      }
+
+      if (!cancelled) {
+        setModelBuffer(null);
+        setDeliverySource('fallback');
+        setIsHydratingSource(false);
       }
     })();
 
@@ -172,19 +240,25 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
   const activeModelUrl = settings.sourceType === 'asset' ? settings.assetPath : null;
   const activeModelLabel = useMemo(() => {
     if (settings.sourceType === 'local_file') {
-      return settings.localFileName || cachedBufferName || 'Локальный .glb';
+      return settings.localFileName || cachedBufferInfo?.name || 'Локальный .glb';
     }
     if (settings.sourceType === 'drive') {
-      return settings.driveFileName || cachedBufferName || 'Google Диск .glb';
+      return settings.driveFileName || cachedBufferInfo?.name || 'Google Диск .glb';
     }
     return settings.assetPath || DEFAULT_AVATAR_GLB_PATH;
-  }, [settings, cachedBufferName]);
+  }, [settings, cachedBufferInfo]);
+
+  const activeFileSize = useMemo(() => {
+    if (modelBuffer && modelBuffer.byteLength > 0) return modelBuffer.byteLength;
+    return settings.localFileSize || cachedBufferInfo?.size;
+  }, [modelBuffer, settings.localFileSize, cachedBufferInfo]);
 
   const handleLocalGlbSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
     setLocalError(null);
+    setDriveError(null);
 
     if (!file.name.toLowerCase().endsWith('.glb') && file.type !== 'model/gltf-binary') {
       setLocalError('Выберите файл в формате .glb (например, yoshik_avatar.glb).');
@@ -198,8 +272,10 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
         return;
       }
       await saveAvatarGlbToIdb(buffer, file.name);
+      setCachedBufferInfo({ name: file.name, size: buffer.byteLength, buffer });
       setModelBuffer(buffer);
-      setCachedBufferName(file.name);
+      setDeliverySource('device_session');
+      setIsHydratingSource(false);
       onUpdateAvatar3DSettings({
         sourceType: 'local_file',
         localFileName: file.name,
@@ -218,11 +294,26 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
     setDriveError(null);
     setAssetPathInput(cleaned);
     setModelBuffer(null);
-    setCachedBufferName(null);
-    void clearAvatarGlbFromIdb();
+    setDeliverySource('asset_path');
+    setIsHydratingSource(false);
+    // Keep existing IndexedDB blob intact so user can switch back without re-uploading
     onUpdateAvatar3DSettings({
       sourceType: 'asset',
       assetPath: cleaned,
+    });
+  };
+
+  const handleRestoreFromIdbCache = () => {
+    if (!cachedBufferInfo) return;
+    setLocalError(null);
+    setDriveError(null);
+    setModelBuffer(cachedBufferInfo.buffer);
+    setDeliverySource('idb_cache');
+    setIsHydratingSource(false);
+    onUpdateAvatar3DSettings({
+      sourceType: 'local_file',
+      localFileName: cachedBufferInfo.name,
+      localFileSize: cachedBufferInfo.size,
     });
   };
 
@@ -270,8 +361,10 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
       const buffer = await downloadDriveFileArrayBuffer(token, file.id);
       await saveAvatarGlbToIdb(buffer, file.name);
       driveAutoFetchTriedRef.current = file.id;
+      setCachedBufferInfo({ name: file.name, size: buffer.byteLength, buffer });
       setModelBuffer(buffer);
-      setCachedBufferName(file.name);
+      setDeliverySource('drive_live');
+      setIsHydratingSource(false);
       setDrivePickerOpen(false);
       onUpdateAvatar3DSettings({
         sourceType: 'drive',
@@ -286,6 +379,15 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
     } finally {
       setDriveBusy(false);
     }
+  };
+
+  const handleDownloadSavedDriveModel = async () => {
+    if (!settings.driveFileId) return;
+    await handleSelectDriveGlb({
+      id: settings.driveFileId,
+      name: settings.driveFileName || 'yoshik_avatar.glb',
+      mimeType: 'model/gltf-binary',
+    });
   };
 
   // Manual preview slider handlers (immediately update real-time morphTargetInfluences)
@@ -358,6 +460,22 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
     [loadStatus.detectedMorphKeys]
   );
 
+  const effectiveSourceLabel =
+    loadStatus.phase === 'loaded'
+      ? getDeliverySourceLabel(deliverySource)
+      : loadStatus.phase === 'loading' || isHydratingSource
+        ? 'Загрузка...'
+        : 'Безопасный 3D-фолбэк (манекен)';
+
+  const needsSavedDriveFetch =
+    settings.sourceType === 'drive' &&
+    Boolean(settings.driveFileId) &&
+    !modelBuffer &&
+    !isHydratingSource;
+
+  const needsLocalReupload =
+    settings.sourceType === 'local_file' && !modelBuffer && !isHydratingSource;
+
   return (
     <section className="deco-panel rounded-xl p-4 sm:p-5 space-y-4">
       {/* Hidden native file input for .glb */}
@@ -379,10 +497,10 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
             </h2>
           </div>
           <p className="text-xs text-slate-400 leading-relaxed">
-            Загрузка <span className="font-mono text-slate-200">.glb</span> модели (например,{' '}
-            <span className="font-mono text-[#f5d77f]">yoshik_avatar.glb</span>) с вращением и
-            реальным изменением <span className="font-mono text-slate-300">morphTargetInfluences</span>{' '}
-            от веса, % жира и тренировок.
+            Загрузка <span className="font-mono text-slate-200">.glb</span> модели (включая{' '}
+            <span className="font-mono text-[#f5d77f]">yoshik_avatar.glb</span> со скелетом{' '}
+            <span className="font-mono text-slate-300">YoshikRig</span>) с вращением и плавным
+            обновлением <span className="font-mono text-slate-300">morphTargetInfluences</span>.
           </p>
         </div>
 
@@ -418,19 +536,16 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
         </div>
       </div>
 
-      {/* Model Source Controls: Device / Google Drive / Asset Path */}
+      {/* Model Source Controls: Device / Google Drive / IndexedDB Cache / Asset Path */}
       <div className="rounded-lg bg-[#060a14]/90 border border-[#d4af37]/30 p-3 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 text-xs font-semibold text-[#f5d77f]">
             <FolderOpen className="w-3.5 h-3.5 shrink-0" />
             <span>Источник 3D-модели (.glb)</span>
           </div>
-          <span className="text-[11px] font-mono text-slate-400 truncate max-w-[260px]">
-            {settings.sourceType === 'local_file' && 'Устройство: '}
-            {settings.sourceType === 'drive' && 'Google Диск: '}
-            {settings.sourceType === 'asset' && 'Путь: '}
+          <span className="text-[11px] font-mono text-slate-400 truncate max-w-[300px]">
             <span className="text-slate-200">{activeModelLabel}</span>
-            {settings.localFileSize ? ` (${formatBytes(settings.localFileSize)})` : ''}
+            {activeFileSize ? ` (${formatBytes(activeFileSize)})` : ''}
           </span>
         </div>
 
@@ -458,6 +573,18 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
             <span>Выбрать .glb с Google Диска</span>
           </button>
 
+          {cachedBufferInfo && settings.sourceType === 'asset' && (
+            <button
+              type="button"
+              onClick={handleRestoreFromIdbCache}
+              className="min-h-[36px] px-2.5 rounded-lg bg-emerald-950/50 border border-emerald-500/45 hover:border-emerald-400 text-[11px] text-emerald-200 font-medium flex items-center gap-1.5"
+              title={`Открыть сохранённый в IndexedDB файл ${cachedBufferInfo.name}`}
+            >
+              <Database className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate max-w-[160px]">Из кэша: {cachedBufferInfo.name}</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => handleLoadAssetPath(DEFAULT_AVATAR_GLB_PATH)}
@@ -465,7 +592,7 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
             title="Загрузить стандартный путь /models/yoshik_avatar.glb"
           >
             <HardDrive className="w-3 h-3 text-[#d4af37]" />
-            <span>yoshik_avatar.glb</span>
+            <span>/models/yoshik_avatar.glb</span>
           </button>
         </div>
 
@@ -545,13 +672,15 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
 
       {/* Main 2-Column Interactive Area: 3D Stage + Live Morph Controls */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
-        {/* Left: 3D Canvas + Playback Controls + Shape Key Diagnostics */}
+        {/* Left: 3D Canvas + Playback Controls + Structured Model Status Card */}
         <div className="xl:col-span-6 space-y-2.5">
           <div className="relative">
             <Avatar3DCanvas
               modelUrl={activeModelUrl}
               modelBuffer={modelBuffer}
               modelLabel={activeModelLabel}
+              isWaitingForSource={isHydratingSource}
+              waitingMessage={`Проверка кэша IndexedDB для «${activeModelLabel}»...`}
               morphValues={activeMorphs}
               autoRotate={settings.autoRotate}
               rotationSpeed={settings.rotationSpeed}
@@ -562,22 +691,22 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
             {/* Top-left lightweight overlay badge */}
             <div className="pointer-events-none absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between gap-2">
               <span
-                className={`rounded-md px-2 py-0.5 text-[10px] font-mono border backdrop-blur-sm ${
+                className={`rounded-md px-2 py-0.5 text-[10px] font-mono border backdrop-blur-sm truncate max-w-[65%] ${
                   loadStatus.phase === 'loaded'
-                    ? 'bg-emerald-950/80 border-emerald-400/50 text-emerald-200'
-                    : loadStatus.phase === 'loading'
-                      ? 'bg-amber-950/80 border-amber-400/50 text-amber-200'
+                    ? 'bg-emerald-950/85 border-emerald-400/55 text-emerald-200'
+                    : loadStatus.phase === 'loading' || isHydratingSource
+                      ? 'bg-amber-950/85 border-amber-400/50 text-amber-200'
                       : 'bg-[#060a14]/85 border-[#d4af37]/40 text-[#f5d77f]'
                 }`}
               >
                 {loadStatus.phase === 'loaded'
-                  ? `GLB · ${loadStatus.detectedMorphKeys.length}/9 морфов`
-                  : loadStatus.phase === 'loading'
+                  ? `${activeModelLabel} · ${loadStatus.detectedMorphKeys.length}/9 морфов`
+                  : loadStatus.phase === 'loading' || isHydratingSource
                     ? 'Загрузка GLB...'
                     : '3D-фолбэк манекен'}
               </span>
 
-              <span className="rounded-md bg-[#060a14]/85 border border-slate-700/80 px-2 py-0.5 text-[10px] font-mono text-slate-200 tabular-nums">
+              <span className="rounded-md bg-[#060a14]/85 border border-slate-700/80 px-2 py-0.5 text-[10px] font-mono text-slate-200 tabular-nums shrink-0">
                 {displayWeightKg.toFixed(1)} кг · жир {displayBodyFatPct.toFixed(1)}%
               </span>
             </div>
@@ -635,31 +764,157 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
             </label>
           </div>
 
-          {/* Model status & Shape Keys map */}
-          <div className="rounded-lg bg-[#060a14]/85 border border-slate-800/90 p-3 space-y-2">
-            <p className="text-[11px] text-slate-300 leading-relaxed">{loadStatus.message}</p>
-            <div className="flex flex-wrap gap-1">
-              {AVATAR_MORPH_KEYS.map((key) => {
-                const isDetected = detectedSet.has(key);
-                return (
-                  <span
-                    key={key}
-                    className={`px-1.5 py-0.5 rounded text-[10px] font-mono border ${
-                      isDetected
-                        ? 'bg-emerald-950/60 border-emerald-500/50 text-emerald-200'
-                        : 'bg-[#080f20] border-slate-800 text-slate-400'
-                    }`}
-                    title={
-                      isDetected
-                        ? `Shape Key "${key}" найден в .glb и активен`
-                        : `Shape Key "${key}" не найден в .glb (безопасный фолбэк)`
-                    }
-                  >
-                    {isDetected ? '✓ ' : ''}
-                    {key}
+          {/* Structured Model Info, Source, Rig & Shape Keys Diagnostics */}
+          <div className="rounded-lg bg-[#060a14]/90 border border-slate-800/90 p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-800/80 pb-2">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#f5d77f]">
+                Статус 3D-модели
+              </span>
+              <span
+                className={`px-2 py-0.5 rounded text-[10px] font-mono border ${
+                  loadStatus.phase === 'loaded'
+                    ? 'bg-emerald-950/60 border-emerald-500/50 text-emerald-200'
+                    : loadStatus.phase === 'loading' || isHydratingSource
+                      ? 'bg-amber-950/60 border-amber-500/45 text-amber-200'
+                      : 'bg-slate-900 border-slate-700 text-slate-300'
+                }`}
+              >
+                {loadStatus.phase === 'loaded'
+                  ? `Активна · ${loadStatus.detectedMorphKeys.length}/${AVATAR_MORPH_KEYS.length} морфов`
+                  : loadStatus.phase === 'loading' || isHydratingSource
+                    ? 'Загрузка'
+                    : 'Фолбэк-манекен'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
+              <div className="rounded-md bg-[#080f20] border border-slate-800/80 px-2.5 py-1.5 min-w-0">
+                <div className="text-[10px] text-slate-400">Файл / путь</div>
+                <div className="font-mono text-slate-100 truncate" title={activeModelLabel}>
+                  {activeModelLabel}
+                  {activeFileSize ? (
+                    <span className="text-slate-400"> · {formatBytes(activeFileSize)}</span>
+                  ) : null}
+                </div>
+              </div>
+
+              <div className="rounded-md bg-[#080f20] border border-slate-800/80 px-2.5 py-1.5 min-w-0">
+                <div className="text-[10px] text-slate-400">Источник</div>
+                <div className="text-slate-100 truncate" title={effectiveSourceLabel}>
+                  {effectiveSourceLabel}
+                </div>
+              </div>
+
+              {loadStatus.phase === 'loaded' && (
+                <div className="sm:col-span-2 rounded-md bg-[#080f20] border border-slate-800/80 px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <span className="text-slate-300">
+                    Мешей: <strong className="font-mono text-slate-100">{loadStatus.meshCount}</strong>
+                    {loadStatus.rigName || loadStatus.boneCount > 0 ? (
+                      <>
+                        {' · '}Скелет:{' '}
+                        <strong className="font-mono text-[#f5d77f]">
+                          {loadStatus.rigName || 'Rig'}
+                        </strong>
+                        {loadStatus.boneCount > 0 ? ` (${loadStatus.boneCount} костей)` : ''}
+                      </>
+                    ) : (
+                      ' · без скелета'
+                    )}
+                    {loadStatus.hasAnimations ? ' · анимация активна' : ''}
                   </span>
-                );
-              })}
+                  {loadStatus.unweightedSkinnedConverted > 0 && (
+                    <span className="text-[10px] font-mono text-amber-300">
+                      без весов скининга → безопасный статичный рендер
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <p className="text-[11px] text-slate-300 leading-relaxed">{loadStatus.message}</p>
+
+            {/* Quick recovery buttons when in fallback state */}
+            {loadStatus.phase === 'fallback' && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                {needsSavedDriveFetch && (
+                  <button
+                    type="button"
+                    disabled={driveBusy}
+                    onClick={() => void handleDownloadSavedDriveModel()}
+                    className="btn-3d-gold min-h-[30px] px-2.5 rounded-md text-[11px] font-bold flex items-center gap-1.5"
+                  >
+                    <CloudDownload className="w-3.5 h-3.5" />
+                    <span>Скачать «{settings.driveFileName || 'yoshik_avatar.glb'}» с Диска</span>
+                  </button>
+                )}
+                {needsLocalReupload && (
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="btn-3d-gold min-h-[30px] px-2.5 rounded-md text-[11px] font-bold flex items-center gap-1.5"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>Выбрать .glb снова (кэш браузера пуст)</span>
+                  </button>
+                )}
+                {!needsLocalReupload && (
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="btn-3d-navy min-h-[30px] px-2.5 rounded-md text-[11px] text-[#f5d77f] flex items-center gap-1.5"
+                  >
+                    <Upload className="w-3 h-3" />
+                    <span>Загрузить .glb с устройства</span>
+                  </button>
+                )}
+                {cachedBufferInfo && settings.sourceType === 'asset' && (
+                  <button
+                    type="button"
+                    onClick={handleRestoreFromIdbCache}
+                    className="min-h-[30px] px-2.5 rounded-md bg-emerald-950/50 border border-emerald-500/45 text-[11px] text-emerald-200 flex items-center gap-1"
+                  >
+                    <Database className="w-3 h-3" />
+                    <span>Открыть из кэша ({cachedBufferInfo.name})</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Shape Keys Map with live influence percentages */}
+            <div className="space-y-1.5 pt-1">
+              <div className="flex items-center justify-between text-[10px] text-slate-400">
+                <span>Целевые Shape Keys ({loadStatus.detectedMorphKeys.length}/9 найдено в .glb)</span>
+                <span className="font-mono">текущее влияние</span>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {AVATAR_MORPH_KEYS.map((key) => {
+                  const isDetected = detectedSet.has(key);
+                  const pct = Math.round(activeMorphs[key] * 100);
+                  return (
+                    <span
+                      key={key}
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-mono border tabular-nums ${
+                        isDetected
+                          ? 'bg-emerald-950/60 border-emerald-500/50 text-emerald-200'
+                          : 'bg-[#080f20] border-slate-800 text-slate-400'
+                      }`}
+                      title={
+                        isDetected
+                          ? `Shape Key "${key}" найден в .glb (${pct}%)`
+                          : `Shape Key "${key}" отсутствует в .glb (безопасный фолбэк, цель ${pct}%)`
+                      }
+                    >
+                      {isDetected ? '✓ ' : ''}
+                      {key}: {pct}%
+                    </span>
+                  );
+                })}
+              </div>
+              {loadStatus.extraMorphKeys.length > 0 && (
+                <div className="text-[10px] font-mono text-slate-500">
+                  Доп. морфы в файле: {loadStatus.extraMorphKeys.join(', ')}
+                </div>
+              )}
             </div>
           </div>
         </div>
