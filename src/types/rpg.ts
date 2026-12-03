@@ -27,7 +27,8 @@ export type TabId =
   | 'trainer_food'
   | 'finance'
   | 'goals_lore'
-  | 'ai_hq';
+  | 'ai_hq'
+  | 'avatar_3d';
 
 export type AiAdvisorRole = 'scenarist' | 'copywriter' | 'assistant' | 'researcher';
 
@@ -436,6 +437,39 @@ export interface FinanceWeeklyFunnelState {
   entries: FinanceWeeklyFunnelEntry[];
 }
 
+export type Avatar3DMorphKey =
+  | 'weight_mass'
+  | 'body_fat'
+  | 'training_progress'
+  | 'muscle_chest'
+  | 'muscle_back'
+  | 'muscle_shoulders'
+  | 'muscle_arms'
+  | 'muscle_core'
+  | 'muscle_legs';
+
+export type Avatar3DSourceType = 'asset' | 'local_file' | 'drive';
+
+export type Avatar3DControlMode = 'tracker' | 'manual';
+
+export type Avatar3DMorphValues = Record<Avatar3DMorphKey, number>;
+
+export interface Avatar3DSettings {
+  sourceType: Avatar3DSourceType;
+  assetPath: string;
+  localFileName?: string;
+  localFileSize?: number;
+  driveFileId?: string;
+  driveFileName?: string;
+  autoRotate: boolean;
+  rotationSpeed: number; // 0 to 2, default 0.55
+  controlMode: Avatar3DControlMode;
+  previewWeightKg?: number;
+  previewBodyFatPct?: number;
+  manualMorphs?: Partial<Avatar3DMorphValues>;
+  updatedAt?: string;
+}
+
 export interface PlayerState {
   version: number;
   owner: {
@@ -444,6 +478,7 @@ export interface PlayerState {
     startDate: string;
     heightCm: number;
     weightKg: number;
+    bodyFatPct?: number;
     chestCm?: number;
     waistCm?: number;
     armCm?: number;
@@ -542,5 +577,6 @@ export interface PlayerState {
   deferredItems?: DeferredTaskItem[];
   mediaPermissions?: MediaPermissionsState;
   aiHqFavorites?: AiHqFavoriteItem[];
+  avatar3d?: Avatar3DSettings;
   lastSavedAt: string;
 }

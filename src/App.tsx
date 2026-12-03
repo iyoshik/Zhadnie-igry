@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Clapperboard,
@@ -16,6 +16,7 @@ import type {
   ActionOutcomeCard,
   AiHqFavoriteItem,
   AutoDifficultyResult,
+  Avatar3DSettings,
   AvatarMode,
   AvatarViewMode,
   BookItem,
@@ -144,6 +145,11 @@ import { TrainerFoodTab, type StructuredWorkoutPayload } from './components/tabs
 import { FinanceTab } from './components/tabs/FinanceTab';
 import { GoalsLoreTab } from './components/tabs/GoalsLoreTab';
 import { AiHqTab } from './components/tabs/AiHqTab';
+import { normalizeAvatar3DSettings } from './utils/avatarMorphs';
+
+const Avatar3DTab = lazy(() =>
+  import('./components/tabs/Avatar3DTab').then((m) => ({ default: m.Avatar3DTab }))
+);
 
 function formatNow(): string {
   const d = new Date();
@@ -569,6 +575,7 @@ function mergeWithBaseState(
     aiHqFavorites: Array.isArray(parsed.aiHqFavorites)
       ? (parsed.aiHqFavorites.slice(0, 50) as AiHqFavoriteItem[])
       : undefined,
+    avatar3d: normalizeAvatar3DSettings(parsed.avatar3d),
     customPillarTasks: mergedCustomPillarTasks,
     lastAutoDifficulty: {
       ...base.lastAutoDifficulty,
@@ -1393,6 +1400,44 @@ export default function App() {
     soundEngine.playClick();
     setState((prev) => ({ ...prev, avatarViewMode: viewMode, lastSavedAt: new Date().toISOString() }));
   };
+
+  const handleUpdateAvatar3DSettings = useCallback((patch: Partial<Avatar3DSettings>) => {
+    const nowIso = new Date().toISOString();
+    setState((prev) => {
+      const current = normalizeAvatar3DSettings(prev.avatar3d);
+      const merged = normalizeAvatar3DSettings({
+        ...current,
+        ...patch,
+        updatedAt: nowIso,
+      });
+      return {
+        ...prev,
+        avatar3d: merged,
+        lastSavedAt: nowIso,
+      };
+    });
+  }, []);
+
+  const handleUpdateBodyMetrics = useCallback(
+    (metrics: { weightKg?: number; bodyFatPct?: number }) => {
+      soundEngine.playClick();
+      const nowIso = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        owner: {
+          ...prev.owner,
+          ...(typeof metrics.weightKg === 'number' && Number.isFinite(metrics.weightKg)
+            ? { weightKg: Number(Math.max(45, Math.min(140, metrics.weightKg)).toFixed(1)) }
+            : {}),
+          ...(typeof metrics.bodyFatPct === 'number' && Number.isFinite(metrics.bodyFatPct)
+            ? { bodyFatPct: Number(Math.max(5, Math.min(45, metrics.bodyFatPct)).toFixed(1)) }
+            : {}),
+        },
+        lastSavedAt: nowIso,
+      }));
+    },
+    []
+  );
 
   const handleSelectActiveEquippedItem = (itemId: string) => {
     soundEngine.playClick();
@@ -4909,6 +4954,23 @@ export default function App() {
                 onRestoreLatestData={handleRestoreLatestData}
                 isRestoringData={isRestoringData}
               />
+            )}
+
+            {activeTab === 'avatar_3d' && (
+              <Suspense
+                fallback={
+                  <div className="deco-panel rounded-xl p-6 text-center text-xs text-slate-300">
+                    Загрузка модуля 3D-аватара...
+                  </div>
+                }
+              >
+                <Avatar3DTab
+                  state={state}
+                  onUpdateAvatar3DSettings={handleUpdateAvatar3DSettings}
+                  onUpdateBodyMetrics={handleUpdateBodyMetrics}
+                  onToggleGoalPreview={handleToggleGoalPreview}
+                />
+              </Suspense>
             )}
           </div>
         </div>

@@ -22,6 +22,7 @@ const IDB_LATEST_GOOD_BACKUP_KEY = 'player_state_latest_good';
 const IDB_BACKUP_STATE_KEY = 'player_state_prev_backup';
 const IDB_SCHEMA_META_KEY = 'schema_meta';
 const IDB_RECOVERY_RAW_KEY = 'recovery_raw';
+const IDB_AVATAR_GLB_BLOB_KEY = 'avatar_3d_glb_blob_v1';
 
 const EMERGENCY_MIRROR_KEY = 'greedy_games_rpg_os_emergency_mirror_v1';
 const EMERGENCY_MIRROR_MAX_CHARS = 450_000;
@@ -391,6 +392,75 @@ export async function saveCorruptRecoveryRawToIdb(raw: string): Promise<void> {
     try {
       const tx = db.transaction(IDB_STORE, 'readwrite');
       tx.objectStore(IDB_STORE).put(raw, IDB_RECOVERY_RAW_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export interface StoredAvatarGlbRecord {
+  name: string;
+  size: number;
+  updatedAt: string;
+  buffer: ArrayBuffer;
+}
+
+/**
+ * Stores the binary .glb model separately from player_state JSON so large meshes
+ * survive reloads in IndexedDB without bloating localStorage or JSON Drive sync.
+ */
+export async function saveAvatarGlbToIdb(
+  buffer: ArrayBuffer,
+  name: string
+): Promise<boolean> {
+  const db = await openAppDatabase();
+  if (!db) return false;
+  const record: StoredAvatarGlbRecord = {
+    name,
+    size: buffer.byteLength,
+    updatedAt: new Date().toISOString(),
+    buffer,
+  };
+  return new Promise<boolean>((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).put(record, IDB_AVATAR_GLB_BLOB_KEY);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+      tx.onabort = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+export async function readAvatarGlbFromIdb(): Promise<StoredAvatarGlbRecord | null> {
+  const db = await openAppDatabase();
+  if (!db) return null;
+  const raw = await readKeyFromDb(db, IDB_AVATAR_GLB_BLOB_KEY);
+  if (!raw || typeof raw !== 'object') return null;
+  const rec = raw as Partial<StoredAvatarGlbRecord>;
+  if (rec.buffer instanceof ArrayBuffer && rec.buffer.byteLength > 0) {
+    return {
+      name: typeof rec.name === 'string' && rec.name ? rec.name : 'avatar.glb',
+      size: typeof rec.size === 'number' ? rec.size : rec.buffer.byteLength,
+      updatedAt: typeof rec.updatedAt === 'string' ? rec.updatedAt : '',
+      buffer: rec.buffer,
+    };
+  }
+  return null;
+}
+
+export async function clearAvatarGlbFromIdb(): Promise<void> {
+  const db = await openAppDatabase();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).delete(IDB_AVATAR_GLB_BLOB_KEY);
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
       tx.onabort = () => resolve();

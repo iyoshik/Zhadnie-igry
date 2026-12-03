@@ -1365,6 +1365,7 @@ export function deepMergePlayerStates(
       ...primary.owner,
       name: preferNonEmptyString(primary.owner?.name, secondary.owner?.name) || 'Владимир',
       startDate: preferNonEmptyString(primary.owner?.startDate, secondary.owner?.startDate),
+      bodyFatPct: primary.owner?.bodyFatPct ?? secondary.owner?.bodyFatPct,
       chestCm: primary.owner?.chestCm ?? secondary.owner?.chestCm,
       waistCm: primary.owner?.waistCm ?? secondary.owner?.waistCm,
       armCm: primary.owner?.armCm ?? secondary.owner?.armCm,
@@ -1456,6 +1457,19 @@ export function deepMergePlayerStates(
     deferredItems: mergedDeferredItems.length > 0 ? mergedDeferredItems : undefined,
     mediaPermissions: mergedMediaPermissions,
     aiHqFavorites: mergedAiHqFavorites.length > 0 ? mergedAiHqFavorites : undefined,
+    avatar3d: (() => {
+      const a = localState.avatar3d;
+      const b = cloudState.avatar3d;
+      if (a && b) {
+        const aMs = a.updatedAt ? Date.parse(a.updatedAt) : NaN;
+        const bMs = b.updatedAt ? Date.parse(b.updatedAt) : NaN;
+        if (Number.isFinite(aMs) && Number.isFinite(bMs)) {
+          return aMs >= bMs ? a : b;
+        }
+        return primary.avatar3d ?? secondary.avatar3d;
+      }
+      return a ?? b;
+    })(),
     customPillarTasks: mergedCustomPillarTasks,
     relapseControl: {
       ...primary.relapseControl,
@@ -1661,6 +1675,51 @@ export async function downloadDriveFileText(
   );
   await ensureOkResponse(res);
   return res.text();
+}
+
+export async function listDriveGlbFiles(
+  accessToken: string,
+  options?: { query?: string; pageSize?: number }
+): Promise<DriveFileItem[]> {
+  const clauses: string[] = [
+    'trashed = false',
+    "mimeType != 'application/vnd.google-apps.folder'",
+    "(name contains '.glb' or name contains '.GLB' or mimeType = 'model/gltf-binary')",
+  ];
+  const safeQuery = options?.query?.trim();
+  if (safeQuery) {
+    clauses.push(`name contains '${escapeDriveQueryValue(safeQuery)}'`);
+  }
+  const params = new URLSearchParams({
+    q: clauses.join(' and '),
+    fields: 'files(id,name,mimeType,modifiedTime,size)',
+    orderBy: 'modifiedTime desc',
+    pageSize: String(options?.pageSize ?? 25),
+  });
+  const res = await fetch(`https://www.googleapis.com/drive/v3/files?${params.toString()}`, {
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+    },
+  });
+  await ensureOkResponse(res);
+  const data = (await res.json()) as { files?: DriveFileItem[] };
+  return Array.isArray(data.files) ? data.files : [];
+}
+
+export async function downloadDriveFileArrayBuffer(
+  accessToken: string,
+  fileId: string
+): Promise<ArrayBuffer> {
+  const res = await fetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`,
+    {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    }
+  );
+  await ensureOkResponse(res);
+  return res.arrayBuffer();
 }
 
 export async function deleteDriveFile(accessToken: string, fileId: string): Promise<void> {

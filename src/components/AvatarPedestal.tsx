@@ -5,6 +5,7 @@ import {
   Bell,
   BellOff,
   BookOpen,
+  Box,
   Brain,
   Calendar,
   CalendarPlus,
@@ -411,6 +412,7 @@ export const NAV_TABS: {
   { id: 'finance', label: 'Финансы', shortLabel: 'Финансы', icon: Wallet },
   { id: 'goals_lore', label: 'Цели и Лор', shortLabel: 'Цели', icon: Target },
   { id: 'ai_hq', label: 'AI-Штаб / Советники', shortLabel: 'AI-Штаб', icon: Sparkles },
+  { id: 'avatar_3d', label: '3D-Аватар', shortLabel: '3D-Аватар', icon: Box },
 ];
 
 export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
@@ -2493,7 +2495,7 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
                 </div>
 
                 {/* Expanded Quick Controls Row */}
-                <div className="grid grid-cols-3 gap-1.5">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                   <button
                     type="button"
                     onClick={onToggleGoalPreview}
@@ -2507,6 +2509,20 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
                   >
                     <Shield className="w-3.5 h-3.5 shrink-0" />
                     <span className="truncate">Сила 75</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onSelectTab('avatar_3d')}
+                    className={`min-h-[36px] rounded-md px-2 text-[11px] font-semibold flex items-center justify-center gap-1 transition-all ${
+                      activeTab === 'avatar_3d'
+                        ? 'bg-[#d4af37]/20 border border-[#f5d77f]/70 text-[#f5d77f]'
+                        : 'bg-[#060a14] border border-slate-700/80 text-slate-300 hover:border-[#d4af37]/60 hover:text-[#f5d77f]'
+                    }`}
+                    title="Открыть интерактивный 3D-аватар (.glb)"
+                  >
+                    <Box className="w-3.5 h-3.5 shrink-0 text-[#d4af37]" />
+                    <span className="truncate">3D-Аватар</span>
                   </button>
 
                   <button
