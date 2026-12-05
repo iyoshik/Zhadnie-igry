@@ -63,11 +63,11 @@ function getStatusBadgeClasses(status: BookStatus): string {
     case 'completed':
       return 'bg-emerald-950/60 border-emerald-400/50 text-emerald-200';
     case 'in_progress':
-      return 'bg-[#d4af37]/15 border-[#d4af37]/50 text-[#f5d77f]';
+      return 'bg-[#C88A3B]/15 border-[#C88A3B]/50 text-[#E6B566]';
     case 'summary':
-      return 'bg-sky-950/60 border-sky-400/50 text-sky-200';
+      return 'bg-[#143528] border-[#E6B566]/50 text-[#E6B566]';
     default:
-      return 'bg-slate-900/80 border-slate-700 text-slate-300';
+      return 'bg-[#0B2017]/80 border-[#5C4018] text-[#CFE2D7]';
   }
 }
 
@@ -206,18 +206,18 @@ export const ProfessionBooksTab: React.FC<ProfessionBooksTabProps> = ({
     <div className="space-y-5">
       {/* Embedded «Наставник по навыкам» Advisor */}
       <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-2.5">
-        <div className="text-sm font-bold text-[#f5d77f] flex items-center gap-2">
-          <Sparkles className="w-4 h-4 text-[#d4af37] shrink-0" />
+        <div className="text-sm font-bold text-[#E6B566] flex items-center gap-2">
+          <Sparkles className="w-4 h-4 text-[#C88A3B] shrink-0" />
           <span>Наставник по навыкам · Фокус на артефакт и коммерческую пользу</span>
         </div>
-        <p className="text-xs sm:text-sm text-slate-100 leading-relaxed">{mentor.recommendation}</p>
+        <p className="text-xs sm:text-sm text-[#F4EFE6] leading-relaxed">{mentor.recommendation}</p>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
-          <div className="rounded-lg bg-[#060a14]/80 border border-emerald-500/30 p-2.5 text-emerald-200 leading-relaxed">
+          <div className="rounded-lg bg-[#0B2017]/80 border border-emerald-500/30 p-2.5 text-emerald-200 leading-relaxed">
             <span className="font-semibold text-emerald-300">Идея артефакта сегодня: </span>
             {mentor.artifactPrompt}
           </div>
-          <div className="rounded-lg bg-[#060a14]/80 border border-slate-800 p-2.5 text-slate-300 leading-relaxed">
-            <span className="font-semibold text-sky-300">Книги и баффы: </span>
+          <div className="rounded-lg bg-[#0B2017]/80 border border-[#5C4018] p-2.5 text-[#CFE2D7] leading-relaxed">
+            <span className="font-semibold text-[#E6B566]">Книги и баффы: </span>
             {mentor.booksNote}
           </div>
         </div>
@@ -227,19 +227,19 @@ export const ProfessionBooksTab: React.FC<ProfessionBooksTabProps> = ({
       <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
-            <div className="text-xs text-slate-400 flex items-center gap-1.5">
-              <Briefcase className="w-3.5 h-3.5 text-[#d4af37]" />
+            <div className="text-xs text-[#CFE2D7]/75 flex items-center gap-1.5">
+              <Briefcase className="w-3.5 h-3.5 text-[#C88A3B]" />
               <span>Основная ветка дохода · Сумма скиллов: {totalSkillLevels}</span>
             </div>
-            <h2 className="font-display text-2xl font-bold text-[#f5d77f] mt-0.5">
+            <h2 className="font-display text-2xl font-bold text-[#E6B566] mt-0.5">
               {state.profession.title}
             </h2>
-            <p className="text-xs text-slate-300 mt-0.5">
+            <p className="text-xs text-[#CFE2D7] mt-0.5">
               {state.profession.rank} · Зачёт только по фактическим минутам и артефакту практики
             </p>
           </div>
-          <div className="rounded-lg bg-[#060a14]/80 border border-[#d4af37]/30 px-3 py-2 text-right font-mono tabular-nums">
-            <div className="text-[11px] text-slate-400 font-sans">Цель профессии</div>
+          <div className="rounded-lg bg-[#0B2017]/80 border border-[#C88A3B]/30 px-3 py-2 text-right font-mono tabular-nums">
+            <div className="text-[11px] text-[#CFE2D7]/75 font-sans">Цель профессии</div>
             <div className="text-sm font-bold text-emerald-300">$1 000 / мес</div>
           </div>
         </div>
@@ -298,7 +298,7 @@ export const ProfessionBooksTab: React.FC<ProfessionBooksTabProps> = ({
               <button
                 type="button"
                 onClick={resetDeepWorkTimer}
-                className="w-8 h-8 rounded-lg bg-[#081711] border border-[#5C4018] text-slate-300 flex items-center justify-center"
+                className="w-8 h-8 rounded-lg bg-[#081711] border border-[#5C4018] text-[#CFE2D7] flex items-center justify-center"
                 title="Сбросить таймер"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
@@ -327,29 +327,29 @@ export const ProfessionBooksTab: React.FC<ProfessionBooksTabProps> = ({
             return (
               <div
                 key={skill.id}
-                className="rounded-lg bg-[#060a14]/75 border border-slate-800 p-3.5 flex flex-col justify-between gap-3"
+                className="rounded-lg bg-[#0B2017]/75 border border-[#5C4018] p-3.5 flex flex-col justify-between gap-3"
               >
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
-                    <h3 className="text-sm font-bold text-slate-100 flex items-center gap-1.5">
-                      <Cpu className="w-4 h-4 text-[#d4af37] shrink-0" />
+                    <h3 className="text-sm font-bold text-[#F4EFE6] flex items-center gap-1.5">
+                      <Cpu className="w-4 h-4 text-[#C88A3B] shrink-0" />
                       <span>{skill.name}</span>
                     </h3>
-                    <span className="font-mono text-xs font-bold text-[#f5d77f] tabular-nums">
+                    <span className="font-mono text-xs font-bold text-[#E6B566] tabular-nums">
                       Ур. {skill.level}
                     </span>
                   </div>
-                  <p className="text-xs text-slate-400 leading-relaxed">{skill.description}</p>
+                  <p className="text-xs text-[#CFE2D7]/75 leading-relaxed">{skill.description}</p>
                   <div className="space-y-1 pt-0.5">
-                    <div className="flex justify-between text-[11px] font-mono text-slate-400 tabular-nums">
+                    <div className="flex justify-between text-[11px] font-mono text-[#CFE2D7]/75 tabular-nums">
                       <span>Прогресс навыка</span>
                       <span>
                         {skill.xp}/{skill.maxXp} XP
                       </span>
                     </div>
-                    <div className="h-2 rounded-sm bg-[#0f172a] border border-slate-700/80 overflow-hidden">
+                    <div className="h-2 rounded-sm bg-[#143528] border border-[#5C4018] overflow-hidden">
                       <div
-                        className="h-full bg-gradient-to-r from-[#b38b22] to-[#f5d77f] transition-all duration-300"
+                        className="h-full bg-gradient-to-r from-[#5C4018] to-[#E6B566] transition-all duration-300"
                         style={{ width: `${pct}%` }}
                       />
                     </div>
@@ -357,7 +357,7 @@ export const ProfessionBooksTab: React.FC<ProfessionBooksTabProps> = ({
                 </div>
 
                 {/* Proof-of-Action Practice Form */}
-                <div className="space-y-2 pt-2 border-t border-slate-800/80">
+                <div className="space-y-2 pt-2 border-t border-[#5C4018]">
                   <div className="flex items-center gap-2">
                     <input
                       type="number"
@@ -369,13 +369,13 @@ export const ProfessionBooksTab: React.FC<ProfessionBooksTabProps> = ({
                         setSkillMinutes((prev) => ({ ...prev, [skill.id]: e.target.value }))
                       }
                       placeholder="Мин"
-                      className="w-20 min-h-[40px] rounded-lg bg-[#0f172a] border border-slate-700 px-2.5 text-sm font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
+                      className="w-20 min-h-[40px] rounded-lg bg-[#143528] border border-[#5C4018] px-2.5 text-sm font-mono text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#C88A3B]"
                       aria-label={`Фактические минуты практики ${skill.name}`}
                     />
-                    <div className="flex-1 text-[11px] font-mono tabular-nums text-slate-400 leading-tight">
+                    <div className="flex-1 text-[11px] font-mono tabular-nums text-[#CFE2D7]/75 leading-tight">
                       {parsedMinutes > 0 ? (
                         <>
-                          <span className="text-[#f5d77f] font-bold">
+                          <span className="text-[#E6B566] font-bold">
                             Авто-C {autoResult.c.toFixed(1)}× ({autoResult.tierLabel})
                           </span>
                           <div>Ожидаемо: +{previewScore.finalXp} XP</div>
@@ -393,7 +393,7 @@ export const ProfessionBooksTab: React.FC<ProfessionBooksTabProps> = ({
                       setSkillProofs((prev) => ({ ...prev, [skill.id]: e.target.value }))
                     }
                     placeholder={`Что сделано / ссылка / артефакт (мин. ${MIN_PROOF_LENGTH} симв.)`}
-                    className="w-full min-h-[40px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
+                    className="w-full min-h-[40px] rounded-lg bg-[#143528] border border-[#5C4018] px-3 text-xs text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#C88A3B]"
                     aria-label={`Подтверждение практики ${skill.name}`}
                   />
 
@@ -410,7 +410,7 @@ export const ProfessionBooksTab: React.FC<ProfessionBooksTabProps> = ({
                       setSkillMinutes((prev) => ({ ...prev, [skill.id]: '' }));
                       setSkillProofs((prev) => ({ ...prev, [skill.id]: '' }));
                     }}
-                    className="btn-3d-navy w-full min-h-[42px] rounded-lg text-xs text-[#f5d77f] flex items-center justify-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed"
+                    className="btn-3d-navy w-full min-h-[42px] rounded-lg text-xs text-[#E6B566] flex items-center justify-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed"
                   >
                     <TrendingUp className="w-3.5 h-3.5" />
                     <span>
@@ -437,11 +437,11 @@ export const ProfessionBooksTab: React.FC<ProfessionBooksTabProps> = ({
       <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 className="font-display text-xl font-bold text-[#f5d77f] flex items-center gap-2">
-              <BookOpen className="w-5 h-5 text-[#d4af37]" />
+            <h3 className="font-display text-xl font-bold text-[#E6B566] flex items-center gap-2">
+              <BookOpen className="w-5 h-5 text-[#C88A3B]" />
               Книги и Статьи (Честный учёт и баффы)
             </h3>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-[#CFE2D7]/75">
               Прочитано полностью: {completedBooks}/{state.books.length}
               {summaryBooks > 0 ? ` · Конспектов: ${summaryBooks}` : ''} · Конспект даёт XP, а постоянные баффы статов открываются только после полного прочтения
             </p>
@@ -459,7 +459,7 @@ export const ProfessionBooksTab: React.FC<ProfessionBooksTabProps> = ({
         {showAddBook && (
           <form
             onSubmit={handleSubmitBook}
-            className="rounded-lg bg-[#060a14]/90 border border-[#d4af37]/35 p-3.5 space-y-3"
+            className="rounded-lg bg-[#0B2017]/90 border border-[#C88A3B]/35 p-3.5 space-y-3"
           >
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <input
@@ -467,7 +467,7 @@ export const ProfessionBooksTab: React.FC<ProfessionBooksTabProps> = ({
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder="Название книги или статьи (мин. 3 симв.)"
-                className="min-h-[42px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
+                className="min-h-[42px] rounded-lg bg-[#143528] border border-[#5C4018] px-3 text-sm text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#C88A3B]"
                 required
               />
               <input
@@ -475,7 +475,7 @@ export const ProfessionBooksTab: React.FC<ProfessionBooksTabProps> = ({
                 value={author}
                 onChange={(e) => setAuthor(e.target.value)}
                 placeholder="Автор / источник"
-                className="min-h-[42px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
+                className="min-h-[42px] rounded-lg bg-[#143528] border border-[#5C4018] px-3 text-sm text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#C88A3B]"
               />
             </div>
 
@@ -483,7 +483,7 @@ export const ProfessionBooksTab: React.FC<ProfessionBooksTabProps> = ({
               <select
                 value={kind}
                 onChange={(e) => setKind(e.target.value as 'book' | 'article')}
-                className="min-h-[42px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-xs text-slate-100"
+                className="min-h-[42px] rounded-lg bg-[#143528] border border-[#5C4018] px-3 text-xs text-[#F4EFE6]"
               >
                 <option value="book">Книга</option>
                 <option value="article">Статья / Методичка</option>
@@ -491,7 +491,7 @@ export const ProfessionBooksTab: React.FC<ProfessionBooksTabProps> = ({
               <select
                 value={statA}
                 onChange={(e) => setStatA(e.target.value as StatKey)}
-                className="min-h-[42px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-xs text-slate-100"
+                className="min-h-[42px] rounded-lg bg-[#143528] border border-[#5C4018] px-3 text-xs text-[#F4EFE6]"
               >
                 {(Object.keys(STAT_META) as StatKey[]).map((k) => (
                   <option key={k} value={k}>
@@ -502,7 +502,7 @@ export const ProfessionBooksTab: React.FC<ProfessionBooksTabProps> = ({
               <select
                 value={statB}
                 onChange={(e) => setStatB(e.target.value as StatKey)}
-                className="min-h-[42px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-xs text-slate-100"
+                className="min-h-[42px] rounded-lg bg-[#143528] border border-[#5C4018] px-3 text-xs text-[#F4EFE6]"
               >
                 {(Object.keys(STAT_META) as StatKey[]).map((k) => (
                   <option key={k} value={k}>
@@ -517,7 +517,7 @@ export const ProfessionBooksTab: React.FC<ProfessionBooksTabProps> = ({
               value={takeaway}
               onChange={(e) => setTakeaway(e.target.value)}
               placeholder={`Зачем читаю / какую задачу решает (мин. ${MIN_PROOF_LENGTH} симв.)`}
-              className="w-full min-h-[42px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
+              className="w-full min-h-[42px] rounded-lg bg-[#143528] border border-[#5C4018] px-3 text-sm text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#C88A3B]"
             />
 
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -550,7 +550,7 @@ export const ProfessionBooksTab: React.FC<ProfessionBooksTabProps> = ({
           </form>
         )}
 
-        <div className="divide-y divide-slate-800/80">
+        <div className="divide-y divide-[#5C4018]">
           {state.books.map((book) => {
             const savedStatus = resolveBookStatus(book);
             const bonusEntries = Object.entries(book.bonuses) as [StatKey, number][];
@@ -580,7 +580,7 @@ export const ProfessionBooksTab: React.FC<ProfessionBooksTabProps> = ({
               <div key={book.id} className="py-4 first:pt-1 last:pb-1 space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5">
                   <div className="min-w-0 space-y-1.5">
-                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#CFE2D7]/75">
                       <span>
                         {book.kind === 'book' ? 'Книга' : 'Статья'} · {book.author}
                       </span>
@@ -605,8 +605,8 @@ export const ProfessionBooksTab: React.FC<ProfessionBooksTabProps> = ({
                       )}
                     </div>
 
-                    <h4 className="text-sm sm:text-base font-bold text-slate-100">{book.title}</h4>
-                    <p className="text-xs text-slate-300/90 leading-relaxed">{book.takeaway}</p>
+                    <h4 className="text-sm sm:text-base font-bold text-[#F4EFE6]">{book.title}</h4>
+                    <p className="text-xs text-[#CFE2D7] leading-relaxed">{book.takeaway}</p>
 
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-mono tabular-nums pt-0.5">
                       {bonusEntries.map(([st, val]) => (
@@ -615,13 +615,13 @@ export const ProfessionBooksTab: React.FC<ProfessionBooksTabProps> = ({
                           className={
                             savedStatus === 'completed'
                               ? 'text-emerald-300 font-semibold'
-                              : 'text-slate-400'
+                              : 'text-[#CFE2D7]/75'
                           }
                         >
                           {STAT_META[st].label} +{val}
                         </span>
                       ))}
-                      <span className="font-sans text-[11px] text-slate-400">
+                      <span className="font-sans text-[11px] text-[#CFE2D7]/75">
                         {savedStatus === 'completed'
                           ? '· Бафф активен'
                           : savedStatus === 'summary'
@@ -640,7 +640,7 @@ export const ProfessionBooksTab: React.FC<ProfessionBooksTabProps> = ({
                           [book.id]: !prev[book.id],
                         }))
                       }
-                      className="btn-3d-navy min-h-[38px] px-3 rounded-lg text-xs text-slate-200 flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap"
+                      className="btn-3d-navy min-h-[38px] px-3 rounded-lg text-xs text-[#F4EFE6]/90 flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap"
                     >
                       <Edit3 className="w-3.5 h-3.5" />
                       <span>{isCompletedCollapsed ? 'Изменить статус' : 'Свернуть'}</span>
@@ -649,10 +649,10 @@ export const ProfessionBooksTab: React.FC<ProfessionBooksTabProps> = ({
                 </div>
 
                 {!isCompletedCollapsed && (
-                  <div className="rounded-lg bg-[#060a14]/75 border border-slate-800/90 p-3 space-y-3">
+                  <div className="rounded-lg bg-[#0B2017]/75 border border-[#5C4018] p-3 space-y-3">
                     {/* Explicit 4-Format / Status Selector */}
                     <div className="space-y-1.5">
-                      <div className="text-[11px] text-slate-400 font-medium">
+                      <div className="text-[11px] text-[#CFE2D7]/75 font-medium">
                         Формат / статус изучения:
                       </div>
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
@@ -668,11 +668,11 @@ export const ProfessionBooksTab: React.FC<ProfessionBooksTabProps> = ({
                                   ? statusOption === 'completed'
                                     ? 'bg-emerald-500/20 border-emerald-400/70 text-emerald-200 font-semibold'
                                     : statusOption === 'summary'
-                                      ? 'bg-sky-500/20 border-sky-400/70 text-sky-200 font-semibold'
+                                      ? 'bg-[#C88A3B]/20 border-[#E6B566]/70 text-[#E6B566] font-semibold'
                                       : statusOption === 'in_progress'
-                                        ? 'bg-[#d4af37]/20 border-[#f5d77f]/70 text-[#f5d77f] font-semibold'
-                                        : 'bg-slate-800 border-slate-500 text-slate-100 font-semibold'
-                                  : 'bg-[#0b1326]/70 border-slate-800 text-slate-400 hover:text-slate-200'
+                                        ? 'bg-[#C88A3B]/20 border-[#E6B566]/70 text-[#E6B566] font-semibold'
+                                        : 'bg-[#143528] border-[#C88A3B]/60 text-[#F4EFE6] font-semibold'
+                                  : 'bg-[#0E291E]/70 border-[#5C4018] text-[#CFE2D7]/75 hover:text-[#F4EFE6]'
                               }`}
                             >
                               {BOOK_STATUS_META[statusOption].shortLabel}
@@ -685,7 +685,7 @@ export const ProfessionBooksTab: React.FC<ProfessionBooksTabProps> = ({
                     {/* Progress Slider — strictly honest per format */}
                     {draftStatus === 'in_progress' && (
                       <div className="flex items-center gap-3">
-                        <span className="text-[11px] text-slate-400 shrink-0">
+                        <span className="text-[11px] text-[#CFE2D7]/75 shrink-0">
                           Прогресс чтения:
                         </span>
                         <input
@@ -703,15 +703,15 @@ export const ProfessionBooksTab: React.FC<ProfessionBooksTabProps> = ({
                           className="deco-slider flex-1"
                           aria-label={`Прогресс чтения ${book.title}`}
                         />
-                        <span className="font-mono text-xs text-[#f5d77f] font-bold tabular-nums w-10 text-right">
+                        <span className="font-mono text-xs text-[#E6B566] font-bold tabular-nums w-10 text-right">
                           {Math.min(95, draftPct)}%
                         </span>
                       </div>
                     )}
 
                     {draftStatus === 'summary' && (
-                      <div className="rounded-md bg-sky-950/35 border border-sky-500/30 px-2.5 py-2 text-[11px] text-sky-200 flex items-start gap-2">
-                        <FileText className="w-3.5 h-3.5 text-sky-300 shrink-0 mt-0.5" />
+                      <div className="rounded-md bg-[#143528] border border-[#C88A3B]/45 px-2.5 py-2 text-[11px] text-[#E6B566] flex items-start gap-2">
+                        <FileText className="w-3.5 h-3.5 text-[#E6B566] shrink-0 mt-0.5" />
                         <span>
                           Краткое содержание / конспект учитывается отдельно (прогресс полного текста остаётся{' '}
                           <strong className="font-mono">{draftPct}%</strong>). При сохранении вывода начисляется XP, а баффы статов откроются после полного прочтения.
@@ -723,7 +723,7 @@ export const ProfessionBooksTab: React.FC<ProfessionBooksTabProps> = ({
                     <div className="space-y-1">
                       <label
                         htmlFor={`book-takeaway-${book.id}`}
-                        className="text-[11px] text-slate-400 block"
+                        className="text-[11px] text-[#CFE2D7]/75 block"
                       >
                         Практический вывод / конспект:
                       </label>
@@ -738,12 +738,12 @@ export const ProfessionBooksTab: React.FC<ProfessionBooksTabProps> = ({
                           }))
                         }
                         placeholder={`Ключевой тезис / что внедрю на практике (мин. ${MIN_PROOF_LENGTH} симв.)`}
-                        className="w-full min-h-[40px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
+                        className="w-full min-h-[40px] rounded-lg bg-[#143528] border border-[#5C4018] px-3 text-xs text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#C88A3B]"
                       />
                     </div>
 
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="text-[11px] text-slate-400">
+                      <div className="text-[11px] text-[#CFE2D7]/75">
                         {needsTakeawayValidation && !proofCheck.valid ? (
                           <span className="text-amber-300/90 inline-flex items-center gap-1">
                             <AlertCircle className="w-3.5 h-3.5 shrink-0" />
@@ -756,13 +756,13 @@ export const ProfessionBooksTab: React.FC<ProfessionBooksTabProps> = ({
                             Зафиксирует 100%, начислит XP и активирует постоянный бафф статов
                           </span>
                         ) : draftStatus === 'summary' ? (
-                          <span className="text-sky-300">
+                          <span className="text-[#E6B566]">
                             Сохранит формат «Конспект» (без накрутки %) и начислит XP
                           </span>
                         ) : draftStatus === 'not_started' ? (
                           <span>Сбросит источник в «Не начато» (0%)</span>
                         ) : (
-                          <span className="text-[#f5d77f]">
+                          <span className="text-[#E6B566]">
                             Сохранит прогресс {draftPct}% и обновит вывод
                           </span>
                         )}
@@ -814,7 +814,7 @@ export const ProfessionBooksTab: React.FC<ProfessionBooksTabProps> = ({
                           triggerSavedNotice(book.id);
                         }}
                         className={`min-h-[40px] px-4 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed ${
-                          draftStatus === 'completed' ? 'btn-3d-gold' : 'btn-3d-navy text-[#f5d77f]'
+                          draftStatus === 'completed' ? 'btn-3d-gold' : 'btn-3d-navy text-[#E6B566]'
                         }`}
                       >
                         <CheckCircle2 className="w-4 h-4" />

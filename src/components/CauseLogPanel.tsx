@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { motion } from 'motion/react';
 import { ArrowRight, GitCommitHorizontal, ShieldAlert, Sparkles } from 'lucide-react';
 import type { PlayerState, TabId } from '../types/rpg';
 import { buildCauseLog, evaluateActiveStatusEffects } from '../utils/statusEffects';
@@ -116,20 +117,31 @@ export const CauseLogPanel: React.FC<CauseLogPanelProps> = ({ state, onNavigateT
                 { id: 'telegram', label: 'Telegram' },
                 { id: 'reversals', label: 'Откаты' },
               ] as const
-            ).map((btn) => (
-              <button
-                key={btn.id}
-                type="button"
-                onClick={() => setFilter(btn.id)}
-                className={`min-h-[30px] px-2.5 rounded-md text-[11px] font-semibold border transition-colors ${
-                  filter === btn.id
-                    ? 'bg-[#C88A3B] text-[#081711] border-[#E6B566]'
-                    : 'bg-[#081711]/80 text-[#CFE2D7] border-[#5C4018] hover:border-[#C88A3B]'
-                }`}
-              >
-                {btn.label}
-              </button>
-            ))}
+            ).map((btn) => {
+              const active = filter === btn.id;
+              return (
+                <button
+                  key={btn.id}
+                  type="button"
+                  onClick={() => setFilter(btn.id)}
+                  className={`relative min-h-[30px] px-2.5 rounded-md text-[11px] font-semibold border transition-colors ${
+                    active
+                      ? 'border-[#E6B566] text-[#081711] font-bold'
+                      : 'bg-[#143528] text-[#CFE2D7] border-[#5C4018] hover:border-[#C88A3B]'
+                  }`}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="causelog-filter-pill"
+                      className="absolute inset-0 rounded-[5px] bg-[#C88A3B]"
+                      transition={{ duration: 0.2, ease: [0.2, 0, 0, 1] }}
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span className="relative z-10">{btn.label}</span>
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -157,7 +169,7 @@ export const CauseLogPanel: React.FC<CauseLogPanelProps> = ({ state, onNavigateT
                       </span>
                     )}
                     {entry.sourceTag && (
-                      <span className="px-1.5 py-0.5 rounded bg-sky-950/60 border border-sky-500/40 text-sky-200">
+                      <span className="px-1.5 py-0.5 rounded bg-[#143528] border border-[#C88A3B]/55 text-[#E6B566]">
                         {entry.sourceTag}
                       </span>
                     )}

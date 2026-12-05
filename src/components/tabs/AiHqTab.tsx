@@ -446,11 +446,11 @@ export const AiHqTab: React.FC<AiHqTabProps> = ({
       <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
-            <h2 className="font-display text-2xl font-bold text-[#f5d77f] flex items-center gap-2">
-              <Sparkles className="w-5 h-5 text-[#d4af37] shrink-0" />
+            <h2 className="font-display text-2xl font-bold text-[#E6B566] flex items-center gap-2">
+              <Sparkles className="w-5 h-5 text-[#C88A3B] shrink-0" />
               <span>AI-Штаб / Советники</span>
             </h2>
-            <p className="text-xs text-slate-400 mt-0.5">
+            <p className="text-xs text-[#CFE2D7]/75 mt-0.5">
               Запросы уходят только по клику · XP и статы не меняются · Избранное автосохраняется с датой и временем
             </p>
           </div>
@@ -473,23 +473,23 @@ export const AiHqTab: React.FC<AiHqTabProps> = ({
                 }}
                 className={`text-left rounded-lg border px-3 py-2.5 transition-all disabled:opacity-60 ${
                   isActive
-                    ? 'bg-[#d4af37]/18 border-[#f5d77f] text-[#f5d77f] shadow-[0_0_16px_rgba(212,175,55,0.16)]'
-                    : 'bg-[#060a14]/80 border-slate-800 text-slate-300 hover:border-[#d4af37]/50 hover:text-slate-100'
+                    ? 'bg-[#C88A3B]/18 border-[#E6B566] text-[#E6B566] shadow-[0_0_16px_rgba(212,175,55,0.16)]'
+                    : 'bg-[#0B2017]/80 border-[#5C4018] text-[#CFE2D7] hover:border-[#C88A3B]/50 hover:text-[#F4EFE6]'
                 }`}
               >
                 <div className="flex items-center gap-1.5 text-xs font-bold">
                   <Icon className="w-3.5 h-3.5 shrink-0" />
                   <span>{role.title}</span>
                 </div>
-                <div className="text-[11px] text-slate-400 mt-1 leading-snug">{role.subtitle}</div>
+                <div className="text-[11px] text-[#CFE2D7]/75 mt-1 leading-snug">{role.subtitle}</div>
               </button>
             );
           })}
         </div>
 
         {/* Role Format Hint */}
-        <div className="rounded-lg bg-[#060a14]/85 border border-[#d4af37]/25 px-3 py-2.5 text-xs text-slate-300 leading-relaxed">
-          <span className="font-semibold text-[#f5d77f]">{activeRoleMeta.title}:</span>{' '}
+        <div className="rounded-lg bg-[#0B2017]/85 border border-[#C88A3B]/25 px-3 py-2.5 text-xs text-[#CFE2D7] leading-relaxed">
+          <span className="font-semibold text-[#E6B566]">{activeRoleMeta.title}:</span>{' '}
           {activeRoleMeta.formatHint}
         </div>
 
@@ -502,17 +502,17 @@ export const AiHqTab: React.FC<AiHqTabProps> = ({
             rows={5}
             maxLength={12000}
             disabled={isLoading}
-            className="w-full rounded-lg bg-[#060a14] border border-slate-700/90 focus:border-[#d4af37] focus:outline-none px-3 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 resize-y disabled:opacity-60"
+            className="w-full rounded-lg bg-[#0B2017] border border-[#5C4018] focus:border-[#C88A3B] focus:outline-none px-3 py-2.5 text-sm text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 resize-y disabled:opacity-60"
           />
 
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
+            <label className="inline-flex items-center gap-2 text-xs text-[#CFE2D7] cursor-pointer select-none">
               <input
                 type="checkbox"
                 checked={includeDaySummary}
                 onChange={(e) => setIncludeDaySummary(e.target.checked)}
                 disabled={isLoading}
-                className="accent-[#d4af37] w-4 h-4 rounded"
+                className="accent-[#C88A3B] w-4 h-4 rounded"
               />
               <span>Подставить краткую сводку дня (read-only)</span>
             </label>
@@ -522,7 +522,7 @@ export const AiHqTab: React.FC<AiHqTabProps> = ({
                 <button
                   type="button"
                   onClick={handleCancelRequest}
-                  className="btn-3d-navy min-h-[38px] px-3 rounded-lg text-xs text-slate-200 flex items-center gap-1.5"
+                  className="btn-3d-navy min-h-[38px] px-3 rounded-lg text-xs text-[#F4EFE6]/90 flex items-center gap-1.5"
                 >
                   <X className="w-3.5 h-3.5" />
                   <span>Отменить</span>
@@ -562,14 +562,14 @@ export const AiHqTab: React.FC<AiHqTabProps> = ({
 
       {/* Advisor Output (ephemeral local state only — never persisted) */}
       {result && resultRoleMeta && (
-        <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-3 border-[#d4af37]/45">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
+        <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-3 border-[#C88A3B]/45">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#5C4018] pb-2.5">
             <div className="flex items-center gap-2 text-xs">
-              <span className="font-display text-base font-bold text-[#f5d77f]">
+              <span className="font-display text-base font-bold text-[#E6B566]">
                 Ответ: {resultRoleMeta.title}
               </span>
               {result.generatedAt && (
-                <span className="font-mono text-[11px] text-slate-400">
+                <span className="font-mono text-[11px] text-[#CFE2D7]/75">
                   · {formatGeneratedAt(result.generatedAt)}
                 </span>
               )}
@@ -595,7 +595,7 @@ export const AiHqTab: React.FC<AiHqTabProps> = ({
               <button
                 type="button"
                 onClick={() => void handleCopyResult()}
-                className="btn-3d-navy min-h-[34px] px-2.5 rounded-md text-xs text-slate-200 flex items-center gap-1.5"
+                className="btn-3d-navy min-h-[34px] px-2.5 rounded-md text-xs text-[#F4EFE6]/90 flex items-center gap-1.5"
               >
                 {copied ? (
                   <>
@@ -604,7 +604,7 @@ export const AiHqTab: React.FC<AiHqTabProps> = ({
                   </>
                 ) : (
                   <>
-                    <Copy className="w-3.5 h-3.5 text-[#d4af37]" />
+                    <Copy className="w-3.5 h-3.5 text-[#C88A3B]" />
                     <span>Копировать текст</span>
                   </>
                 )}
@@ -613,7 +613,7 @@ export const AiHqTab: React.FC<AiHqTabProps> = ({
               <button
                 type="button"
                 onClick={handleDownloadMd}
-                className="btn-3d-navy min-h-[34px] px-2.5 rounded-md text-xs text-[#f5d77f] flex items-center gap-1.5"
+                className="btn-3d-navy min-h-[34px] px-2.5 rounded-md text-xs text-[#E6B566] flex items-center gap-1.5"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>Скачать .md</span>
@@ -622,7 +622,7 @@ export const AiHqTab: React.FC<AiHqTabProps> = ({
               <button
                 type="button"
                 onClick={handleClear}
-                className="btn-3d-navy min-h-[34px] px-2.5 rounded-md text-xs text-slate-300 hover:text-rose-300 flex items-center gap-1.5"
+                className="btn-3d-navy min-h-[34px] px-2.5 rounded-md text-xs text-[#CFE2D7] hover:text-rose-300 flex items-center gap-1.5"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>Очистить</span>
@@ -630,11 +630,11 @@ export const AiHqTab: React.FC<AiHqTabProps> = ({
             </div>
           </div>
 
-          <div className="rounded-lg bg-[#060a14]/90 border border-slate-800 p-3.5 text-xs sm:text-sm text-slate-200 whitespace-pre-wrap leading-relaxed font-sans select-text">
+          <div className="rounded-lg bg-[#0B2017]/90 border border-[#5C4018] p-3.5 text-xs sm:text-sm text-[#F4EFE6]/90 whitespace-pre-wrap leading-relaxed font-sans select-text">
             {result.text}
           </div>
 
-          <p className="text-[11px] text-slate-500">
+          <p className="text-[11px] text-[#CFE2D7]/60">
             Текущий ответ хранится в памяти вкладки; нажмите «В избранное», чтобы сохранить его с датой и временем в IndexedDB и Google Диск.
           </p>
         </div>
@@ -642,10 +642,10 @@ export const AiHqTab: React.FC<AiHqTabProps> = ({
 
       {/* Saved Favorites with Local Date & Timestamp (persisted in IndexedDB + Google Drive) */}
       {favorites.length > 0 && (
-        <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-3 border-[#d4af37]/35">
+        <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-3 border-[#C88A3B]/35">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-sm font-bold text-[#f5d77f]">
-              <Star className="w-4 h-4 text-[#d4af37]" />
+            <div className="flex items-center gap-2 text-sm font-bold text-[#E6B566]">
+              <Star className="w-4 h-4 text-[#C88A3B]" />
               <span>Избранное AI-Штаба ({favorites.length})</span>
             </div>
             <span className="text-[10px] font-mono text-emerald-300/80">
@@ -659,18 +659,18 @@ export const AiHqTab: React.FC<AiHqTabProps> = ({
               return (
                 <div
                   key={fav.id}
-                  className="rounded-lg bg-[#060a14]/85 border border-slate-800 p-3 space-y-2"
+                  className="rounded-lg bg-[#0B2017]/85 border border-[#5C4018] p-3 space-y-2"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                        <span className="font-semibold text-[#f5d77f]">{roleMeta.title}</span>
-                        <span className="font-mono text-[10px] text-slate-400">
+                        <span className="font-semibold text-[#E6B566]">{roleMeta.title}</span>
+                        <span className="font-mono text-[10px] text-[#CFE2D7]/75">
                           · {fav.isoDate} ({formatDateTimeStamp(fav.recordedAt)})
                         </span>
                       </div>
                       {fav.promptPreview && (
-                        <div className="text-[11px] text-slate-400 truncate mt-0.5">
+                        <div className="text-[11px] text-[#CFE2D7]/75 truncate mt-0.5">
                           {fav.promptPreview}
                         </div>
                       )}
@@ -690,26 +690,26 @@ export const AiHqTab: React.FC<AiHqTabProps> = ({
                           });
                           setSavedCurrentToFav(true);
                         }}
-                        className="btn-3d-navy min-h-[30px] px-2 rounded-md text-[11px] text-[#f5d77f]"
+                        className="btn-3d-navy min-h-[30px] px-2 rounded-md text-[11px] text-[#E6B566]"
                       >
                         Открыть
                       </button>
                       <button
                         type="button"
                         onClick={() => void handleCopyFavorite(fav)}
-                        className="btn-3d-navy min-h-[30px] px-2 rounded-md text-[11px] text-slate-200 flex items-center gap-1"
+                        className="btn-3d-navy min-h-[30px] px-2 rounded-md text-[11px] text-[#F4EFE6]/90 flex items-center gap-1"
                       >
                         {copiedFavId === fav.id ? (
                           <Check className="w-3 h-3 text-emerald-300" />
                         ) : (
-                          <Copy className="w-3 h-3 text-[#d4af37]" />
+                          <Copy className="w-3 h-3 text-[#C88A3B]" />
                         )}
                       </button>
                       {onRemoveFavorite && (
                         <button
                           type="button"
                           onClick={() => onRemoveFavorite(fav.id)}
-                          className="min-w-[30px] min-h-[30px] rounded-md bg-slate-900 hover:bg-rose-950/60 text-slate-400 hover:text-rose-300 flex items-center justify-center"
+                          className="min-w-[30px] min-h-[30px] rounded-md bg-[#0B2017] hover:bg-rose-950/60 text-[#CFE2D7]/75 hover:text-rose-300 flex items-center justify-center"
                           aria-label="Удалить из избранного"
                         >
                           <Trash2 className="w-3.5 h-3.5" />

@@ -81,7 +81,9 @@ import {
   resolveQuestImportance,
   TASK_IMPORTANCE_META,
 } from '../../utils/habitsAndBlindSpots';
+import { motion } from 'motion/react';
 import { soundEngine } from '../../utils/sound';
+import { DayPillarsSection, type DayPillarsSectionProps } from '../DayPillarsSection';
 import { QuickActionsPanel, type QuickActionSubmitPayload } from '../QuickActionsPanel';
 
 export interface QuestExecutionPayload {
@@ -93,7 +95,7 @@ export interface QuestExecutionPayload {
   strengthReps?: number;
 }
 
-interface DaySeasonTabProps {
+interface DaySeasonTabProps extends Omit<DayPillarsSectionProps, 'state'> {
   state: PlayerState;
   onCompleteQuest: (payload: QuestExecutionPayload, coords: { x: number; y: number }) => void;
   onLogQuickAction: (payload: QuickActionSubmitPayload, coords: { x: number; y: number }) => void;
@@ -180,6 +182,15 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
   onAddCustomQuest,
   onAddThought,
   onToggleBlackoutMode,
+  onToggleMorale,
+  onLogPillarToggle,
+  onToggleMainStep,
+  onCompleteBlackoutAction,
+  onUpdateCustomPillarTasks,
+  onSaveMainStepText,
+  onCyclePillarVariant,
+  onTogglePillarMicroMode,
+  onSavePillarArtifact,
   onAdvanceDay,
   onLogRelapse,
   onAdvanceRecoveryQuestStep,
@@ -792,6 +803,21 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
 
   return (
     <div className="space-y-5">
+      {/* Stitch html 6.html Top Cascade + Block 1: 4 Столпа дня + Главный шаг дня */}
+      <DayPillarsSection
+        state={state}
+        onToggleBlackoutMode={onToggleBlackoutMode}
+        onToggleMorale={onToggleMorale}
+        onLogPillarToggle={onLogPillarToggle}
+        onToggleMainStep={onToggleMainStep}
+        onCompleteBlackoutAction={onCompleteBlackoutAction}
+        onUpdateCustomPillarTasks={onUpdateCustomPillarTasks}
+        onSaveMainStepText={onSaveMainStepText}
+        onCyclePillarVariant={onCyclePillarVariant}
+        onTogglePillarMicroMode={onTogglePillarMicroMode}
+        onSavePillarArtifact={onSavePillarArtifact}
+      />
+
       {/* Transparent Formula + Honest Point A Context Card */}
       <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -802,8 +828,8 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
               className="w-8 h-8 rounded-full border border-[#C88A3B] object-cover bg-[#0B2017] shrink-0"
             />
             <div className="min-w-0">
-              <h2 className="font-display text-2xl font-bold text-[#f5d77f]">День и Сезон</h2>
-              <p className="text-xs text-slate-400">
+              <h2 className="font-display text-2xl font-bold text-[#E6B566]">День и Сезон</h2>
+              <p className="text-xs text-[#CFE2D7]/75">
                 Proof-of-Action (прогресс только по факту и выводу) · Старт {state.owner.startDate}
               </p>
               <p className="text-[10px] font-mono text-emerald-300/80 mt-0.5">
@@ -854,12 +880,12 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
               }}
               className={`btn-3d-navy rounded-lg px-3 min-h-[40px] text-xs flex items-center gap-1.5 ${
                 todayLocalKey > state.lastActiveDate
-                  ? 'text-[#f5d77f] border-[#d4af37]/60'
-                  : 'text-slate-300'
+                  ? 'text-[#E6B566] border-[#C88A3B]/60'
+                  : 'text-[#CFE2D7]'
               }`}
               title="Календарный переход на новый день (открывается после 00:00, без обхода анти-фарма)"
             >
-              <RotateCcw className="w-3.5 h-3.5 text-[#d4af37]" />
+              <RotateCcw className="w-3.5 h-3.5 text-[#C88A3B]" />
               <span>
                 {todayLocalKey > state.lastActiveDate
                   ? 'Открыть новый день'
@@ -888,10 +914,10 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
         )}
 
         {/* Honest Personal Reality Context & 7-Factor Formula Strip */}
-        <div className="rounded-lg bg-[#060a14]/75 border border-slate-800 px-3.5 py-2.5 text-xs text-slate-300 leading-relaxed space-y-1">
-          <div className="text-[#f5d77f] font-semibold">Контекст Точки А и приоритеты дня</div>
+        <div className="rounded-lg bg-[#0B2017]/75 border border-[#5C4018] px-3.5 py-2.5 text-xs text-[#CFE2D7] leading-relaxed space-y-1">
+          <div className="text-[#E6B566] font-semibold">Контекст Точки А и приоритеты дня</div>
           <p>{state.personalProfile.pointASummary}</p>
-          <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-400 pt-0.5">
+          <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-[#CFE2D7]/75 pt-0.5">
             {state.personalProfile.priorities.slice(0, 3).map((pr, idx) => (
               <span key={idx}>
                 {idx + 1}. {pr}
@@ -901,42 +927,42 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
         </div>
 
         {/* Read-only Transparent 7-Factor Score Formula Strip */}
-        <div className="rounded-lg bg-[#060a14]/85 border border-[#d4af37]/30 p-3.5 space-y-3">
-          <div className="flex items-center gap-2 text-xs font-semibold text-[#f5d77f]">
+        <div className="rounded-lg bg-[#0B2017]/85 border border-[#C88A3B]/30 p-3.5 space-y-3">
+          <div className="flex items-center gap-2 text-xs font-semibold text-[#E6B566]">
             <ShieldCheck className="w-4 h-4 shrink-0" />
             <span>Причинно-следственная математика (7 факторов, без пустых кликов)</span>
           </div>
 
-          <div className="rounded-md bg-[#0f172a]/85 border border-slate-800 px-3 py-2.5 font-mono text-xs text-slate-100 tabular-nums leading-relaxed space-y-1">
+          <div className="rounded-md bg-[#143528]/85 border border-[#5C4018] px-3 py-2.5 font-mono text-xs text-[#F4EFE6] tabular-nums leading-relaxed space-y-1">
             <div>
               Последний факт:{' '}
               <strong className="text-white">{state.lastAutoDifficulty.factSummary}</strong> → Авто-C:{' '}
-              <strong className="text-[#f5d77f]">
+              <strong className="text-[#E6B566]">
                 {state.lastAutoDifficulty.c.toFixed(1)}× ({state.lastAutoDifficulty.tierLabel})
               </strong>
             </div>
-            <div className="text-[11px] text-slate-300">
+            <div className="text-[11px] text-[#CFE2D7]">
               Сон:{' '}
               <strong className={sleepInfo.isDebuff ? 'text-rose-400' : 'text-emerald-400'}>
                 {sleepInfo.multiplier.toFixed(2)}×
               </strong>{' '}
-              · Мораль: <strong className="text-[#f5d77f]">{moraleMult.toFixed(2)}×</strong> · Серия:{' '}
+              · Мораль: <strong className="text-[#E6B566]">{moraleMult.toFixed(2)}×</strong> · Серия:{' '}
               <strong className="text-emerald-300">{streakMult.toFixed(2)}×</strong> · Срыв:{' '}
               <strong className={relapseInfo.isDebuff ? 'text-rose-400' : 'text-emerald-300'}>
                 {relapseInfo.multiplier.toFixed(2)}×
               </strong>{' '}
               · Контур:{' '}
-              <strong className="text-sky-300">
+              <strong className="text-[#E6B566]">
                 {systemCascade.contourLabel} (HP {systemCascade.effectiveHp} · Mana {systemCascade.effectiveMana} · Дух {systemCascade.effectiveSpirit})
               </strong>
             </div>
             {state.lastAutoDifficulty.formulaText && (
-              <div className="text-[11px] text-slate-400 pt-0.5 border-t border-slate-800/80">
+              <div className="text-[11px] text-[#CFE2D7]/75 pt-0.5 border-t border-[#5C4018]">
                 {state.lastAutoDifficulty.formulaText}
               </div>
             )}
             {(systemCascade.activePenalties.length > 0 || systemCascade.activeBonuses.length > 0) && (
-              <div className="flex flex-wrap gap-1.5 pt-1 border-t border-slate-800/80 text-[10px]">
+              <div className="flex flex-wrap gap-1.5 pt-1 border-t border-[#5C4018] text-[10px]">
                 {systemCascade.activePenalties.map((pen) => (
                   <span
                     key={pen}
@@ -958,17 +984,17 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
           </div>
 
           {/* Rules legend */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-[11px] text-slate-400 leading-relaxed pt-0.5">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-[11px] text-[#CFE2D7]/75 leading-relaxed pt-0.5">
             <div>
-              <span className="text-slate-200 font-semibold">Ходьба (DEC-8 сумма/день):</span>{' '}
+              <span className="text-[#F4EFE6]/90 font-semibold">Ходьба (DEC-8 сумма/день):</span>{' '}
               &lt;20м = 0.8× · 20–49м = 1.0× · 50–89м = 1.5× · 90+м = 2.0×
             </div>
             <div>
-              <span className="text-slate-200 font-semibold">Фокус / Учёба / English:</span>{' '}
+              <span className="text-[#F4EFE6]/90 font-semibold">Фокус / Учёба / English:</span>{' '}
               &lt;20м = 0.8× · 20–44м = 1.0× · 45–89м = 1.5× · 90+м = 2.0×
             </div>
             <div>
-              <span className="text-slate-200 font-semibold">Силовые (от личной базы):</span>{' '}
+              <span className="text-[#F4EFE6]/90 font-semibold">Силовые (от личной базы):</span>{' '}
               &lt;70% = 0.8× · 70–105% = 1.0× · 106–135% = 1.5× · &gt;135% / рекорд = 2.0×
             </div>
           </div>
@@ -979,10 +1005,10 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
       <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 className="font-display text-xl font-bold text-[#f5d77f]">
+            <h3 className="font-display text-xl font-bold text-[#E6B566]">
               Центр задач и внимания дня
             </h3>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-[#CFE2D7]/75">
               Квесты, ходьба DEC-8, привычки 21д, хвосты/слепые зоны и быстрые факты сгруппированы без потерь
             </p>
           </div>
@@ -1006,38 +1032,52 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                   label: 'Быстрые факты',
                 },
               ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={taskHubTab === tab.id}
-                onClick={() => setTaskHubTab(tab.id)}
-                className={`min-h-[34px] px-2.5 rounded-lg text-xs font-semibold border transition-colors ${
-                  taskHubTab === tab.id
-                    ? 'bg-[#d4af37]/20 border-[#f5d77f] text-[#f5d77f]'
-                    : 'bg-[#060a14]/80 border-slate-700 text-slate-300 hover:border-slate-500'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
+            ).map((tab) => {
+              const isSelected = taskHubTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  onClick={() => {
+                    soundEngine.playClick();
+                    setTaskHubTab(tab.id);
+                  }}
+                  className={`relative min-h-[34px] px-2.5 rounded-lg text-xs font-semibold border transition-colors ${
+                    isSelected
+                      ? 'border-[#E6B566] text-[#081711] font-bold'
+                      : 'bg-[#143528] border-[#5C4018] text-[#CFE2D7] hover:border-[#C88A3B]'
+                  }`}
+                >
+                  {isSelected && (
+                    <motion.span
+                      layoutId="day-taskhub-pill"
+                      className="absolute inset-0 rounded-[7px] bg-[#C88A3B]"
+                      transition={{ duration: 0.2, ease: [0.2, 0, 0, 1] }}
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span className="relative z-10">{tab.label}</span>
+                </button>
+              );
+            })}
           </div>
         </div>
 
         {/* Sub-view: Habits 21d */}
         {taskHubTab === 'habits' && (
-          <div className="rounded-lg bg-[#060a14]/85 border border-[#d4af37]/30 p-3 space-y-2.5">
+          <div className="rounded-lg bg-[#0B2017]/85 border border-[#C88A3B]/30 p-3 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-xs font-semibold text-[#f5d77f] flex items-center gap-1.5">
-                <Flame className="w-4 h-4 text-[#d4af37] shrink-0" />
+              <div className="text-xs font-semibold text-[#E6B566] flex items-center gap-1.5">
+                <Flame className="w-4 h-4 text-[#C88A3B] shrink-0" />
                 <span>Привычки цикла (21д · текущая неделя 7 ячеек)</span>
               </div>
               {onSelectTab && (
                 <button
                   type="button"
                   onClick={() => onSelectTab('habits_streaks')}
-                  className="text-[11px] text-sky-300 hover:text-sky-200 flex items-center gap-1 font-medium"
+                  className="text-[11px] text-[#E6B566] hover:text-[#F4EFE6] flex items-center gap-1 font-medium"
                 >
                   <span>Все привычки и связки</span>
                   <ArrowRight className="w-3 h-3" />
@@ -1046,7 +1086,7 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
             </div>
 
             {activeCycleHabits.length === 0 ? (
-              <div className="text-xs text-slate-400">
+              <div className="text-xs text-[#CFE2D7]/75">
                 Активных привычек пока нет — добавьте их во вкладке «Привычки и стрики».
               </div>
             ) : (
@@ -1062,15 +1102,15 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                           ? 'bg-emerald-950/25 border-emerald-500/45'
                           : m.slipped
                             ? 'bg-amber-950/20 border-amber-500/45'
-                            : 'bg-[#080f20]/90 border-slate-800'
+                            : 'bg-[#0E291E]/90 border-[#5C4018]'
                       }`}
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
-                          <div className="text-xs font-semibold text-slate-100 leading-snug truncate">
+                          <div className="text-xs font-semibold text-[#F4EFE6] leading-snug truncate">
                             {habit.title}
                           </div>
-                          <div className="text-[10px] font-mono text-slate-400 tabular-nums">
+                          <div className="text-[10px] font-mono text-[#CFE2D7]/75 tabular-nums">
                             Нед.{m.currentWeekNumber}: {m.currentWeekFilled}/7 · {m.totalCycleDays}/21 · Стрик {m.currentStreak}д
                           </div>
                         </div>
@@ -1094,10 +1134,10 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                             key={cell.dayNumber}
                             className={`h-4 rounded-sm flex items-center justify-center font-mono text-[9px] font-bold border ${
                               cell.filled
-                                ? 'bg-emerald-500/80 border-emerald-300 text-[#060a14]'
+                                ? 'bg-emerald-500/80 border-emerald-300 text-[#0B2017]'
                                 : cell.isNextSlot
-                                  ? 'bg-[#d4af37]/15 border-[#f5d77f]/75 text-[#f5d77f]'
-                                  : 'bg-[#04070f] border-slate-800 text-slate-500'
+                                  ? 'bg-[#C88A3B]/15 border-[#E6B566]/75 text-[#E6B566]'
+                                  : 'bg-[#081711] border-[#5C4018] text-[#CFE2D7]/60'
                             }`}
                           >
                             {cell.filled ? '✓' : cell.dayInWeek}
@@ -1125,7 +1165,7 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                   {blindSpotsReport.missedItems.map((item) => (
                     <div
                       key={item.id}
-                      className="rounded-md bg-[#060a14]/80 border border-slate-800/90 px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                      className="rounded-md bg-[#0B2017]/80 border border-[#5C4018] px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs"
                     >
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-1.5">
@@ -1138,15 +1178,15 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                           >
                             {item.urgency === 'must_today' ? 'Обязательно сегодня' : 'Со вчера'}
                           </span>
-                          <span className="font-semibold text-slate-100">{item.title}</span>
+                          <span className="font-semibold text-[#F4EFE6]">{item.title}</span>
                         </div>
-                        <div className="text-[11px] text-slate-400 leading-snug mt-0.5">{item.detail}</div>
+                        <div className="text-[11px] text-[#CFE2D7]/75 leading-snug mt-0.5">{item.detail}</div>
                       </div>
                       {item.actionTab && onSelectTab && (
                         <button
                           type="button"
                           onClick={() => onSelectTab(item.actionTab!)}
-                          className="btn-3d-navy min-h-[28px] px-2.5 rounded text-[10px] text-[#f5d77f] flex items-center gap-1 whitespace-nowrap shrink-0"
+                          className="btn-3d-navy min-h-[28px] px-2.5 rounded text-[10px] text-[#E6B566] flex items-center gap-1 whitespace-nowrap shrink-0"
                         >
                           <span>{item.actionTabLabel ?? 'Открыть'}</span>
                           <ArrowRight className="w-3 h-3" />
@@ -1158,9 +1198,9 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
               </div>
             )}
 
-            <div className="rounded-lg bg-[#060a14]/85 border border-sky-500/30 p-3.5 space-y-3">
+            <div className="rounded-lg bg-[#0B2017]/85 border border-[#C88A3B]/45 p-3.5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-xs font-semibold text-sky-300 flex items-center gap-1.5">
+                <div className="text-xs font-semibold text-[#E6B566] flex items-center gap-1.5">
                   <Eye className="w-4 h-4 shrink-0" />
                   <span>Слепые зоны, перекосы веток и торможение (по фактам за 7д)</span>
                 </div>
@@ -1195,18 +1235,18 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                         key={spot.id}
                         className={`rounded-lg border p-2.5 space-y-2 text-xs ${
                           spot.deferredReason
-                            ? 'bg-slate-900/60 border-slate-700/80 opacity-85'
+                            ? 'bg-[#143528]/70 border-[#5C4018] opacity-85'
                             : spot.severity === 'high'
                               ? 'bg-rose-950/25 border-rose-500/45'
-                              : 'bg-[#080f20]/90 border-amber-500/35'
+                              : 'bg-[#0E291E]/90 border-amber-500/35'
                         }`}
                       >
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div className="min-w-0 flex-1 space-y-0.5">
-                            <div className="font-semibold text-slate-100">{spot.title}</div>
-                            <div className="text-[11px] text-slate-400 leading-snug">{spot.detail}</div>
+                            <div className="font-semibold text-[#F4EFE6]">{spot.title}</div>
+                            <div className="text-[11px] text-[#CFE2D7]/75 leading-snug">{spot.detail}</div>
                             {spot.deferredReason && (
-                              <div className="text-[11px] text-sky-300 flex items-center gap-1 pt-0.5">
+                              <div className="text-[11px] text-[#E6B566] flex items-center gap-1 pt-0.5">
                                 <Clock className="w-3 h-3 shrink-0" />
                                 <span>Честно перенесено сегодня: «{spot.deferredReason}»</span>
                               </div>
@@ -1218,7 +1258,7 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                               onClick={() =>
                                 setExpandedMicroSpotId((prev) => (prev === spot.id ? null : spot.id))
                               }
-                              className="min-h-[28px] px-2 rounded border border-sky-500/45 bg-sky-950/45 text-[10px] text-sky-200 hover:border-sky-300"
+                              className="min-h-[28px] px-2 rounded border border-[#C88A3B]/60 bg-[#143528] text-[10px] text-[#E6B566] hover:border-[#E6B566]"
                             >
                               {isMicroOpen ? 'Скрыть шаг' : 'Микро-шаг'}
                             </button>
@@ -1240,7 +1280,7 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                                   );
                                   setDeferReasonDraft('');
                                 }}
-                                className="min-h-[28px] px-2 rounded border border-slate-700 bg-[#060a14] text-[10px] text-slate-300 hover:text-amber-200"
+                                className="min-h-[28px] px-2 rounded border border-[#5C4018] bg-[#0B2017] text-[10px] text-[#CFE2D7] hover:text-amber-200"
                               >
                                 Перенести честно
                               </button>
@@ -1249,20 +1289,20 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                         </div>
 
                         {isMicroOpen && (
-                          <div className="rounded bg-sky-950/35 border border-sky-500/35 px-2.5 py-1.5 text-[11px] text-sky-100">
-                            <span className="font-semibold text-sky-300">Посильный микро-шаг: </span>
+                          <div className="rounded bg-[#143528] border border-[#C88A3B]/50 px-2.5 py-1.5 text-[11px] text-[#F4EFE6]">
+                            <span className="font-semibold text-[#E6B566]">Посильный микро-шаг: </span>
                             {spot.microStepSuggestion}
                           </div>
                         )}
 
                         {isDeferring && (
-                          <div className="flex flex-col sm:flex-row gap-1.5 pt-1 border-t border-slate-800">
+                          <div className="flex flex-col sm:flex-row gap-1.5 pt-1 border-t border-[#5C4018]">
                             <input
                               type="text"
                               value={deferReasonDraft}
                               onChange={(e) => setDeferReasonDraft(e.target.value)}
                               placeholder="Честная причина переноса (напр.: блэкаут / срочный клиент / недосып)"
-                              className="flex-1 min-h-[32px] rounded bg-[#04070f] border border-amber-500/50 px-2.5 text-[11px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-300"
+                              className="flex-1 min-h-[32px] rounded bg-[#081711] border border-amber-500/50 px-2.5 text-[11px] text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-amber-300"
                             />
                             <button
                               type="button"
@@ -1301,18 +1341,18 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
         {taskHubTab === 'quests' && (
           <div className="space-y-4">
             {/* DEC-8 Daily Walking Accumulator Bar (Proof-of-Action required) */}
-            <div className="rounded-lg bg-[#060a14]/75 border border-emerald-500/25 p-3.5 space-y-2.5">
+            <div className="rounded-lg bg-[#0B2017]/75 border border-emerald-500/25 p-3.5 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="text-xs font-semibold text-emerald-300 flex items-center gap-1.5">
                   <Footprints className="w-4 h-4 shrink-0" />
                   <span>Сумматор ходьбы за день (DEC-8)</span>
                 </div>
-                <div className="text-xs font-mono text-slate-300 tabular-nums">
+                <div className="text-xs font-mono text-[#CFE2D7] tabular-nums">
                   Сегодня: <strong className="text-white">{walkingTotalToday} мин</strong>
                   {walkingParsedMinutes > 0 && (
                     <>
                       {' '}→ <strong className="text-emerald-300">{walkingPreviewTotal} мин</strong> (Авто-C{' '}
-                      <strong className="text-[#f5d77f]">{walkingAutoPreview.c.toFixed(1)}×</strong>)
+                      <strong className="text-[#E6B566]">{walkingAutoPreview.c.toFixed(1)}×</strong>)
                     </>
                   )}
                 </div>
@@ -1327,17 +1367,17 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                     value={walkInputMinutes}
                     onChange={(e) => setWalkInputMinutes(e.target.value)}
                     placeholder="мин"
-                    className="w-20 min-h-[40px] rounded-lg bg-[#0f172a] border border-slate-700 px-2.5 text-sm font-mono text-slate-100 text-center placeholder:text-slate-500"
+                    className="w-20 min-h-[40px] rounded-lg bg-[#143528] border border-[#5C4018] px-2.5 text-sm font-mono text-[#F4EFE6] text-center placeholder:text-[#CFE2D7]/55"
                     aria-label="Фактические минуты ходьбы"
                   />
-                  <span className="text-xs text-slate-400">мин</span>
+                  <span className="text-xs text-[#CFE2D7]/75">мин</span>
                 </div>
                 <input
                   type="text"
                   value={walkProofText}
                   onChange={(e) => setWalkProofText(e.target.value)}
                   placeholder="Факт: маршрут, куда дошёл, самочувствие (мин. 12 симв.)"
-                  className="flex-1 min-h-[40px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-400"
+                  className="flex-1 min-h-[40px] rounded-lg bg-[#143528] border border-[#5C4018] px-3 text-xs text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-emerald-400"
                   aria-label="Подтверждение факта ходьбы"
                 />
                 <button
@@ -1365,7 +1405,7 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
               )}
             </div>
 
-            <div className="text-[11px] text-slate-400">
+            <div className="text-[11px] text-[#CFE2D7]/75">
               Активные квесты ниже: зачёт открывается после ввода ненулевого факта и вывода (≥ {MIN_PROOF_LENGTH} симв.).
             </div>
           </div>
@@ -1380,7 +1420,7 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
       >
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h3 className="font-display text-xl font-bold text-[#f5d77f] flex items-center gap-2">
+            <h3 className="font-display text-xl font-bold text-[#E6B566] flex items-center gap-2">
               {relapseInfo.isDebuff ? (
                 <ShieldAlert className="w-5 h-5 text-rose-400 shrink-0" />
               ) : (
@@ -1388,19 +1428,19 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
               )}
               Анти-срыв и контроль фокуса
             </h3>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-[#CFE2D7]/75">
               Честный учёт откатов без стирания накопленного XP и истории · Возврат в строй через факт
             </p>
           </div>
 
-          <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#060a14] border border-slate-800 shrink-0">
+          <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#0B2017] border border-[#5C4018] shrink-0">
             <button
               type="button"
               onClick={() => setAntiRelapseTab('recovery')}
               className={`min-h-[38px] px-3 rounded-md text-xs font-semibold whitespace-nowrap transition-colors ${
                 antiRelapseTab === 'recovery'
-                  ? 'bg-[#d4af37] text-[#060a14]'
-                  : 'text-slate-300 hover:text-[#f5d77f]'
+                  ? 'bg-[#C88A3B] text-[#0B2017]'
+                  : 'text-[#CFE2D7] hover:text-[#E6B566]'
               }`}
             >
               {relapseInfo.isDebuff ? 'Квест возврата' : 'Чистый день'}
@@ -1459,18 +1499,18 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
         </div>
 
         {antiRelapseTab === 'relapse' ? (
-          <form onSubmit={handleSubmitRelapse} className="rounded-lg bg-[#060a14]/85 border border-rose-500/35 p-3.5 space-y-3">
+          <form onSubmit={handleSubmitRelapse} className="rounded-lg bg-[#0B2017]/85 border border-rose-500/35 p-3.5 space-y-3">
             <div className="text-xs font-semibold text-rose-200">
               Честная фиксация срыва / отвлечения (XP и история сохраняются, включается штраф 0.75× до возврата)
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div className="space-y-1">
-                <label className="text-[11px] text-slate-400">Категория срыва</label>
+                <label className="text-[11px] text-[#CFE2D7]/75">Категория срыва</label>
                 <select
                   value={relapseCategory}
                   onChange={(e) => setRelapseCategory(e.target.value as RelapseCategory)}
-                  className="w-full min-h-[42px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-xs text-slate-100 focus:outline-none focus:border-rose-400"
+                  className="w-full min-h-[42px] rounded-lg bg-[#143528] border border-[#5C4018] px-3 text-xs text-[#F4EFE6] focus:outline-none focus:border-rose-400"
                 >
                   {(Object.keys(RELAPSE_CATEGORY_META) as RelapseCategory[]).map((cat) => (
                     <option key={cat} value={cat}>
@@ -1478,34 +1518,34 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                     </option>
                   ))}
                 </select>
-                <p className="text-[11px] text-slate-400">{RELAPSE_CATEGORY_META[relapseCategory].hint}</p>
+                <p className="text-[11px] text-[#CFE2D7]/75">{RELAPSE_CATEGORY_META[relapseCategory].hint}</p>
               </div>
 
               <div className="space-y-1">
-                <label className="text-[11px] text-slate-400">Что потеряно (время, деньги, энергия)</label>
+                <label className="text-[11px] text-[#CFE2D7]/75">Что потеряно (время, деньги, энергия)</label>
                 <input
                   type="text"
                   value={relapseWhatLost}
                   onChange={(e) => setRelapseWhatLost(e.target.value)}
                   placeholder="Напр.: 2 часа вечера, 300 грн, недосып"
-                  className="w-full min-h-[42px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-rose-400"
+                  className="w-full min-h-[42px] rounded-lg bg-[#143528] border border-[#5C4018] px-3 text-xs text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-rose-400"
                 />
               </div>
             </div>
 
             <div className="space-y-1">
-              <label className="text-[11px] text-slate-400">Что конкретно произошло и какой был триггер (мин. 12 симв.)</label>
+              <label className="text-[11px] text-[#CFE2D7]/75">Что конкретно произошло и какой был триггер (мин. 12 симв.)</label>
               <textarea
                 rows={2}
                 value={relapseWhatHappened}
                 onChange={(e) => setRelapseWhatHappened(e.target.value)}
                 placeholder="Честно зафиксируй ситуацию без самооправданий..."
-                className="w-full rounded-lg bg-[#0f172a] border border-slate-700 p-2.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-rose-400 resize-none"
+                className="w-full rounded-lg bg-[#143528] border border-[#5C4018] p-2.5 text-xs text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-rose-400 resize-none"
               />
             </div>
 
             <div className="space-y-1">
-              <label className="text-[11px] text-[#f5d77f] font-semibold">
+              <label className="text-[11px] text-[#E6B566] font-semibold">
                 Обязательный Квест возврата (конкретный шаг выхода из отката, мин. 12 симв.)
               </label>
               <input
@@ -1513,7 +1553,7 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                 value={relapseRecoveryQuest}
                 onChange={(e) => setRelapseRecoveryQuest(e.target.value)}
                 placeholder="Напр.: Убрать телефон в другую комнату, сделать 30 мин AI-задачи и лечь до 22:50"
-                className="w-full min-h-[42px] rounded-lg bg-[#0f172a] border border-[#d4af37]/45 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#f5d77f]"
+                className="w-full min-h-[42px] rounded-lg bg-[#143528] border border-[#C88A3B]/45 px-3 text-xs text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#E6B566]"
               />
             </div>
 
@@ -1548,7 +1588,7 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                   : 'Факт: какая базовая привычка/якорь закрыта сегодня без срыва (мин. 12 симв.)';
 
             return (
-              <div className="rounded-lg bg-[#060a14]/85 border border-[#d4af37]/40 p-3.5 space-y-3.5">
+              <div className="rounded-lg bg-[#0B2017]/85 border border-[#C88A3B]/40 p-3.5 space-y-3.5">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="space-y-1">
                     <div className="text-[11px] text-rose-300 font-semibold flex flex-wrap items-center gap-1.5">
@@ -1560,8 +1600,8 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                         Ворота уровней: закрыты
                       </span>
                     </div>
-                    <div className="text-sm font-bold text-slate-100">{activeRelapse.recoveryQuest}</div>
-                    <div className="text-xs text-slate-400">
+                    <div className="text-sm font-bold text-[#F4EFE6]">{activeRelapse.recoveryQuest}</div>
+                    <div className="text-xs text-[#CFE2D7]/75">
                       Срыв ({activeRelapse.timestamp}): {activeRelapse.whatHappened}
                     </div>
                   </div>
@@ -1574,8 +1614,8 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                       rq.progress.step1DigitalSilenceSleep.completed
                         ? 'bg-emerald-950/30 border-emerald-500/45 text-emerald-100'
                         : rq.currentStep === 1
-                          ? 'bg-[#d4af37]/10 border-[#f5d77f]/60 text-slate-100'
-                          : 'bg-[#04070f] border-slate-800 text-slate-400'
+                          ? 'bg-[#C88A3B]/10 border-[#E6B566]/60 text-[#F4EFE6]'
+                          : 'bg-[#081711] border-[#5C4018] text-[#CFE2D7]/75'
                     }`}
                   >
                     <div className="font-semibold flex items-center justify-between gap-1">
@@ -1596,8 +1636,8 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                       rq.progress.step2RootCausePhysical.completed
                         ? 'bg-emerald-950/30 border-emerald-500/45 text-emerald-100'
                         : rq.currentStep === 2
-                          ? 'bg-[#d4af37]/10 border-[#f5d77f]/60 text-slate-100'
-                          : 'bg-[#04070f] border-slate-800 text-slate-500'
+                          ? 'bg-[#C88A3B]/10 border-[#E6B566]/60 text-[#F4EFE6]'
+                          : 'bg-[#081711] border-[#5C4018] text-[#CFE2D7]/60'
                     }`}
                   >
                     <div className="font-semibold flex items-center justify-between gap-1">
@@ -1622,8 +1662,8 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                       rq.progress.step3AnchorStreak.completed
                         ? 'bg-emerald-950/30 border-emerald-500/45 text-emerald-100'
                         : rq.currentStep === 3
-                          ? 'bg-[#d4af37]/10 border-[#f5d77f]/60 text-slate-100'
-                          : 'bg-[#04070f] border-slate-800 text-slate-500'
+                          ? 'bg-[#C88A3B]/10 border-[#E6B566]/60 text-[#F4EFE6]'
+                          : 'bg-[#081711] border-[#5C4018] text-[#CFE2D7]/60'
                     }`}
                   >
                     <div className="font-semibold flex items-center justify-between gap-1">
@@ -1641,13 +1681,13 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                 </div>
 
                 {/* Active Step Proof Submission */}
-                <div className="space-y-2 pt-1 border-t border-slate-800/80">
-                  <label className="text-xs font-semibold text-[#f5d77f] block">
+                <div className="space-y-2 pt-1 border-t border-[#5C4018]">
+                  <label className="text-xs font-semibold text-[#E6B566] block">
                     {activeStepLabel}
                   </label>
 
                   {rq.currentStep === 3 && step3AlreadyLoggedToday ? (
-                    <div className="rounded-lg bg-sky-950/40 border border-sky-500/40 px-3 py-2 text-xs text-sky-200">
+                    <div className="rounded-lg bg-[#143528] border border-[#C88A3B]/55 px-3 py-2 text-xs text-[#E6B566]">
                       День якоря за сегодня ({todayLocalKey}) уже засчитан ({rq.anchorDaysDone}/{rq.anchorDaysTarget}). Следующий календарный день откроется после 00:00 — после него дебафф 0.75× и сет-бонусы разблокируются.
                     </div>
                   ) : (
@@ -1657,7 +1697,7 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                         value={recoveryProofInput}
                         onChange={(e) => setRecoveryProofInput(e.target.value)}
                         placeholder={activeStepPlaceholder}
-                        className="w-full rounded-lg bg-[#0f172a] border border-slate-700 p-2.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#f5d77f] resize-none"
+                        className="w-full rounded-lg bg-[#143528] border border-[#5C4018] p-2.5 text-xs text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#E6B566] resize-none"
                       />
 
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -1717,7 +1757,7 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
             );
           })()
         ) : (
-          <div className="rounded-lg bg-[#060a14]/80 border border-slate-800 p-3.5 space-y-2.5">
+          <div className="rounded-lg bg-[#0B2017]/80 border border-[#5C4018] p-3.5 space-y-2.5">
             <div className="text-xs font-semibold text-emerald-300">
               Фиксация Чистого дня (вытеснение отвлечений и срывов)
             </div>
@@ -1732,7 +1772,7 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                   value={cleanDayProofInput}
                   onChange={(e) => setCleanDayProofInput(e.target.value)}
                   placeholder="Факт чистого дня: как удержал фокус и чем вытеснил соблазны (мин. 12 симв.)"
-                  className="w-full min-h-[42px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-400"
+                  className="w-full min-h-[42px] rounded-lg bg-[#143528] border border-[#5C4018] px-3 text-xs text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-emerald-400"
                 />
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div className="text-[11px] text-amber-300/90">
@@ -1763,14 +1803,14 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
         )}
 
         {state.relapseControl.history.length > 0 && (
-          <div className="space-y-1.5 pt-1 border-t border-slate-800/80">
-            <div className="text-[11px] font-semibold text-slate-400">Последние записи контура анти-срыва</div>
+          <div className="space-y-1.5 pt-1 border-t border-[#5C4018]">
+            <div className="text-[11px] font-semibold text-[#CFE2D7]/75">Последние записи контура анти-срыва</div>
             {state.relapseControl.history.slice(0, 3).map((rec) => (
               <div
                 key={rec.id}
-                className="rounded-md bg-[#060a14]/70 border border-slate-800 px-3 py-2 text-[11px] space-y-0.5"
+                className="rounded-md bg-[#0B2017]/70 border border-[#5C4018] px-3 py-2 text-[11px] space-y-0.5"
               >
-                <div className="flex items-center justify-between gap-2 font-mono text-slate-400">
+                <div className="flex items-center justify-between gap-2 font-mono text-[#CFE2D7]/75">
                   <span>
                     {rec.timestamp} · {rec.categoryLabel}
                   </span>
@@ -1778,10 +1818,10 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                     {rec.resolved ? 'Возврат закрыт' : 'Дебафф 0.75×'}
                   </span>
                 </div>
-                <div className="text-slate-200">
+                <div className="text-[#F4EFE6]/90">
                   <strong>Срыв:</strong> {rec.whatHappened} (потери: {rec.whatLost})
                 </div>
-                <div className="text-slate-300">
+                <div className="text-[#CFE2D7]">
                   <strong>Квест возврата:</strong> {rec.recoveryQuest}
                   {rec.recoveryProof && (
                     <span className="text-emerald-300"> · Факт возврата: {rec.recoveryProof}</span>
@@ -1798,8 +1838,8 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
       <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 className="font-display text-xl font-bold text-[#f5d77f]">Активные квесты дня</h3>
-            <p className="text-xs text-slate-400">
+            <h3 className="font-display text-xl font-bold text-[#E6B566]">Активные квесты дня</h3>
+            <p className="text-xs text-[#CFE2D7]/75">
               Зачёт открывается только после ввода ненулевого факта (минуты/повторы) и короткого вывода (≥ {MIN_PROOF_LENGTH} симв.)
             </p>
           </div>
@@ -1817,7 +1857,7 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
               onClick={() => setShowCustomForm((v) => !v)}
               className="btn-3d-navy rounded-lg px-3 min-h-[42px] text-xs flex items-center gap-1 whitespace-nowrap"
             >
-              <Plus className="w-4 h-4 text-[#f5d77f]" />
+              <Plus className="w-4 h-4 text-[#E6B566]" />
               <span>Свой</span>
             </button>
           </div>
@@ -1826,21 +1866,21 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
         {showCustomForm && (
           <form
             onSubmit={handleCreateCustom}
-            className="rounded-lg bg-[#060a14]/90 border border-[#d4af37]/35 p-3.5 space-y-3"
+            className="rounded-lg bg-[#0B2017]/90 border border-[#C88A3B]/35 p-3.5 space-y-3"
           >
             <input
               type="text"
               value={customTitle}
               onChange={(e) => setCustomTitle(e.target.value)}
               placeholder="Название квеста (например: Записать Shorts про ИИ)"
-              className="w-full min-h-[42px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
+              className="w-full min-h-[42px] rounded-lg bg-[#143528] border border-[#5C4018] px-3 text-sm text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#C88A3B]"
               required
             />
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <select
                 value={customCategory}
                 onChange={(e) => setCustomCategory(e.target.value as ActionCategory)}
-                className="min-h-[42px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-xs text-slate-100 focus:outline-none focus:border-[#d4af37]"
+                className="min-h-[42px] rounded-lg bg-[#143528] border border-[#5C4018] px-3 text-xs text-[#F4EFE6] focus:outline-none focus:border-[#C88A3B]"
               >
                 {(Object.keys(CROSS_INFLUENCE) as ActionCategory[]).map((cat) => (
                   <option key={cat} value={cat}>
@@ -1849,7 +1889,7 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                 ))}
               </select>
               <div className="flex items-center gap-2">
-                <label className="text-xs text-slate-400 whitespace-nowrap">База XP:</label>
+                <label className="text-xs text-[#CFE2D7]/75 whitespace-nowrap">База XP:</label>
                 <input
                   type="number"
                   min={15}
@@ -1857,7 +1897,7 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                   step={5}
                   value={customBaseXp}
                   onChange={(e) => setCustomBaseXp(Number(e.target.value) || 40)}
-                  className="w-full min-h-[42px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-sm font-mono text-slate-100 focus:outline-none focus:border-[#d4af37]"
+                  className="w-full min-h-[42px] rounded-lg bg-[#143528] border border-[#5C4018] px-3 text-sm font-mono text-[#F4EFE6] focus:outline-none focus:border-[#C88A3B]"
                 />
               </div>
             </div>
@@ -1876,7 +1916,7 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
           </form>
         )}
 
-        <div className="divide-y divide-slate-800/80">
+        <div className="divide-y divide-[#5C4018]">
           {sortedQuests.map((quest) => {
             const draft = getDraft(quest);
             const importance = resolveQuestImportance(quest, state);
@@ -1920,7 +1960,7 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
               <div key={quest.id} className="py-4 first:pt-1 last:pb-1 space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5">
                   <div className="min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-400">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-[#CFE2D7]/75">
                       {onSetTaskImportance ? (
                         <select
                           value={importance}
@@ -1930,13 +1970,13 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                           aria-label={`Важность задачи ${quest.title}`}
                           className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold focus:outline-none ${impMeta.badgeClass}`}
                         >
-                          <option value="must_today" className="bg-[#060a14] text-rose-200">
+                          <option value="must_today" className="bg-[#0B2017] text-rose-200">
                             Обязательно сегодня
                           </option>
-                          <option value="important" className="bg-[#060a14] text-[#f5d77f]">
+                          <option value="important" className="bg-[#0B2017] text-[#E6B566]">
                             Важно, но не горит
                           </option>
-                          <option value="background" className="bg-[#060a14] text-slate-300">
+                          <option value="background" className="bg-[#0B2017] text-[#CFE2D7]">
                             Фон / мелочи
                           </option>
                         </select>
@@ -1947,7 +1987,7 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                           {impMeta.label}
                         </span>
                       )}
-                      <span className="text-[#f5d77f] font-medium">{quest.tag}</span>
+                      <span className="text-[#E6B566] font-medium">{quest.tag}</span>
                       <span aria-hidden="true">·</span>
                       <span>{CROSS_INFLUENCE[quest.category].label}</span>
                       {antiFarm < 1 && (
@@ -1959,15 +1999,15 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                         </>
                       )}
                       <span aria-hidden="true">·</span>
-                      <span className="text-sky-300 font-mono tabular-nums">
+                      <span className="text-[#E6B566] font-mono tabular-nums">
                         {preview.proofTierLabel}
                       </span>
                     </div>
-                    <h4 className="text-sm sm:text-base font-semibold text-slate-100 leading-snug">
+                    <h4 className="text-sm sm:text-base font-semibold text-[#F4EFE6] leading-snug">
                       {quest.title}
                     </h4>
-                    <p className="text-xs text-slate-400 leading-relaxed">{quest.subtitle}</p>
-                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-slate-400 font-mono tabular-nums pt-0.5">
+                    <p className="text-xs text-[#CFE2D7]/75 leading-relaxed">{quest.subtitle}</p>
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-[#CFE2D7]/75 font-mono tabular-nums pt-0.5">
                       {(Object.entries(crossWeights) as [StatKey, number][]).map(([st, w]) => (
                         <span key={st}>
                           {STAT_META[st].label} {Math.round(w * 100)}%
@@ -1977,17 +2017,17 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                   </div>
 
                   <div className="text-left sm:text-right font-mono tabular-nums shrink-0">
-                    <div className={`text-base font-bold ${preview.finalXp > 0 ? 'text-[#f5d77f]' : 'text-slate-500'}`}>
+                    <div className={`text-base font-bold ${preview.finalXp > 0 ? 'text-[#E6B566]' : 'text-[#CFE2D7]/60'}`}>
                       {preview.finalXp > 0 ? `+${preview.finalXp} XP` : '0 XP'}
                     </div>
-                    <div className="text-[11px] text-slate-400">
+                    <div className="text-[11px] text-[#CFE2D7]/75">
                       Выполнено: {quest.completedCount}
                     </div>
                   </div>
                 </div>
 
                 {/* Factual Input + Proof-of-Action Input + Execute Button */}
-                <div className="rounded-lg bg-[#060a14]/75 border border-slate-800/90 p-3 flex flex-col gap-2.5">
+                <div className="rounded-lg bg-[#0B2017]/75 border border-[#5C4018] p-3 flex flex-col gap-2.5">
                   <div className="flex flex-wrap items-center gap-2">
                     {isStrength ? (
                       <>
@@ -2001,7 +2041,7 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                               isRecord: false,
                             });
                           }}
-                          className="min-h-[38px] rounded-md bg-[#0f172a] border border-slate-700 px-2 text-xs text-slate-100"
+                          className="min-h-[38px] rounded-md bg-[#143528] border border-[#5C4018] px-2 text-xs text-[#F4EFE6]"
                           aria-label="Упражнение для базы"
                         >
                           <option value="pushups">Отжимания (база {state.benchmarks.pushups})</option>
@@ -2019,17 +2059,17 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                               updateDraft(quest, { repsInput: e.target.value, isRecord: false })
                             }
                             placeholder="0"
-                            className="w-16 min-h-[38px] rounded-md bg-[#0f172a] border border-slate-700 px-2 text-sm font-mono text-white text-center placeholder:text-slate-500"
+                            className="w-16 min-h-[38px] rounded-md bg-[#143528] border border-[#5C4018] px-2 text-sm font-mono text-white text-center placeholder:text-[#CFE2D7]/55"
                             aria-label="Фактические повторы"
                           />
-                          <span className="text-xs text-slate-400">повт.</span>
+                          <span className="text-xs text-[#CFE2D7]/75">повт.</span>
                         </div>
 
                         <label
-                          className={`min-h-[38px] px-2 rounded-md border border-slate-700/80 bg-[#0f172a]/70 flex items-center gap-1.5 text-xs select-none ${
+                          className={`min-h-[38px] px-2 rounded-md border border-[#5C4018] bg-[#143528]/70 flex items-center gap-1.5 text-xs select-none ${
                             numericValue > currentBase && numericValue > 0
-                              ? 'text-slate-200 cursor-pointer'
-                              : 'text-slate-500 opacity-60 cursor-not-allowed'
+                              ? 'text-[#F4EFE6]/90 cursor-pointer'
+                              : 'text-[#CFE2D7]/60 opacity-60 cursor-not-allowed'
                           }`}
                           title={
                             numericValue > currentBase
@@ -2042,14 +2082,14 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                             disabled={numericValue <= currentBase || numericValue <= 0}
                             checked={draft.isRecord && numericValue > currentBase}
                             onChange={(e) => updateDraft(quest, { isRecord: e.target.checked })}
-                            className="accent-[#d4af37]"
+                            className="accent-[#C88A3B]"
                           />
                           <span>Рекорд</span>
                         </label>
                       </>
                     ) : (
                       <div className="flex items-center gap-2">
-                        <label className="text-xs text-slate-300 whitespace-nowrap">
+                        <label className="text-xs text-[#CFE2D7] whitespace-nowrap">
                           {isWalking ? 'Ходьба (мин):' : 'Факт (мин):'}
                         </label>
                         <input
@@ -2059,7 +2099,7 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                           value={draft.minutesInput}
                           onChange={(e) => updateDraft(quest, { minutesInput: e.target.value })}
                           placeholder="0"
-                          className="w-20 min-h-[38px] rounded-md bg-[#0f172a] border border-slate-700 px-2 text-sm font-mono text-white text-center placeholder:text-slate-500"
+                          className="w-20 min-h-[38px] rounded-md bg-[#143528] border border-[#5C4018] px-2 text-sm font-mono text-white text-center placeholder:text-[#CFE2D7]/55"
                           aria-label={isWalking ? 'Минуты ходьбы' : 'Фактические минуты'}
                         />
                         {isWalking && numericValue > 0 && (
@@ -2079,7 +2119,7 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                       value={draft.proofText}
                       onChange={(e) => updateDraft(quest, { proofText: e.target.value })}
                       placeholder="Что конкретно сделано / главный вывод (минимум 12 символов)..."
-                      className="flex-1 min-h-[40px] rounded-md bg-[#0f172a] border border-slate-700 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
+                      className="flex-1 min-h-[40px] rounded-md bg-[#143528] border border-[#5C4018] px-3 text-xs text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#C88A3B]"
                       aria-label={`Факт выполнения для ${quest.title}`}
                     />
 
@@ -2125,14 +2165,14 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                   )}
 
                   {/* Transparent Read-Only Breakdown Line */}
-                  <div className="text-[11px] font-mono text-slate-300 tabular-nums border-t border-slate-800/80 pt-2 leading-relaxed">
+                  <div className="text-[11px] font-mono text-[#CFE2D7] tabular-nums border-t border-[#5C4018] pt-2 leading-relaxed">
                     {preview.finalXp > 0 ? (
                       <>
                         Факт: <strong className="text-white">{autoC.factSummary}</strong> →{' '}
-                        <span className="text-slate-300">{preview.formulaText}</span>
+                        <span className="text-[#CFE2D7]">{preview.formulaText}</span>
                       </>
                     ) : (
-                      <span className="text-slate-400">
+                      <span className="text-[#CFE2D7]/75">
                         Ожидает ненулевой ввод факта · Активные множители: Сон {sleepInfo.multiplier.toFixed(2)}× · Мораль{' '}
                         {moraleMult.toFixed(2)}× · Серия {streakMult.toFixed(2)}× · Повтор {antiFarm.toFixed(2)}× · Срыв{' '}
                         {relapseInfo.multiplier.toFixed(2)}×
@@ -2148,14 +2188,14 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
       )}
 
       {/* Unified State, Focus & Reflection Hub (ONE shared mood selector + Psychologist + Thought Logger + Meditation + Evening Review) */}
-      <div ref={medContainerRef} className="deco-panel rounded-xl p-4 sm:p-5 space-y-4 border-sky-500/35">
+      <div ref={medContainerRef} className="deco-panel rounded-xl p-4 sm:p-5 space-y-4 border-[#C88A3B]/50">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h3 className="font-display text-xl font-bold text-[#f5d77f] flex items-center gap-2">
-              <Brain className="w-5 h-5 text-sky-300 shrink-0" />
+            <h3 className="font-display text-xl font-bold text-[#E6B566] flex items-center gap-2">
+              <Brain className="w-5 h-5 text-[#E6B566] shrink-0" />
               <span>Состояние, фокус и рефлексия</span>
             </h3>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-[#CFE2D7]/75">
               Единый выбор состояния для Психолога, логгера мыслей, таймера медитации и вечернего разбора
             </p>
           </div>
@@ -2165,29 +2205,51 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
               type="button"
               role="tab"
               aria-selected={stateReflectTab === 'mind_thought'}
-              onClick={() => setStateReflectTab('mind_thought')}
-              className={`min-h-[34px] px-2.5 rounded-lg text-xs font-semibold border transition-colors flex items-center gap-1.5 ${
+              onClick={() => {
+                soundEngine.playClick();
+                setStateReflectTab('mind_thought');
+              }}
+              className={`relative min-h-[34px] px-2.5 rounded-lg text-xs font-semibold border transition-colors flex items-center gap-1.5 ${
                 stateReflectTab === 'mind_thought'
-                  ? 'bg-[#d4af37]/20 border-[#f5d77f] text-[#f5d77f]'
-                  : 'bg-[#060a14]/80 border-slate-700 text-slate-300 hover:border-slate-500'
+                  ? 'border-[#E6B566] text-[#081711] font-bold'
+                  : 'bg-[#143528] border-[#5C4018] text-[#CFE2D7] hover:border-[#C88A3B]'
               }`}
             >
-              <MessageSquarePlus className="w-3.5 h-3.5" />
-              <span>Опора и мысль</span>
+              {stateReflectTab === 'mind_thought' && (
+                <motion.span
+                  layoutId="day-reflect-pill"
+                  className="absolute inset-0 rounded-[7px] bg-[#C88A3B]"
+                  transition={{ duration: 0.2, ease: [0.2, 0, 0, 1] }}
+                  aria-hidden="true"
+                />
+              )}
+              <MessageSquarePlus className="relative z-10 w-3.5 h-3.5" />
+              <span className="relative z-10">Опора и мысль</span>
             </button>
             <button
               type="button"
               role="tab"
               aria-selected={stateReflectTab === 'meditation'}
-              onClick={() => setStateReflectTab('meditation')}
-              className={`min-h-[34px] px-2.5 rounded-lg text-xs font-semibold border transition-colors flex items-center gap-1.5 ${
+              onClick={() => {
+                soundEngine.playClick();
+                setStateReflectTab('meditation');
+              }}
+              className={`relative min-h-[34px] px-2.5 rounded-lg text-xs font-semibold border transition-colors flex items-center gap-1.5 ${
                 stateReflectTab === 'meditation'
-                  ? 'bg-[#d4af37]/20 border-[#f5d77f] text-[#f5d77f]'
-                  : 'bg-[#060a14]/80 border-slate-700 text-slate-300 hover:border-slate-500'
+                  ? 'border-[#E6B566] text-[#081711] font-bold'
+                  : 'bg-[#143528] border-[#5C4018] text-[#CFE2D7] hover:border-[#C88A3B]'
               }`}
             >
-              <Timer className="w-3.5 h-3.5" />
-              <span>
+              {stateReflectTab === 'meditation' && (
+                <motion.span
+                  layoutId="day-reflect-pill"
+                  className="absolute inset-0 rounded-[7px] bg-[#C88A3B]"
+                  transition={{ duration: 0.2, ease: [0.2, 0, 0, 1] }}
+                  aria-hidden="true"
+                />
+              )}
+              <Timer className="relative z-10 w-3.5 h-3.5" />
+              <span className="relative z-10">
                 Медитация
                 {medRunning
                   ? ` (${medDisplayMins}:${medDisplaySecs})`
@@ -2200,21 +2262,32 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
               type="button"
               role="tab"
               aria-selected={stateReflectTab === 'evening'}
-              onClick={() => setStateReflectTab('evening')}
-              className={`min-h-[34px] px-2.5 rounded-lg text-xs font-semibold border transition-colors flex items-center gap-1.5 ${
+              onClick={() => {
+                soundEngine.playClick();
+                setStateReflectTab('evening');
+              }}
+              className={`relative min-h-[34px] px-2.5 rounded-lg text-xs font-semibold border transition-colors flex items-center gap-1.5 ${
                 stateReflectTab === 'evening'
-                  ? 'bg-[#d4af37]/20 border-[#f5d77f] text-[#f5d77f]'
-                  : 'bg-[#060a14]/80 border-slate-700 text-slate-300 hover:border-slate-500'
+                  ? 'border-[#E6B566] text-[#081711] font-bold'
+                  : 'bg-[#143528] border-[#5C4018] text-[#CFE2D7] hover:border-[#C88A3B]'
               }`}
             >
-              <Moon className="w-3.5 h-3.5" />
-              <span>Вечерний разбор{eveningClosedSummary ? ' ✓' : ''}</span>
+              {stateReflectTab === 'evening' && (
+                <motion.span
+                  layoutId="day-reflect-pill"
+                  className="absolute inset-0 rounded-[7px] bg-[#C88A3B]"
+                  transition={{ duration: 0.2, ease: [0.2, 0, 0, 1] }}
+                  aria-hidden="true"
+                />
+              )}
+              <Moon className="relative z-10 w-3.5 h-3.5" />
+              <span className="relative z-10">Вечерний разбор{eveningClosedSummary ? ' ✓' : ''}</span>
             </button>
           </div>
         </div>
 
         {/* Single Shared Mood / State Selector Bar */}
-        <div className="rounded-lg bg-sky-950/25 border border-sky-500/30 p-3 space-y-2">
+        <div className="rounded-lg bg-[#143528]/80 border border-[#C88A3B]/45 p-3 space-y-2">
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
@@ -2222,7 +2295,7 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
               className={`min-h-[34px] px-2.5 rounded-md text-[11px] font-semibold border transition-colors ${
                 manualMoodOverride === null
                   ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
-                  : 'bg-[#060a14]/75 border-slate-700 text-slate-300 hover:border-emerald-400/60'
+                  : 'bg-[#0B2017]/75 border-[#5C4018] text-[#CFE2D7] hover:border-emerald-400/60'
               }`}
               title="Автоматически определять состояние по сну, срывам и шагам дня"
             >
@@ -2237,8 +2310,8 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                   onClick={() => setManualMoodOverride(m.id)}
                   className={`min-h-[34px] px-2.5 rounded-md text-[11px] font-semibold border transition-colors ${
                     isSelected
-                      ? 'bg-sky-500/20 border-sky-400 text-sky-200'
-                      : 'bg-[#060a14]/75 border-slate-700 text-slate-300 hover:border-slate-500'
+                      ? 'bg-[#C88A3B]/20 border-[#E6B566] text-[#E6B566]'
+                      : 'bg-[#0B2017]/75 border-[#5C4018] text-[#CFE2D7] hover:border-[#C88A3B]'
                   }`}
                   title={m.effect}
                 >
@@ -2247,19 +2320,19 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
               );
             })}
           </div>
-          <div className="text-[11px] text-sky-200 leading-snug">
-            <strong className="text-sky-300">
+          <div className="text-[11px] text-[#E6B566] leading-snug">
+            <strong className="text-[#E6B566]">
               {manualMoodOverride === null
                 ? `Автосостояние · ${autoMoodDetection.label}: `
                 : `Режим выбран вручную (авторекомендация: ${autoMoodDetection.label}): `}
             </strong>
             {autoMoodDetection.reason}
           </div>
-          <div className="flex flex-wrap gap-1.5 font-mono text-[10px] text-slate-300">
+          <div className="flex flex-wrap gap-1.5 font-mono text-[10px] text-[#CFE2D7]">
             {autoMoodDetection.signals.map((sig) => (
               <span
                 key={sig}
-                className="px-1.5 py-0.5 rounded bg-[#060a14]/85 border border-slate-800"
+                className="px-1.5 py-0.5 rounded bg-[#0B2017]/85 border border-[#5C4018]"
               >
                 {sig}
               </span>
@@ -2275,31 +2348,31 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
               className={`rounded-lg border p-3.5 space-y-2.5 text-xs leading-relaxed flex flex-col justify-between ${
                 relapseInfo.isDebuff
                   ? 'bg-rose-950/30 border-rose-500/45'
-                  : 'bg-[#060a14]/85 border-sky-500/25'
+                  : 'bg-[#0B2017]/85 border-[#5C4018]'
               }`}
             >
               <div className="space-y-2">
-                <div className="text-sm font-bold text-[#f5d77f]">{psychGuidance.modeTitle}</div>
-                <p className="text-slate-200">
-                  <strong className="text-sky-300">Трезвая опора:</strong> {psychGuidance.realityAnchor}
+                <div className="text-sm font-bold text-[#E6B566]">{psychGuidance.modeTitle}</div>
+                <p className="text-[#F4EFE6]/90">
+                  <strong className="text-[#E6B566]">Трезвая опора:</strong> {psychGuidance.realityAnchor}
                 </p>
-                <p className="text-slate-200">
+                <p className="text-[#F4EFE6]/90">
                   <strong className="text-emerald-300">Шаг под текущее состояние:</strong>{' '}
                   {psychGuidance.actionPrescription}
                 </p>
               </div>
-              <p className="text-[11px] text-slate-300 pt-2 border-t border-slate-800/80">
-                <strong className="text-[#f5d77f]">Правило без самобичевания:</strong>{' '}
+              <p className="text-[11px] text-[#CFE2D7] pt-2 border-t border-[#5C4018]">
+                <strong className="text-[#E6B566]">Правило без самобичевания:</strong>{' '}
                 {psychGuidance.antiShameRule}
               </p>
             </div>
 
             {/* Thought & State Logger (no duplicate MOOD_OPTIONS selector!) */}
-            <div className="rounded-lg bg-[#060a14]/80 border border-slate-800 p-3.5 flex flex-col gap-3">
+            <div className="rounded-lg bg-[#0B2017]/80 border border-[#5C4018] p-3.5 flex flex-col gap-3">
               <div className="flex items-start justify-between gap-2">
                 <div>
-                  <div className="text-sm font-bold text-[#f5d77f]">Логгер мыслей и состояний</div>
-                  <p className="text-[11px] text-slate-400">
+                  <div className="text-sm font-bold text-[#E6B566]">Логгер мыслей и состояний</div>
+                  <p className="text-[11px] text-[#CFE2D7]/75">
                     Фокус 45% · Устойчивость 35% · Интеллект 20% (мин. {MIN_PROOF_LENGTH} симв.)
                   </p>
                 </div>
@@ -2309,7 +2382,7 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                   className={`min-h-[34px] px-2.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 shrink-0 transition-colors ${
                     isListeningVoice
                       ? 'bg-rose-600/85 border-rose-400 text-white animate-pulse'
-                      : 'bg-[#060a14]/85 border-slate-700 text-slate-300 hover:border-[#d4af37] hover:text-[#f5d77f]'
+                      : 'bg-[#0B2017]/85 border-[#5C4018] text-[#CFE2D7] hover:border-[#C88A3B] hover:text-[#E6B566]'
                   }`}
                   title="Голосовая диктовка мысли через микрофон"
                 >
@@ -2320,7 +2393,7 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                     </>
                   ) : (
                     <>
-                      <Mic className="w-3.5 h-3.5 text-[#d4af37]" />
+                      <Mic className="w-3.5 h-3.5 text-[#C88A3B]" />
                       <span>Голос</span>
                     </>
                   )}
@@ -2328,11 +2401,11 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
               </div>
 
               {pendingMicConfirm && (
-                <div className="rounded-lg bg-[#0c1428] border border-[#d4af37]/55 p-3 space-y-2 text-xs">
-                  <div className="font-semibold text-[#f5d77f]">
+                <div className="rounded-lg bg-[#0E291E] border border-[#C88A3B]/55 p-3 space-y-2 text-xs">
+                  <div className="font-semibold text-[#E6B566]">
                     Подтвердить использование микрофона (однократно)
                   </div>
-                  <p className="text-slate-300 leading-relaxed">
+                  <p className="text-[#CFE2D7] leading-relaxed">
                     Микрофон используется только для голосовой диктовки заметок/мыслей в браузере. Подтверждение запомнится в приложении и Google Drive.
                   </p>
                   <div className="flex flex-wrap items-center gap-2">
@@ -2350,7 +2423,7 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                     <button
                       type="button"
                       onClick={() => setPendingMicConfirm(false)}
-                      className="btn-3d-navy min-h-[32px] px-3 rounded-md text-xs text-slate-300"
+                      className="btn-3d-navy min-h-[32px] px-3 rounded-md text-xs text-[#CFE2D7]"
                     >
                       Отмена
                     </button>
@@ -2370,7 +2443,7 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                   value={thoughtText}
                   onChange={(e) => setThoughtText(e.target.value)}
                   placeholder="Зафиксируй реальную мысль, инсайт или состояние (мин. 12 симв.)..."
-                  className="w-full rounded-lg bg-[#060a14]/90 border border-slate-700 p-3 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37] resize-none"
+                  className="w-full rounded-lg bg-[#0B2017]/90 border border-[#5C4018] p-3 text-sm text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#C88A3B] resize-none"
                 />
 
                 {!thoughtCheck.valid && (
@@ -2393,13 +2466,13 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                 {state.thoughts.slice(0, 5).map((th) => (
                   <div
                     key={th.id}
-                    className="rounded-lg bg-[#060a14]/70 border border-slate-800 px-3 py-2 text-xs space-y-1"
+                    className="rounded-lg bg-[#0B2017]/70 border border-[#5C4018] px-3 py-2 text-xs space-y-1"
                   >
-                    <div className="flex items-center justify-between text-[11px] text-slate-400 font-mono">
+                    <div className="flex items-center justify-between text-[11px] text-[#CFE2D7]/75 font-mono">
                       <span>{th.timestamp}</span>
-                      <span className="text-[#f5d77f]">+{th.xpEarned} XP</span>
+                      <span className="text-[#E6B566]">+{th.xpEarned} XP</span>
                     </div>
-                    <p className="text-slate-200 leading-relaxed">{th.text}</p>
+                    <p className="text-[#F4EFE6]/90 leading-relaxed">{th.text}</p>
                   </div>
                 ))}
               </div>
@@ -2411,7 +2484,7 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
         {stateReflectTab === 'meditation' && (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-xs text-slate-400">
+              <p className="text-xs text-[#CFE2D7]/75">
                 После завершения таймера зафиксируйте короткое наблюдение — сработает полный 7-факторный расчёт
               </p>
 
@@ -2423,8 +2496,8 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                     onClick={() => handleSelectMedDuration(mins)}
                     className={`min-h-[36px] px-3 rounded-lg text-xs font-mono font-bold tabular-nums border transition-colors ${
                       medDurationMin === mins
-                        ? 'bg-[#d4af37] text-[#060a14] border-[#f5d77f]'
-                        : 'bg-[#060a14]/80 text-slate-300 border-slate-700 hover:border-[#d4af37]/60'
+                        ? 'bg-[#C88A3B] text-[#0B2017] border-[#E6B566]'
+                        : 'bg-[#0B2017]/80 text-[#CFE2D7] border-[#5C4018] hover:border-[#C88A3B]/60'
                     }`}
                   >
                     {mins} мин
@@ -2459,7 +2532,7 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                       cy="78"
                       r={medRingRadius}
                       fill="none"
-                      stroke={medRunning ? '#f5d77f' : '#d4af37'}
+                      stroke={medRunning ? '#E6B566' : '#C88A3B'}
                       strokeWidth="7"
                       strokeLinecap="round"
                       strokeDasharray={medRingCircumference}
@@ -2472,10 +2545,10 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                     <span className="font-mono text-2xl sm:text-3xl font-bold text-white tabular-nums tracking-tight">
                       {medDisplayMins}:{medDisplaySecs}
                     </span>
-                    <span className="text-[11px] font-mono text-[#f5d77f] tabular-nums mt-0.5">
+                    <span className="text-[11px] font-mono text-[#E6B566] tabular-nums mt-0.5">
                       {Math.round(medProgress * 100)}%
                     </span>
-                    <span className="text-[10px] text-slate-400 mt-0.5 px-2 leading-tight">
+                    <span className="text-[10px] text-[#CFE2D7]/75 mt-0.5 px-2 leading-tight">
                       {medBreathPhase}
                     </span>
                   </div>
@@ -2483,17 +2556,17 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
               </div>
 
               <div className="sm:col-span-7 space-y-3">
-                <div className="rounded-lg bg-[#060a14]/80 border border-slate-800 p-3 space-y-1.5">
+                <div className="rounded-lg bg-[#0B2017]/80 border border-[#5C4018] p-3 space-y-1.5">
                   <div className="flex items-center justify-between text-xs">
-                    <span className="text-slate-300 font-medium">Награда при завершении</span>
-                    <span className="font-mono text-sm font-bold text-[#f5d77f] tabular-nums">
+                    <span className="text-[#CFE2D7] font-medium">Награда при завершении</span>
+                    <span className="font-mono text-sm font-bold text-[#E6B566] tabular-nums">
                       +{medScorePreview.finalXp} XP
                     </span>
                   </div>
-                  <div className="text-[11px] font-mono text-slate-300 tabular-nums leading-relaxed">
+                  <div className="text-[11px] font-mono text-[#CFE2D7] tabular-nums leading-relaxed">
                     {medScorePreview.formulaText}
                   </div>
-                  <div className="text-[11px] text-slate-400 font-mono tabular-nums">
+                  <div className="text-[11px] text-[#CFE2D7]/75 font-mono tabular-nums">
                     Фокус 45% · Устойчивость 35% · Интеллект 20% · +6 Mana
                   </div>
                 </div>
@@ -2511,7 +2584,7 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                       value={medClaimProof}
                       onChange={(e) => setMedClaimProof(e.target.value)}
                       placeholder="Напр.: Дыхание выровнял, ушла тревога, готов к блоку работы (мин. 12 симв.)"
-                      className="w-full min-h-[40px] rounded-md bg-[#060a14] border border-emerald-500/40 px-3 text-xs text-slate-100 placeholder:text-slate-500"
+                      className="w-full min-h-[40px] rounded-md bg-[#0B2017] border border-emerald-500/40 px-3 text-xs text-[#F4EFE6] placeholder:text-[#CFE2D7]/55"
                     />
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] text-amber-300">
@@ -2535,7 +2608,7 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                         setMedRunning((r) => !r);
                       }}
                       className={`flex-1 min-h-[44px] rounded-lg px-4 text-xs sm:text-sm font-bold flex items-center justify-center gap-2 ${
-                        medRunning ? 'btn-3d-navy text-[#f5d77f]' : 'btn-3d-gold'
+                        medRunning ? 'btn-3d-navy text-[#E6B566]' : 'btn-3d-gold'
                       }`}
                     >
                       {medRunning ? (
@@ -2554,7 +2627,7 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                     <button
                       type="button"
                       onClick={handleResetMedTimer}
-                      className="btn-3d-navy min-h-[44px] px-3.5 rounded-lg text-xs text-slate-300 flex items-center justify-center gap-1.5"
+                      className="btn-3d-navy min-h-[44px] px-3.5 rounded-lg text-xs text-[#CFE2D7] flex items-center justify-center gap-1.5"
                       title="Сбросить таймер"
                     >
                       <RotateCcw className="w-4 h-4" />
@@ -2577,13 +2650,13 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
         {/* Sub-view 3: Evening Review (18:30–23:00) */}
         {stateReflectTab === 'evening' && (
           <div className="space-y-3">
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-[#CFE2D7]/75">
               Закрывает день в Хронике (+30 XP один раз в сутки) и сразу ставит Главный шаг на завтра ({tomorrowLocalKey})
             </p>
 
             <form onSubmit={handleSubmitEveningReview} className="space-y-2.5">
               <div className="space-y-1">
-                <label className="text-[11px] font-medium text-slate-300">
+                <label className="text-[11px] font-medium text-[#CFE2D7]">
                   1. Что реально сдвинулось сегодня
                 </label>
                 <input
@@ -2591,12 +2664,12 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                   value={eveningMoved}
                   onChange={(e) => setEveningMoved(e.target.value)}
                   placeholder="Напр.: Отправил 3 отклика, закрыл тренировку и поправил код"
-                  className="w-full min-h-[38px] rounded-lg bg-[#060a14]/90 border border-slate-700 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
+                  className="w-full min-h-[38px] rounded-lg bg-[#0B2017]/90 border border-[#5C4018] px-3 text-xs text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#C88A3B]"
                 />
               </div>
 
               <div className="space-y-1">
-                <label className="text-[11px] font-medium text-slate-300">
+                <label className="text-[11px] font-medium text-[#CFE2D7]">
                   2. Где был триггер / усталость
                 </label>
                 <input
@@ -2604,12 +2677,12 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                   value={eveningTrigger}
                   onChange={(e) => setEveningTrigger(e.target.value)}
                   placeholder="Напр.: Выключили свет в 14:00, просел по энергии после обеда"
-                  className="w-full min-h-[38px] rounded-lg bg-[#060a14]/90 border border-slate-700 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
+                  className="w-full min-h-[38px] rounded-lg bg-[#0B2017]/90 border border-[#5C4018] px-3 text-xs text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-amber-400"
                 />
               </div>
 
               <div className="space-y-1">
-                <label className="text-[11px] font-semibold text-[#f5d77f]">
+                <label className="text-[11px] font-semibold text-[#E6B566]">
                   3. Главный шаг на завтра (автоматически подставится в Главный шаг дня)
                 </label>
                 <input
@@ -2617,7 +2690,7 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                   value={eveningTomorrowStep}
                   onChange={(e) => setEveningTomorrowStep(e.target.value)}
                   placeholder="Напр.: Собрать 1 AI мини-демо и отправить 5 текстовых откликов"
-                  className="w-full min-h-[38px] rounded-lg bg-[#060a14]/90 border border-[#d4af37]/50 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#f5d77f]"
+                  className="w-full min-h-[38px] rounded-lg bg-[#0B2017]/90 border border-[#C88A3B]/50 px-3 text-xs text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#E6B566]"
                 />
               </div>
 
@@ -2659,11 +2732,11 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
         <div className="deco-panel rounded-xl p-4 sm:p-5 flex flex-col gap-3.5">
           <div className="flex items-start justify-between gap-2">
             <div>
-              <h3 className="font-display text-xl font-bold text-[#f5d77f] flex items-center gap-2">
-                <CloudSnow className="w-5 h-5 text-sky-300" />
+              <h3 className="font-display text-xl font-bold text-[#E6B566] flex items-center gap-2">
+                <CloudSnow className="w-5 h-5 text-[#E6B566]" />
                 Сезонный календарь
               </h3>
-              <p className="text-xs text-slate-400">Зимний режим · Возможные отключения света</p>
+              <p className="text-xs text-[#CFE2D7]/75">Зимний режим · Возможные отключения света</p>
             </div>
             <button
               type="button"
@@ -2671,7 +2744,7 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
               className={`min-h-[38px] px-2.5 rounded-lg text-[11px] font-semibold border flex items-center gap-1.5 whitespace-nowrap ${
                 state.owner.blackoutMode
                   ? 'bg-amber-500/15 border-amber-400/60 text-amber-200'
-                  : 'bg-[#060a14]/70 border-slate-700 text-slate-400'
+                  : 'bg-[#0B2017]/70 border-[#5C4018] text-[#CFE2D7]/75'
               }`}
             >
               <Zap className="w-3.5 h-3.5" />
@@ -2679,59 +2752,59 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
             </button>
           </div>
 
-          <div className="rounded-lg bg-[#060a14]/80 border border-sky-500/25 p-3 space-y-2 text-xs">
+          <div className="rounded-lg bg-[#0B2017]/80 border border-[#5C4018] p-3 space-y-2 text-xs">
             <div className="flex items-center justify-between">
-              <span className="text-slate-300 flex items-center gap-1.5">
+              <span className="text-[#CFE2D7] flex items-center gap-1.5">
                 <Sun className="w-4 h-4 text-amber-300" />
                 Световой день (конец ноября / зима)
               </span>
               <span className="font-mono font-bold text-amber-200 tabular-nums">~8 ч 35 мин</span>
             </div>
-            <p className="text-slate-400 leading-relaxed">
+            <p className="text-[#CFE2D7]/75 leading-relaxed">
               Пик энергии — с 08:00 до 15:30. Съёмку для «Усатый.ЖиФ» на iPhone SE и маршрут 3 км на площадку лучше ставить на светлое окно до 15:00.
             </p>
           </div>
 
           <div className="space-y-2 text-xs">
-            <div className="font-semibold text-slate-200 flex items-center gap-1.5">
-              <Flame className="w-4 h-4 text-[#d4af37]" />
+            <div className="font-semibold text-[#F4EFE6]/90 flex items-center gap-1.5">
+              <Flame className="w-4 h-4 text-[#C88A3B]" />
               Офлайн-протокол и ограничения старта:
             </div>
-            <ul className="space-y-1.5 text-slate-300 leading-relaxed">
+            <ul className="space-y-1.5 text-[#CFE2D7] leading-relaxed">
               {state.personalProfile.constraints.map((c, idx) => (
                 <li key={idx} className="flex items-start gap-2">
-                  <span className="text-[#d4af37] font-mono">0{idx + 1}.</span>
+                  <span className="text-[#C88A3B] font-mono">0{idx + 1}.</span>
                   <span>{c}</span>
                 </li>
               ))}
             </ul>
           </div>
 
-          <div className="mt-auto pt-2 border-t border-slate-800/80 grid grid-cols-3 gap-2 text-center font-mono text-[11px] tabular-nums">
-            <div className="rounded bg-[#060a14]/75 p-2 border border-slate-800">
-              <div className="text-[#f5d77f] font-bold">24.11</div>
-              <div className="text-slate-400 font-sans">Старт YouTube</div>
+          <div className="mt-auto pt-2 border-t border-[#5C4018] grid grid-cols-3 gap-2 text-center font-mono text-[11px] tabular-nums">
+            <div className="rounded bg-[#0B2017]/75 p-2 border border-[#5C4018]">
+              <div className="text-[#E6B566] font-bold">24.11</div>
+              <div className="text-[#CFE2D7]/75 font-sans">Старт YouTube</div>
             </div>
-            <div className="rounded bg-[#060a14]/75 p-2 border border-slate-800">
-              <div className="text-sky-300 font-bold">01.12</div>
-              <div className="text-slate-400 font-sans">Зимний цикл</div>
+            <div className="rounded bg-[#0B2017]/75 p-2 border border-[#5C4018]">
+              <div className="text-[#E6B566] font-bold">01.12</div>
+              <div className="text-[#CFE2D7]/75 font-sans">Зимний цикл</div>
             </div>
-            <div className="rounded bg-[#060a14]/75 p-2 border border-slate-800">
+            <div className="rounded bg-[#0B2017]/75 p-2 border border-[#5C4018]">
               <div className="text-emerald-300 font-bold">01.02.27</div>
-              <div className="text-slate-400 font-sans">1000 подп.</div>
+              <div className="text-[#CFE2D7]/75 font-sans">1000 подп.</div>
             </div>
           </div>
         </div>
 
         {/* 30-sec Frame Hook for YouTube / Shorts */}
-        <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-3 border-[#d4af37]/40 flex flex-col">
+        <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-3 border-[#C88A3B]/40 flex flex-col">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
-              <h3 className="font-display text-lg sm:text-xl font-bold text-[#f5d77f] flex items-center gap-2">
+              <h3 className="font-display text-lg sm:text-xl font-bold text-[#E6B566] flex items-center gap-2">
                 <Clapperboard className="w-5 h-5 text-rose-400 shrink-0" />
                 <span>Крючок для кадра (30 сек)</span>
               </h3>
-              <p className="text-xs text-slate-400">
+              <p className="text-xs text-[#CFE2D7]/75">
                 Автосборка для YouTube / Shorts из сегодняшних столпов, Главного шага и чистых дней
               </p>
             </div>
@@ -2759,50 +2832,50 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
           </div>
 
           <div className="space-y-2 text-xs leading-relaxed flex-1">
-            <div className="rounded-lg bg-[#060a14]/85 border border-emerald-500/30 p-3 space-y-1">
+            <div className="rounded-lg bg-[#0B2017]/85 border border-emerald-500/30 p-3 space-y-1">
               <div className="text-[10px] font-mono font-bold uppercase tracking-wider text-emerald-300">
                 Кадр 1 · Факт
               </div>
-              <p className="text-slate-100">{frame1Fact}</p>
+              <p className="text-[#F4EFE6]">{frame1Fact}</p>
             </div>
 
-            <div className="rounded-lg bg-[#060a14]/85 border border-amber-500/30 p-3 space-y-1">
+            <div className="rounded-lg bg-[#0B2017]/85 border border-amber-500/30 p-3 space-y-1">
               <div className="text-[10px] font-mono font-bold uppercase tracking-wider text-amber-300">
                 Кадр 2 · Честно
               </div>
-              <p className="text-slate-200">{frame2Honest}</p>
+              <p className="text-[#F4EFE6]/90">{frame2Honest}</p>
             </div>
 
-            <div className="rounded-lg bg-[#060a14]/85 border border-[#d4af37]/35 p-3 space-y-1">
-              <div className="text-[10px] font-mono font-bold uppercase tracking-wider text-[#f5d77f]">
+            <div className="rounded-lg bg-[#0B2017]/85 border border-[#C88A3B]/35 p-3 space-y-1">
+              <div className="text-[10px] font-mono font-bold uppercase tracking-wider text-[#E6B566]">
                 Кадр 3 · Следующий шаг
               </div>
-              <p className="text-slate-100">{frame3Next}</p>
+              <p className="text-[#F4EFE6]">{frame3Next}</p>
             </div>
           </div>
         </div>
       </div>
 
       {/* Compact YouTube Producer «Усатый.ЖиФ» Daily Angle Card */}
-      <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-3 border-[#d4af37]/35">
+      <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-3 border-[#C88A3B]/35">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 className="font-display text-lg sm:text-xl font-bold text-[#f5d77f] flex items-center gap-2">
+            <h3 className="font-display text-lg sm:text-xl font-bold text-[#E6B566] flex items-center gap-2">
               <Clapperboard className="w-5 h-5 text-rose-400 shrink-0" />
               Продюсер «{state.youtube.channelName}» · Что снять сегодня
             </h3>
-            <p className="text-xs text-slate-400">{youtubeProducer.headline}</p>
+            <p className="text-xs text-[#CFE2D7]/75">{youtubeProducer.headline}</p>
           </div>
         </div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           {youtubeProducer.ideas.slice(0, 2).map((idea, idx) => (
             <div
               key={idx}
-              className="rounded-lg bg-[#060a14]/80 border border-slate-800 p-3 space-y-1.5 text-xs"
+              className="rounded-lg bg-[#0B2017]/80 border border-[#5C4018] p-3 space-y-1.5 text-xs"
             >
               <div className="text-[11px] font-mono font-semibold text-rose-300">{idea.format}</div>
-              <div className="font-semibold text-slate-100 leading-snug">{idea.hook}</div>
-              <p className="text-slate-400 leading-relaxed">{idea.angle}</p>
+              <div className="font-semibold text-[#F4EFE6] leading-snug">{idea.hook}</div>
+              <p className="text-[#CFE2D7]/75 leading-relaxed">{idea.angle}</p>
             </div>
           ))}
         </div>

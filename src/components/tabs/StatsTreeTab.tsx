@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { motion } from 'motion/react';
 import { Eye, GitBranch, ShieldCheck, Table2, TrendingUp } from 'lucide-react';
 import {
   CartesianGrid,
@@ -44,9 +45,9 @@ const NODE_POSITIONS: Record<StatKey, { x: number; y: number; branchHub: { x: nu
 
 const CORE_POS = { x: 300, y: 195 };
 const BRANCH_HUBS = [
-  { id: 'body', label: 'Тело', x: 195, y: 155, color: '#10b981' },
-  { id: 'mind', label: 'Разум', x: 405, y: 155, color: '#38bdf8' },
-  { id: 'influence', label: 'Влияние', x: 300, y: 295, color: '#f5d77f' },
+  { id: 'body', label: 'Тело', x: 195, y: 155, color: '#34D399' },
+  { id: 'mind', label: 'Разум', x: 405, y: 155, color: '#1E88E5' },
+  { id: 'influence', label: 'Влияние', x: 300, y: 295, color: '#E6B566' },
 ];
 
 interface StatHistoryPoint {
@@ -192,21 +193,21 @@ export const StatsTreeTab: React.FC<StatsTreeTabProps> = ({ state, onToggleGoalP
 
   const coreContourStroke =
     systemCascade.contourMode === 'relapse_lock'
-      ? '#fb7185'
+      ? '#EF4444'
       : systemCascade.contourMode === 'plan_b_blackout'
-        ? '#f59e0b'
+        ? '#B85A1E'
         : systemCascade.contourMode === 'sleep_deprived'
-          ? '#38bdf8'
+          ? '#FBBF24'
           : systemCascade.isStabilizing
-            ? '#fbbf24'
-            : '#f5d77f';
+            ? '#FBBF24'
+            : '#E6B566';
 
   const branchStrokeColor =
     selectedMeta.branch === 'body'
-      ? '#10b981'
+      ? '#34D399'
       : selectedMeta.branch === 'mind'
-        ? '#38bdf8'
-        : '#f5d77f';
+        ? '#1E88E5'
+        : '#E6B566';
 
   const feedingActions = (Object.entries(CROSS_INFLUENCE) as [ActionCategory, (typeof CROSS_INFLUENCE)[ActionCategory]][])
     .filter(([, cfg]) => (cfg.weights[selectedStat] ?? 0) > 0)
@@ -243,10 +244,10 @@ export const StatsTreeTab: React.FC<StatsTreeTabProps> = ({ state, onToggleGoalP
       <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h2 className="font-display text-2xl font-bold text-[#f5d77f]">Дерево и Статы</h2>
-            <p className="text-xs text-slate-400">
+            <h2 className="font-display text-2xl font-bold text-[#E6B566]">Дерево и Статы</h2>
+            <p className="text-xs text-[#CFE2D7]/75">
               Подтверждённый индекс:{' '}
-              <span className="font-mono text-[#f5d77f] font-semibold tabular-nums">
+              <span className="font-mono text-[#E6B566] font-semibold tabular-nums">
                 {effective.confirmedAverageRating}/100
               </span>
               {state.goalPreviewStr75 && (
@@ -260,30 +261,46 @@ export const StatsTreeTab: React.FC<StatsTreeTabProps> = ({ state, onToggleGoalP
             </p>
           </div>
 
-          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-lg bg-[#060a14] border border-[#d4af37]/30 shrink-0">
+          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-lg bg-[#0B2017] border border-[#C88A3B]/50 shrink-0">
             <button
               type="button"
               onClick={() => setViewMode('tree')}
-              className={`min-h-[40px] px-3 rounded-md text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
+              className={`relative min-h-[40px] px-3 rounded-md text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
                 viewMode === 'tree'
-                  ? 'bg-[#d4af37] text-[#060a14]'
-                  : 'text-slate-300 hover:text-[#f5d77f]'
+                  ? 'text-[#081711] font-bold'
+                  : 'text-[#CFE2D7] hover:text-[#E6B566]'
               }`}
             >
-              <GitBranch className="w-3.5 h-3.5" />
-              <span>Дерево Генома</span>
+              {viewMode === 'tree' && (
+                <motion.span
+                  layoutId="stats-tree-mode-pill"
+                  className="absolute inset-0 rounded-md bg-[#C88A3B]"
+                  transition={{ duration: 0.2, ease: [0.2, 0, 0, 1] }}
+                  aria-hidden="true"
+                />
+              )}
+              <GitBranch className="relative z-10 w-3.5 h-3.5" />
+              <span className="relative z-10">Дерево Генома</span>
             </button>
             <button
               type="button"
               onClick={() => setViewMode('matrix')}
-              className={`min-h-[40px] px-3 rounded-md text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
+              className={`relative min-h-[40px] px-3 rounded-md text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
                 viewMode === 'matrix'
-                  ? 'bg-[#d4af37] text-[#060a14]'
-                  : 'text-slate-300 hover:text-[#f5d77f]'
+                  ? 'text-[#081711] font-bold'
+                  : 'text-[#CFE2D7] hover:text-[#E6B566]'
               }`}
             >
-              <Table2 className="w-3.5 h-3.5" />
-              <span>Матрица Данных</span>
+              {viewMode === 'matrix' && (
+                <motion.span
+                  layoutId="stats-tree-mode-pill"
+                  className="absolute inset-0 rounded-md bg-[#C88A3B]"
+                  transition={{ duration: 0.2, ease: [0.2, 0, 0, 1] }}
+                  aria-hidden="true"
+                />
+              )}
+              <Table2 className="relative z-10 w-3.5 h-3.5" />
+              <span className="relative z-10">Матрица Данных</span>
             </button>
           </div>
         </div>
@@ -307,7 +324,7 @@ export const StatsTreeTab: React.FC<StatsTreeTabProps> = ({ state, onToggleGoalP
             </button>
           </div>
         ) : (
-          <div className="flex items-center gap-2 text-[11px] text-slate-400">
+          <div className="flex items-center gap-2 text-[11px] text-[#CFE2D7]/75">
             <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
             <span>Отображаются строго фактические подтверждённые значения (База + Экипировка + Книги).</span>
           </div>
@@ -321,8 +338,8 @@ export const StatsTreeTab: React.FC<StatsTreeTabProps> = ({ state, onToggleGoalP
               : systemCascade.contourMode === 'plan_b_blackout'
                 ? 'bg-amber-950/35 border-amber-500/45 text-amber-100'
                 : systemCascade.contourMode === 'sleep_deprived'
-                  ? 'bg-sky-950/35 border-sky-500/40 text-sky-100'
-                  : 'bg-[#060a14]/80 border-slate-800 text-slate-300'
+                  ? 'bg-[#143528] border-[#C88A3B]/55 text-[#F4EFE6]'
+                  : 'bg-[#0B2017]/80 border-[#5C4018] text-[#CFE2D7]'
           }`}
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -342,15 +359,15 @@ export const StatsTreeTab: React.FC<StatsTreeTabProps> = ({ state, onToggleGoalP
               Ветка Тело: ×{branchLiveEffects.body.multiplier.toFixed(2)}
               {branchLiveEffects.body.highStrainRestricted ? ' (тяж. статы ×0.85)' : ''}
             </span>
-            <span className="rounded bg-black/30 px-2 py-0.5 border border-sky-500/35 text-sky-200">
+            <span className="rounded bg-black/30 px-2 py-0.5 border border-[#C88A3B]/50 text-[#E6B566]">
               Ветка Разум: ×{branchLiveEffects.mind.multiplier.toFixed(2)}
               {branchLiveEffects.mind.highStrainRestricted ? ' (перегруз Mana)' : ''}
             </span>
-            <span className="rounded bg-black/30 px-2 py-0.5 border border-[#d4af37]/35 text-[#f5d77f]">
+            <span className="rounded bg-black/30 px-2 py-0.5 border border-[#C88A3B]/35 text-[#E6B566]">
               Ветка Влияние: ×{branchLiveEffects.influence.multiplier.toFixed(2)}
             </span>
             {levelInfo.nextLevelGate && (
-              <span className="text-slate-300">
+              <span className="text-[#CFE2D7]">
                 Порог ворот Ур.{levelInfo.level + 1}: статы ≥{' '}
                 {Math.min(72, 34 + levelInfo.level * 4)} (сейчас {effective.confirmedAverageRating})
               </span>
@@ -363,9 +380,9 @@ export const StatsTreeTab: React.FC<StatsTreeTabProps> = ({ state, onToggleGoalP
         <div className="space-y-5">
           {/* Interactive SVG Genome Tree */}
           <div className="deco-panel rounded-xl p-3 sm:p-5">
-            <div className="text-xs text-slate-400 mb-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs text-[#CFE2D7]/75 mb-2 flex flex-wrap items-center justify-between gap-2">
               <span>Нажмите на любой узел для расшифровки и графика за 30 дней</span>
-              <span className="font-mono text-[#f5d77f] tabular-nums">
+              <span className="font-mono text-[#E6B566] tabular-nums">
                 Факт: {selectedMeta.label} {selectedConfirmed.toFixed(1)}
                 {selectedHasPreviewDiff && (
                   <span className="text-emerald-300"> · Превью: {selectedPreview.toFixed(1)}</span>
@@ -373,7 +390,7 @@ export const StatsTreeTab: React.FC<StatsTreeTabProps> = ({ state, onToggleGoalP
               </span>
             </div>
 
-            <div className="w-full overflow-hidden rounded-lg bg-[#050811] border border-[#d4af37]/25">
+            <div className="w-full overflow-hidden rounded-lg bg-[#081711] border border-[#C88A3B]/45">
               <svg
                 viewBox="0 0 600 425"
                 className="w-full h-auto max-h-[430px] select-none"
@@ -382,13 +399,13 @@ export const StatsTreeTab: React.FC<StatsTreeTabProps> = ({ state, onToggleGoalP
               >
                 <defs>
                   <radialGradient id="coreGlow" cx="50%" cy="50%" r="50%">
-                    <stop offset="0%" stopColor="#f5d77f" stopOpacity="0.45" />
-                    <stop offset="100%" stopColor="#060a14" stopOpacity="0" />
+                    <stop offset="0%" stopColor="#E6B566" stopOpacity="0.45" />
+                    <stop offset="100%" stopColor="#081711" stopOpacity="0" />
                   </radialGradient>
                 </defs>
 
-                <circle cx={CORE_POS.x} cy={CORE_POS.y} r="155" fill="none" stroke="rgba(212,175,55,0.12)" strokeDasharray="4 6" />
-                <circle cx={CORE_POS.x} cy={CORE_POS.y} r="92" fill="none" stroke="rgba(212,175,55,0.18)" />
+                <circle cx={CORE_POS.x} cy={CORE_POS.y} r="155" fill="none" stroke="rgba(200,138,59,0.16)" strokeDasharray="4 6" />
+                <circle cx={CORE_POS.x} cy={CORE_POS.y} r="92" fill="none" stroke="rgba(200,138,59,0.24)" />
                 <circle cx={CORE_POS.x} cy={CORE_POS.y} r="62" fill="url(#coreGlow)" />
 
                 {BRANCH_HUBS.map((hub) => (
@@ -410,10 +427,10 @@ export const StatsTreeTab: React.FC<StatsTreeTabProps> = ({ state, onToggleGoalP
                   const val = effective.confirmedTotal[key];
                   const branchColor =
                     STAT_META[key].branch === 'body'
-                      ? '#10b981'
+                      ? '#34D399'
                       : STAT_META[key].branch === 'mind'
-                        ? '#38bdf8'
-                        : '#f5d77f';
+                        ? '#E6B566'
+                        : '#E6B566';
                   return (
                     <line
                       key={`line-${key}`}
@@ -421,7 +438,7 @@ export const StatsTreeTab: React.FC<StatsTreeTabProps> = ({ state, onToggleGoalP
                       y1={pos.branchHub.y}
                       x2={pos.x}
                       y2={pos.y}
-                      stroke={isSel ? '#f5d77f' : branchColor}
+                      stroke={isSel ? '#E6B566' : branchColor}
                       strokeOpacity={isSel ? 0.95 : 0.35 + (val / 100) * 0.45}
                       strokeWidth={isSel ? 2.6 : 1.5}
                     />
@@ -439,7 +456,7 @@ export const StatsTreeTab: React.FC<StatsTreeTabProps> = ({ state, onToggleGoalP
                     <g key={`hub-${hub.id}`}>
                       <polygon
                         points={`${hub.x},${hub.y - 18} ${hub.x + 18},${hub.y} ${hub.x},${hub.y + 18} ${hub.x - 18},${hub.y}`}
-                        fill="#0f172a"
+                        fill="#143528"
                         stroke={hub.color}
                         strokeWidth="1.5"
                       />
@@ -457,9 +474,9 @@ export const StatsTreeTab: React.FC<StatsTreeTabProps> = ({ state, onToggleGoalP
                         x={hub.x}
                         y={hub.y + 11}
                         textAnchor="middle"
-                        fill={branchMult < 1 ? '#fda4af' : branchMult > 1 ? '#6ee7b7' : '#cbd5e1'}
+                        fill={branchMult < 1 ? '#fda4af' : branchMult > 1 ? '#6ee7b7' : '#CFE2D7'}
                         fontSize="7.5"
-                        fontFamily="JetBrains Mono, monospace"
+                        fontFamily="Manrope, sans-serif"
                         fontWeight="700"
                       >
                         ×{branchMult.toFixed(2)}
@@ -470,12 +487,12 @@ export const StatsTreeTab: React.FC<StatsTreeTabProps> = ({ state, onToggleGoalP
 
                 {/* Core Node — displays confirmed average rating & real engine contour ring */}
                 <g>
-                  <circle cx={CORE_POS.x} cy={CORE_POS.y} r="37" fill="#0f172a" stroke={coreContourStroke} strokeWidth="2.6" />
+                  <circle cx={CORE_POS.x} cy={CORE_POS.y} r="37" fill="#143528" stroke={coreContourStroke} strokeWidth="2.6" />
                   <circle cx={CORE_POS.x} cy={CORE_POS.y} r="30" fill="none" stroke={coreContourStroke} strokeOpacity="0.45" strokeWidth="1" />
-                  <text x={CORE_POS.x} y={CORE_POS.y - 5} textAnchor="middle" fill="#f5d77f" fontSize="13.5" fontWeight="700">
+                  <text x={CORE_POS.x} y={CORE_POS.y - 5} textAnchor="middle" fill="#E6B566" fontSize="13.5" fontWeight="700">
                     {effective.confirmedAverageRating}
                   </text>
-                  <text x={CORE_POS.x} y={CORE_POS.y + 8} textAnchor="middle" fill="#cbd5e1" fontSize="8">
+                  <text x={CORE_POS.x} y={CORE_POS.y + 8} textAnchor="middle" fill="#CFE2D7" fontSize="8">
                     УР.{levelInfo.level} · ФАКТ
                   </text>
                   <text x={CORE_POS.x} y={CORE_POS.y + 19} textAnchor="middle" fill={coreContourStroke} fontSize="7">
@@ -500,10 +517,10 @@ export const StatsTreeTab: React.FC<StatsTreeTabProps> = ({ state, onToggleGoalP
                   const isSel = selectedStat === key;
                   const branchColor =
                     STAT_META[key].branch === 'body'
-                      ? '#10b981'
+                      ? '#34D399'
                       : STAT_META[key].branch === 'mind'
-                        ? '#38bdf8'
-                        : '#f5d77f';
+                        ? '#E6B566'
+                        : '#E6B566';
 
                   const radius = 26;
                   const circumference = 2 * Math.PI * radius;
@@ -546,19 +563,19 @@ export const StatsTreeTab: React.FC<StatsTreeTabProps> = ({ state, onToggleGoalP
                           cy={pos.y}
                           r={radius + 7}
                           fill="none"
-                          stroke="#f5d77f"
+                          stroke="#E6B566"
                           strokeWidth="1.5"
                           strokeDasharray="4 3"
                         />
                       )}
-                      <circle cx={pos.x} cy={pos.y} r={radius} fill="#0b1224" stroke="rgba(148,163,184,0.28)" strokeWidth="2" />
+                      <circle cx={pos.x} cy={pos.y} r={radius} fill="#0E291E" stroke="rgba(148,163,184,0.28)" strokeWidth="2" />
                       {/* Confirmed progress arc */}
                       <circle
                         cx={pos.x}
                         cy={pos.y}
                         r={radius}
                         fill="none"
-                        stroke={isSel ? '#f5d77f' : branchColor}
+                        stroke={isSel ? '#E6B566' : branchColor}
                         strokeWidth="3"
                         strokeDasharray={circumference}
                         strokeDashoffset={confirmedOffset}
@@ -572,7 +589,7 @@ export const StatsTreeTab: React.FC<StatsTreeTabProps> = ({ state, onToggleGoalP
                         fill="#ffffff"
                         fontSize="14"
                         fontWeight="700"
-                        fontFamily="JetBrains Mono, monospace"
+                        fontFamily="Manrope, sans-serif"
                       >
                         {confirmedVal}
                       </text>
@@ -580,7 +597,7 @@ export const StatsTreeTab: React.FC<StatsTreeTabProps> = ({ state, onToggleGoalP
                         x={pos.x}
                         y={pos.y + 15}
                         textAnchor="middle"
-                        fill={isSel ? '#f5d77f' : '#94a3b8'}
+                        fill={isSel ? '#E6B566' : '#CFE2D7'}
                         fontSize="8.5"
                         fontWeight="600"
                       >
@@ -590,7 +607,7 @@ export const StatsTreeTab: React.FC<StatsTreeTabProps> = ({ state, onToggleGoalP
                         x={pos.x}
                         y={pos.y + 41}
                         textAnchor="middle"
-                        fill={isSel ? '#f5d77f' : '#cbd5e1'}
+                        fill={isSel ? '#E6B566' : '#CFE2D7'}
                         fontSize="10.5"
                         fontWeight={isSel ? '700' : '500'}
                       >
@@ -608,10 +625,10 @@ export const StatsTreeTab: React.FC<StatsTreeTabProps> = ({ state, onToggleGoalP
           <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-3.5">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <div>
-                <div className="text-xs text-slate-400">
+                <div className="text-xs text-[#CFE2D7]/75">
                   Ветка «{selectedMeta.branchLabel}» · Ранг (факт): {getStatRankLabel(selectedConfirmed)}
                 </div>
-                <h3 className="font-display text-2xl font-bold text-[#f5d77f]">
+                <h3 className="font-display text-2xl font-bold text-[#E6B566]">
                   {selectedMeta.label}:{' '}
                   <span className="font-mono tabular-nums">{selectedConfirmed.toFixed(1)}</span> / 100
                   {selectedHasPreviewDiff && (
@@ -621,35 +638,35 @@ export const StatsTreeTab: React.FC<StatsTreeTabProps> = ({ state, onToggleGoalP
                   )}
                 </h3>
               </div>
-              <div className="text-xs font-mono text-slate-300 tabular-nums">
+              <div className="text-xs font-mono text-[#CFE2D7] tabular-nums">
                 Цель: {selectedMeta.targetGoal}/100
               </div>
             </div>
 
             <div className="grid grid-cols-3 gap-2 text-center font-mono text-xs tabular-nums">
-              <div className="rounded-lg bg-[#060a14]/80 border border-slate-800 p-2.5">
-                <div className="text-[11px] text-slate-400 font-sans">База (Точка А+)</div>
-                <div className="text-base font-bold text-slate-100">{selectedBase.toFixed(1)}</div>
+              <div className="rounded-lg bg-[#0B2017]/80 border border-[#5C4018] p-2.5">
+                <div className="text-[11px] text-[#CFE2D7]/75 font-sans">База (Точка А+)</div>
+                <div className="text-base font-bold text-[#F4EFE6]">{selectedBase.toFixed(1)}</div>
               </div>
-              <div className="rounded-lg bg-[#060a14]/80 border border-slate-800 p-2.5">
-                <div className="text-[11px] text-slate-400 font-sans">Экипировка</div>
+              <div className="rounded-lg bg-[#0B2017]/80 border border-[#5C4018] p-2.5">
+                <div className="text-[11px] text-[#CFE2D7]/75 font-sans">Экипировка</div>
                 <div className="text-base font-bold text-emerald-300">
                   {selectedGear >= 0 ? `+${selectedGear}` : selectedGear}
                 </div>
               </div>
-              <div className="rounded-lg bg-[#060a14]/80 border border-slate-800 p-2.5">
-                <div className="text-[11px] text-slate-400 font-sans">Книги / Статьи</div>
-                <div className="text-base font-bold text-sky-300">+{selectedBook}</div>
+              <div className="rounded-lg bg-[#0B2017]/80 border border-[#5C4018] p-2.5">
+                <div className="text-[11px] text-[#CFE2D7]/75 font-sans">Книги / Статьи</div>
+                <div className="text-base font-bold text-[#E6B566]">+{selectedBook}</div>
               </div>
             </div>
 
-            <div className="rounded-lg bg-[#060a14]/75 border border-[#d4af37]/25 p-3 text-xs sm:text-sm text-slate-200 leading-relaxed">
-              <strong className="text-[#f5d77f]">Фактическая расшифровка ({Math.round(selectedConfirmed)}):</strong>{' '}
+            <div className="rounded-lg bg-[#0B2017]/75 border border-[#C88A3B]/25 p-3 text-xs sm:text-sm text-[#F4EFE6]/90 leading-relaxed">
+              <strong className="text-[#E6B566]">Фактическая расшифровка ({Math.round(selectedConfirmed)}):</strong>{' '}
               {selectedMeta.benchmarkText(selectedConfirmed)}
             </div>
 
             <div>
-              <div className="text-xs text-slate-400 mb-1.5">
+              <div className="text-xs text-[#CFE2D7]/75 mb-1.5">
                 Какие действия качают «{selectedMeta.label}» (кросс-влияние):
               </div>
               <div className="flex flex-wrap gap-2 text-xs font-mono tabular-nums">
@@ -657,22 +674,22 @@ export const StatsTreeTab: React.FC<StatsTreeTabProps> = ({ state, onToggleGoalP
                   <span
                     key={act.label}
                     title={act.reason}
-                    className={`rounded bg-[#060a14] border px-2.5 py-1 text-slate-200 ${
+                    className={`rounded bg-[#0B2017] border px-2.5 py-1 text-[#F4EFE6]/90 ${
                       act.highStrainRestricted
                         ? 'border-rose-500/50 text-rose-100'
                         : act.cascadeMult > 1
                           ? 'border-emerald-500/40'
-                          : 'border-slate-700/80'
+                          : 'border-[#5C4018]'
                     }`}
                   >
-                    {act.label} · <strong className="text-[#f5d77f]">{act.pct}%</strong>{' '}
+                    {act.label} · <strong className="text-[#E6B566]">{act.pct}%</strong>{' '}
                     <span
                       className={
                         act.cascadeMult < 1
                           ? 'text-rose-300'
                           : act.cascadeMult > 1
                             ? 'text-emerald-300'
-                            : 'text-slate-400'
+                            : 'text-[#CFE2D7]/75'
                       }
                     >
                       (×{act.cascadeMult.toFixed(2)})
@@ -687,12 +704,12 @@ export const StatsTreeTab: React.FC<StatsTreeTabProps> = ({ state, onToggleGoalP
         /* Data Matrix View */
         <div className="space-y-5">
           <div className="deco-panel rounded-xl p-4 sm:p-5 overflow-x-auto">
-            <h3 className="font-display text-xl font-bold text-[#f5d77f] mb-3">
+            <h3 className="font-display text-xl font-bold text-[#E6B566] mb-3">
               Матрица 9 атрибутов (подтверждённый факт{state.goalPreviewStr75 ? ' vs превью цели' : ''})
             </h3>
             <table className="w-full text-left border-collapse text-xs sm:text-sm">
               <thead>
-                <tr className="border-b border-[#d4af37]/30 text-[11px] text-slate-400">
+                <tr className="border-b border-[#C88A3B]/30 text-[11px] text-[#CFE2D7]/75">
                   <th className="py-2 pr-3 font-semibold">Атрибут</th>
                   <th className="py-2 px-2 font-semibold text-right">База</th>
                   <th className="py-2 px-2 font-semibold text-right">Вещи</th>
@@ -704,7 +721,7 @@ export const StatsTreeTab: React.FC<StatsTreeTabProps> = ({ state, onToggleGoalP
                   <th className="py-2 pl-3 font-semibold min-w-[110px]">До цели (факт)</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-800/80 font-mono tabular-nums">
+              <tbody className="divide-y divide-[#5C4018] font-mono tabular-nums">
                 {STAT_KEYS.map((key) => {
                   const meta = STAT_META[key];
                   const confirmed = effective.confirmedTotal[key];
@@ -716,27 +733,27 @@ export const StatsTreeTab: React.FC<StatsTreeTabProps> = ({ state, onToggleGoalP
                       key={key}
                       onClick={() => setSelectedStat(key)}
                       className={`cursor-pointer transition-colors ${
-                        isSel ? 'bg-[#d4af37]/12' : 'hover:bg-[#d4af37]/5'
+                        isSel ? 'bg-[#C88A3B]/12' : 'hover:bg-[#C88A3B]/5'
                       }`}
                     >
                       <td className="py-2.5 pr-3 font-sans">
-                        <div className={`font-semibold ${isSel ? 'text-[#f5d77f]' : 'text-slate-100'}`}>
+                        <div className={`font-semibold ${isSel ? 'text-[#E6B566]' : 'text-[#F4EFE6]'}`}>
                           {meta.label}
                         </div>
-                        <div className="text-[11px] text-slate-400">
+                        <div className="text-[11px] text-[#CFE2D7]/75">
                           {meta.branchLabel} · {getStatRankLabel(confirmed)}
                         </div>
                       </td>
-                      <td className="py-2.5 px-2 text-right text-slate-300">
+                      <td className="py-2.5 px-2 text-right text-[#CFE2D7]">
                         {effective.base[key].toFixed(1)}
                       </td>
                       <td className="py-2.5 px-2 text-right text-emerald-300">
                         {effective.gearBonus[key] > 0 ? `+${effective.gearBonus[key]}` : effective.gearBonus[key]}
                       </td>
-                      <td className="py-2.5 px-2 text-right text-sky-300">
+                      <td className="py-2.5 px-2 text-right text-[#E6B566]">
                         +{effective.bookBonus[key]}
                       </td>
-                      <td className="py-2.5 px-2 text-right font-bold text-[#f5d77f]">
+                      <td className="py-2.5 px-2 text-right font-bold text-[#E6B566]">
                         {confirmed.toFixed(1)}
                       </td>
                       {state.goalPreviewStr75 && (
@@ -746,13 +763,13 @@ export const StatsTreeTab: React.FC<StatsTreeTabProps> = ({ state, onToggleGoalP
                       )}
                       <td className="py-2.5 pl-3">
                         <div className="flex items-center gap-2">
-                          <div className="flex-1 h-2 rounded-sm bg-[#060a14] border border-slate-700 overflow-hidden">
+                          <div className="flex-1 h-2 rounded-sm bg-[#0B2017] border border-[#5C4018] overflow-hidden">
                             <div
-                              className="h-full bg-gradient-to-r from-[#b38b22] to-[#f5d77f]"
+                              className="h-full bg-gradient-to-r from-[#5C4018] to-[#E6B566]"
                               style={{ width: `${pctGoal}%` }}
                             />
                           </div>
-                          <span className="text-[11px] text-slate-400 w-9 text-right">
+                          <span className="text-[11px] text-[#CFE2D7]/75 w-9 text-right">
                             /{meta.targetGoal}
                           </span>
                         </div>
@@ -766,38 +783,38 @@ export const StatsTreeTab: React.FC<StatsTreeTabProps> = ({ state, onToggleGoalP
 
           {/* Cross-Influence Matrix Reference */}
           <div className="deco-panel rounded-xl p-4 sm:p-5">
-            <h3 className="font-display text-xl font-bold text-[#f5d77f] mb-1">
+            <h3 className="font-display text-xl font-bold text-[#E6B566] mb-1">
               Таблица кросс-влияния действий
             </h3>
-            <p className="text-xs text-slate-400 mb-3">
+            <p className="text-xs text-[#CFE2D7]/75 mb-3">
               Каждое подтверждённое действие распределяет опыт сразу на 3 характеристики
             </p>
-            <div className="divide-y divide-slate-800/80 text-xs">
+            <div className="divide-y divide-[#5C4018] text-xs">
               {(Object.entries(CROSS_INFLUENCE) as [ActionCategory, (typeof CROSS_INFLUENCE)[ActionCategory]][]).map(
                 ([cat, cfg]) => {
                   const eff = systemCascade.getCategoryEffect(cat, 1.5);
                   return (
                     <div key={cat} className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-semibold text-slate-100">{cfg.label}</span>
+                        <span className="font-semibold text-[#F4EFE6]">{cfg.label}</span>
                         <span
                           className={`px-1.5 py-0.5 rounded text-[10px] font-mono border ${
                             eff.multiplier < 1
                               ? 'bg-rose-950/50 border-rose-500/40 text-rose-200'
                               : eff.multiplier > 1
                                 ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-200'
-                                : 'bg-slate-900 border-slate-700 text-slate-300'
+                                : 'bg-[#0B2017] border-[#5C4018] text-[#CFE2D7]'
                           }`}
                           title={eff.reason}
                         >
                           каскад ×{eff.multiplier.toFixed(2)}
                         </span>
                       </div>
-                      <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono tabular-nums text-slate-300">
+                      <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono tabular-nums text-[#CFE2D7]">
                         {(Object.entries(cfg.weights) as [StatKey, number][]).map(([st, w]) => (
                           <span key={st}>
                             {STAT_META[st].label}{' '}
-                            <strong className="text-[#f5d77f]">{Math.round(w * 100)}%</strong>
+                            <strong className="text-[#E6B566]">{Math.round(w * 100)}%</strong>
                           </span>
                         ))}
                       </div>
@@ -814,17 +831,17 @@ export const StatsTreeTab: React.FC<StatsTreeTabProps> = ({ state, onToggleGoalP
       <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
           <div>
-            <h3 className="font-display text-xl font-bold text-[#f5d77f] flex items-center gap-2">
-              <TrendingUp className="w-5 h-5 text-[#d4af37]" />
+            <h3 className="font-display text-xl font-bold text-[#E6B566] flex items-center gap-2">
+              <TrendingUp className="w-5 h-5 text-[#C88A3B]" />
               Динамика «{selectedMeta.label}» за 30 дней (только факт)
             </h3>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-[#CFE2D7]/75">
               Построено по подтверждённым событиям из Хроники и накопленному XP (режим предпросмотра не влияет на график)
             </p>
           </div>
           <div className="font-mono text-xs tabular-nums text-right">
-            <span className="text-slate-400">Прирост 30д: </span>
-            <strong className={history30d.total30dDelta > 0 ? 'text-emerald-300' : 'text-[#f5d77f]'}>
+            <span className="text-[#CFE2D7]/75">Прирост 30д: </span>
+            <strong className={history30d.total30dDelta > 0 ? 'text-emerald-300' : 'text-[#E6B566]'}>
               +{history30d.total30dDelta.toFixed(2)}
             </strong>
           </div>
@@ -840,8 +857,8 @@ export const StatsTreeTab: React.FC<StatsTreeTabProps> = ({ state, onToggleGoalP
                 onClick={() => setSelectedStat(key)}
                 className={`min-h-[34px] px-2.5 rounded-md text-xs font-medium border transition-colors whitespace-nowrap ${
                   isSel
-                    ? 'bg-[#d4af37] text-[#060a14] border-[#f5d77f] font-bold'
-                    : 'bg-[#060a14]/75 text-slate-300 border-slate-700/90 hover:border-[#d4af37]/60'
+                    ? 'bg-[#C88A3B] text-[#0B2017] border-[#E6B566] font-bold'
+                    : 'bg-[#0B2017]/75 text-[#CFE2D7] border-[#5C4018] hover:border-[#C88A3B]/60'
                 }`}
               >
                 {STAT_META[key].label}
@@ -850,55 +867,55 @@ export const StatsTreeTab: React.FC<StatsTreeTabProps> = ({ state, onToggleGoalP
           })}
         </div>
 
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-mono tabular-nums text-slate-300">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-mono tabular-nums text-[#CFE2D7]">
           <span>
-            Факт: <strong className="text-[#f5d77f]">{selectedConfirmed.toFixed(1)}/100</strong>
+            Факт: <strong className="text-[#E6B566]">{selectedConfirmed.toFixed(1)}/100</strong>
           </span>
-          <span className="text-slate-600">·</span>
+          <span className="text-[#CFE2D7]/50">·</span>
           <span>
             Событий по стату (30д): <strong className="text-white">{history30d.matchingEventsCount}</strong>
           </span>
-          <span className="text-slate-600">·</span>
+          <span className="text-[#CFE2D7]/50">·</span>
           <span>
             Накоплено XP (лог/всего):{' '}
             <strong className="text-emerald-300">
               {history30d.total30dXp} / {state.totalXp} XP
             </strong>
           </span>
-          <span className="text-slate-600">·</span>
+          <span className="text-[#CFE2D7]/50">·</span>
           <span>
-            Цель: <strong className="text-sky-300">{selectedMeta.targetGoal}/100</strong>
+            Цель: <strong className="text-[#E6B566]">{selectedMeta.targetGoal}/100</strong>
           </span>
         </div>
 
-        <div className="w-full h-56 sm:h-64 rounded-lg bg-[#050811] border border-[#d4af37]/25 p-2 sm:p-3">
+        <div className="w-full h-56 sm:h-64 rounded-lg bg-[#081711] border border-[#C88A3B]/25 p-2 sm:p-3">
           <ResponsiveContainer width="100%" height="100%">
             <LineChart data={history30d.series} margin={{ top: 10, right: 16, left: -14, bottom: 2 }}>
               <CartesianGrid strokeDasharray="3 4" stroke="rgba(148,163,184,0.14)" vertical={false} />
               <XAxis
                 dataKey="label"
                 interval={4}
-                stroke="#94a3b8"
-                tick={{ fill: '#94a3b8', fontSize: 11, fontFamily: 'JetBrains Mono, monospace' }}
+                stroke="#CFE2D7"
+                tick={{ fill: '#CFE2D7', fontSize: 11, fontFamily: 'Manrope, sans-serif' }}
                 tickLine={false}
                 axisLine={{ stroke: 'rgba(212,175,55,0.25)' }}
               />
               <YAxis
                 domain={yDomain}
-                stroke="#94a3b8"
-                tick={{ fill: '#94a3b8', fontSize: 11, fontFamily: 'JetBrains Mono, monospace' }}
+                stroke="#CFE2D7"
+                tick={{ fill: '#CFE2D7', fontSize: 11, fontFamily: 'Manrope, sans-serif' }}
                 tickLine={false}
                 axisLine={false}
                 tickFormatter={(v: number) => v.toFixed(1)}
               />
               <Tooltip
                 contentStyle={{
-                  backgroundColor: '#060a14',
+                  backgroundColor: '#0B2017',
                   borderColor: 'rgba(212,175,55,0.55)',
                   borderRadius: '8px',
                   fontSize: '12px',
-                  fontFamily: 'JetBrains Mono, monospace',
-                  color: '#f1f5f9',
+                  fontFamily: 'Manrope, sans-serif',
+                  color: '#F4EFE6',
                 }}
                 formatter={(value: unknown) => {
                   const num = typeof value === 'number' ? value : Number(value);
@@ -937,21 +954,21 @@ export const StatsTreeTab: React.FC<StatsTreeTabProps> = ({ state, onToggleGoalP
                         cx={cx}
                         cy={cy}
                         r={4.5}
-                        fill="#f5d77f"
-                        stroke="#060a14"
+                        fill="#E6B566"
+                        stroke="#0B2017"
                         strokeWidth={1.5}
                       />
                     );
                   }
                   return null;
                 }}
-                activeDot={{ r: 6, fill: '#f5d77f', stroke: '#ffffff', strokeWidth: 1.5 }}
+                activeDot={{ r: 6, fill: '#E6B566', stroke: '#ffffff', strokeWidth: 1.5 }}
               />
             </LineChart>
           </ResponsiveContainer>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#CFE2D7]/75">
           <span>Золотые точки отмечают дни с реальными подтверждёнными событиями по стату «{selectedMeta.label}»</span>
           <span className="font-mono tabular-nums">Окно: последние 30 дней</span>
         </div>

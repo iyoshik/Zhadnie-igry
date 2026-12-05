@@ -19,7 +19,7 @@ export const PROOF_TIER_META: Record<ProofTierId, ProofTierMeta> = {
     label: 'Текст / заметка',
     multiplier: 0.9,
     description: 'Базовое текстовое описание факта без замеров, фото или внешней ссылки',
-    badgeClass: 'bg-slate-900 border-slate-700 text-slate-300',
+    badgeClass: 'bg-[#0B2017] border-[#5C4018] text-[#CFE2D7]',
   },
   log_timer: {
     id: 'log_timer',
@@ -28,7 +28,7 @@ export const PROOF_TIER_META: Record<ProofTierId, ProofTierMeta> = {
     label: 'Лог / таймер / цифры',
     multiplier: 1.0,
     description: 'Подтверждено таймером, структурированным логом или конкретными цифрами (мин/повт/грн/часы)',
-    badgeClass: 'bg-sky-950/60 border-sky-500/45 text-sky-200',
+    badgeClass: 'bg-[#143528] border-[#C88A3B]/60 text-[#E6B566]',
   },
   photo_screen: {
     id: 'photo_screen',
@@ -46,7 +46,7 @@ export const PROOF_TIER_META: Record<ProofTierId, ProofTierMeta> = {
     label: 'Ссылка / артефакт',
     multiplier: 1.22,
     description: 'Подтверждено проверяемой внешней ссылкой (GitHub, коммит, Google Doc, демо)',
-    badgeClass: 'bg-[#d4af37]/20 border-[#f5d77f]/60 text-[#f5d77f]',
+    badgeClass: 'bg-[#C88A3B]/20 border-[#E6B566]/70 text-[#E6B566]',
   },
   video_voice_verified: {
     id: 'video_voice_verified',
@@ -55,7 +55,7 @@ export const PROOF_TIER_META: Record<ProofTierId, ProofTierMeta> = {
     label: 'Видео / голос / подтв.',
     multiplier: 1.3,
     description: 'Подтверждено видео-ссылкой (YouTube/Shorts/Loom/Drive), голосовой диктовкой или двойной уликой',
-    badgeClass: 'bg-purple-950/60 border-purple-400/60 text-purple-200',
+    badgeClass: 'bg-[#B85A1E]/25 border-[#B85A1E] text-[#F4EFE6]',
   },
 };
 

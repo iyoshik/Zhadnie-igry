@@ -29,8 +29,8 @@ export const HABIT_BRANCH_META: Record<
   finance_ai: {
     label: 'Финансы и SaaS / AI-продукт',
     shortLabel: 'Финансы · AI',
-    accentClass: 'text-[#f5d77f]',
-    badgeClass: 'bg-[#d4af37]/15 border-[#d4af37]/50 text-[#f5d77f]',
+    accentClass: 'text-[#E6B566]',
+    badgeClass: 'bg-[#C88A3B]/20 border-[#C88A3B]/60 text-[#E6B566]',
     tab: 'finance',
   },
   body_regime: {
@@ -50,8 +50,8 @@ export const HABIT_BRANCH_META: Record<
   focus_english_antirelapse: {
     label: 'Фокус, английский и анти-срыв',
     shortLabel: 'Фокус · EN · Анти-срыв',
-    accentClass: 'text-sky-300',
-    badgeClass: 'bg-sky-950/55 border-sky-500/45 text-sky-200',
+    accentClass: 'text-[#CFE2D7]',
+    badgeClass: 'bg-[#143528] border-[#C88A3B]/55 text-[#CFE2D7]',
     tab: 'profession_books',
   },
 };
@@ -951,15 +951,15 @@ export const TASK_IMPORTANCE_META: Record<
     label: 'Важно, но не горит',
     shortLabel: 'Важно',
     rank: 1,
-    badgeClass: 'bg-[#d4af37]/20 border-[#f5d77f]/65 text-[#f5d77f]',
-    borderClass: 'border-[#d4af37]/35',
+    badgeClass: 'bg-[#C88A3B]/20 border-[#E6B566]/65 text-[#E6B566]',
+    borderClass: 'border-[#C88A3B]/45',
   },
   background: {
     label: 'Фон / мелочи',
     shortLabel: 'Фон',
     rank: 2,
-    badgeClass: 'bg-slate-800/80 border-slate-600/70 text-slate-300',
-    borderClass: 'border-slate-800',
+    badgeClass: 'bg-[#143528] border-[#5C4018] text-[#CFE2D7]',
+    borderClass: 'border-[#5C4018]',
   },
 };
 

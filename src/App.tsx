@@ -150,7 +150,6 @@ import {
   formatResourceDeltasSummary,
   formatStatDeltasSummary,
 } from './utils/quickActions';
-import { AvatarPedestal } from './components/AvatarPedestal';
 import { BroadcastOutcomeCard } from './components/BroadcastOutcomeCard';
 import { CauseLogPanel } from './components/CauseLogPanel';
 import type { QuickActionSubmitPayload } from './components/QuickActionsPanel';
@@ -5091,7 +5090,7 @@ export default function App() {
               ? 'border-rose-500/50 bg-rose-950/95 text-rose-100'
               : restoreNotice.kind === 'ok'
                 ? 'border-emerald-500/50 bg-emerald-950/95 text-emerald-100'
-                : 'border-sky-500/50 bg-sky-950/95 text-sky-100'
+                : 'border-[#C88A3B]/60 bg-[#0E291E]/95 text-[#F4EFE6]'
           }`}
         >
           <div className="max-w-5xl mx-auto px-3 sm:px-5 py-2 flex items-center justify-between gap-2 text-xs">
@@ -5130,14 +5129,14 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setBlockedDriveConflict(null)}
-                className="w-8 h-8 rounded-md bg-slate-800/80 text-slate-300 hover:text-white flex items-center justify-center"
+                className="w-8 h-8 rounded-md bg-[#143528] border border-[#5C4018] text-[#CFE2D7] hover:text-[#F4EFE6] hover:border-[#C88A3B] flex items-center justify-center"
                 aria-label="Закрыть предупреждение"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="space-y-3 text-xs text-slate-200 leading-relaxed">
+            <div className="space-y-3 text-xs text-[#CFE2D7] leading-relaxed">
               <p>
                 Защита прогресса остановила запись в{' '}
                 <strong className="text-[#E6B566]">{DRIVE_SYNC_FILENAME}</strong>, потому что в
@@ -5151,8 +5150,8 @@ export default function App() {
               </ul>
 
               <div className="grid grid-cols-2 gap-2 font-mono text-[11px]">
-                <div className="rounded-lg bg-[#081711]/85 border border-slate-800 p-2.5 space-y-1">
-                  <div className="text-slate-400 font-sans font-semibold">Локально сейчас</div>
+                <div className="rounded-lg bg-[#081711]/85 border border-[#5C4018] p-2.5 space-y-1">
+                  <div className="text-[#CFE2D7]/75 font-sans font-semibold">Локально сейчас</div>
                   <div>Питание сегодня: {blockedDriveConflict.risk.localSummary.foodToday}</div>
                   <div>4 Столпа сегодня: {blockedDriveConflict.risk.localSummary.pillarsToday}/4</div>
                   <div>Привычки сегодня: {blockedDriveConflict.risk.localSummary.habitsToday}</div>
@@ -5176,7 +5175,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setBlockedDriveConflict(null)}
-                className="btn-3d-navy min-h-[38px] px-3 rounded-lg text-xs text-slate-200"
+                className="btn-3d-navy min-h-[38px] px-3 rounded-lg text-xs text-[#F4EFE6]"
               >
                 Отмена
               </button>
@@ -5230,32 +5229,6 @@ export default function App() {
               <CauseLogPanel state={state} onNavigateTab={handleSelectTab} />
             )}
 
-            {drawerTab === 'pedestal' && (
-              <AvatarPedestal
-                state={state}
-                activeTab="day_season"
-                hideNavTabs
-                onSelectTab={handleSelectTab}
-                onSetAvatarMode={handleSetAvatarMode}
-                onSetAvatarViewMode={handleSetAvatarViewMode}
-                onSelectActiveEquippedItem={handleSelectActiveEquippedItem}
-                onSetItemPhoto={handleSetItemPhoto}
-                onQuickAddProgressPhoto={handleQuickAddProgressPhoto}
-                onDeleteWeightPhoto={handleDeleteWeightPhoto}
-                onToggleGoalPreview={handleToggleGoalPreview}
-                onToggleMorale={handleToggleMorale}
-                onToggleBlackoutMode={handleToggleBlackoutMode}
-                onLogPillarToggle={handleLogPillarToggle}
-                onToggleMainStep={handleToggleMainStep}
-                onCompleteBlackoutAction={handleCompleteBlackoutAction}
-                onUpdateCustomPillarTasks={handleUpdateCustomPillarTasks}
-                onSaveMainStepText={handleSaveMainStepText}
-                onCyclePillarVariant={handleCyclePillarVariant}
-                onTogglePillarMicroMode={handleTogglePillarMicroMode}
-                onSavePillarArtifact={handleSavePillarArtifact}
-              />
-            )}
-
             {drawerTab === 'day_season' && (
               <DaySeasonTab
                 state={state}
@@ -5267,6 +5240,15 @@ export default function App() {
                 onAddCustomQuest={handleAddCustomQuest}
                 onAddThought={handleAddThought}
                 onToggleBlackoutMode={handleToggleBlackoutMode}
+                onToggleMorale={handleToggleMorale}
+                onLogPillarToggle={handleLogPillarToggle}
+                onToggleMainStep={handleToggleMainStep}
+                onCompleteBlackoutAction={handleCompleteBlackoutAction}
+                onUpdateCustomPillarTasks={handleUpdateCustomPillarTasks}
+                onSaveMainStepText={handleSaveMainStepText}
+                onCyclePillarVariant={handleCyclePillarVariant}
+                onTogglePillarMicroMode={handleTogglePillarMicroMode}
+                onSavePillarArtifact={handleSavePillarArtifact}
                 onAdvanceDay={handleAdvanceDay}
                 onLogRelapse={handleLogRelapse}
                 onAdvanceRecoveryQuestStep={handleAdvanceRecoveryQuestStep}
@@ -5542,7 +5524,7 @@ export default function App() {
             {drawerTab === 'avatar_3d' && (
               <Suspense
                 fallback={
-                  <div className="deco-panel rounded-xl p-6 text-center text-xs text-slate-300">
+                  <div className="deco-panel rounded-xl p-6 text-center text-xs text-[#CFE2D7]">
                     Загрузка модуля 3D-аватара...
                   </div>
                 }

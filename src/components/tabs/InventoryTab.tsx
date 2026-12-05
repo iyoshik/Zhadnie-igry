@@ -32,9 +32,9 @@ const RARITY_CONFIG: Record<
 > = {
   gray: {
     label: 'Серый · Старт',
-    border: 'border-slate-500/50',
-    text: 'text-slate-300',
-    bg: 'bg-slate-800/30',
+    border: 'border-[#C88A3B]/55',
+    text: 'text-[#CFE2D7]',
+    bg: 'bg-[#143528]/60',
   },
   green: {
     label: 'Зелёный · Спорт',
@@ -44,21 +44,21 @@ const RARITY_CONFIG: Record<
   },
   blue: {
     label: 'Синий · Редкий',
-    border: 'border-sky-500/55',
-    text: 'text-sky-300',
-    bg: 'bg-sky-950/25',
+    border: 'border-[#C88A3B]/70',
+    text: 'text-[#E6B566]',
+    bg: 'bg-[#143528]/80',
   },
   purple: {
     label: 'Фиолетовый · Эпик',
-    border: 'border-purple-500/55',
-    text: 'text-purple-300',
-    bg: 'bg-purple-950/25',
+    border: 'border-[#B85A1E]/75',
+    text: 'text-[#E6B566]',
+    bg: 'bg-[#B85A1E]/18',
   },
   gold: {
     label: 'Золотой · Легенда',
-    border: 'border-[#f5d77f]/70',
-    text: 'text-[#f5d77f]',
-    bg: 'bg-[#d4af37]/10',
+    border: 'border-[#E6B566]/70',
+    text: 'text-[#E6B566]',
+    bg: 'bg-[#C88A3B]/10',
   },
 };
 
@@ -137,7 +137,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
         category: String(data.category || 'Экипировка'),
         rarity,
         colorName: String(data.colorName || 'Не определён'),
-        colorHex: /^#[0-9a-fA-F]{6}$/.test(String(data.colorHex)) ? data.colorHex : '#d4af37',
+        colorHex: /^#[0-9a-fA-F]{6}$/.test(String(data.colorHex)) ? data.colorHex : '#C88A3B',
         description: String(data.description || 'Предмет просканирован через Gemini Vision API.'),
         owned: true,
         equipped: true,
@@ -211,10 +211,10 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
       <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h2 className="font-display text-2xl font-bold text-[#f5d77f]">
+            <h2 className="font-display text-2xl font-bold text-[#E6B566]">
               Инвентарь и Экипировка
             </h2>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-[#CFE2D7]/75">
               Прикрепите реальное фото к любой своей вещи (куртке, кроссовкам, телефону) — при нажатии «Надеть» оно отобразится на аватаре в режиме «Вещь (фото)»
             </p>
           </div>
@@ -260,11 +260,11 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
         </div>
 
         {pendingCameraConfirm && (
-          <div className="rounded-lg bg-[#0c1428] border border-[#d4af37]/55 p-3 space-y-2 text-xs">
-            <div className="font-semibold text-[#f5d77f]">
+          <div className="rounded-lg bg-[#0E291E] border border-[#C88A3B]/55 p-3 space-y-2 text-xs">
+            <div className="font-semibold text-[#E6B566]">
               Подтвердить использование камеры (однократно)
             </div>
-            <p className="text-slate-300 leading-relaxed">
+            <p className="text-[#CFE2D7] leading-relaxed">
               Камера используется для сканирования предметов экипировки. Подтверждение сохранится в приложении и Google Drive, чтобы не спрашивать повторно.
             </p>
             <div className="flex flex-wrap items-center gap-2">
@@ -287,7 +287,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
               <button
                 type="button"
                 onClick={() => setPendingCameraConfirm(false)}
-                className="btn-3d-navy min-h-[34px] px-3 rounded-md text-xs text-slate-300"
+                className="btn-3d-navy min-h-[34px] px-3 rounded-md text-xs text-[#CFE2D7]"
               >
                 Отмена
               </button>
@@ -304,22 +304,22 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
 
         {/* Newly Scanned Item Preview Banner */}
         {lastScanned && (
-          <div className="rounded-lg bg-[#060a14]/90 border border-[#f5d77f]/55 p-3.5 flex flex-col sm:flex-row items-start sm:items-center gap-3">
+          <div className="rounded-lg bg-[#0B2017]/90 border border-[#E6B566]/55 p-3.5 flex flex-col sm:flex-row items-start sm:items-center gap-3">
             {lastScanned.photoDataUrl && (
               <img
                 src={lastScanned.photoDataUrl}
                 alt={lastScanned.name}
                 referrerPolicy="no-referrer"
-                className="w-16 h-16 rounded-lg object-cover border border-[#d4af37]/50 shrink-0"
+                className="w-16 h-16 rounded-lg object-cover border border-[#C88A3B]/50 shrink-0"
               />
             )}
             <div className="min-w-0 flex-1 space-y-1">
-              <div className="text-[11px] text-[#f5d77f] font-semibold flex items-center gap-1.5">
+              <div className="text-[11px] text-[#E6B566] font-semibold flex items-center gap-1.5">
                 <Sparkles className="w-3.5 h-3.5" />
                 Добавлено через Gemini Vision и надето · Цвет: {lastScanned.colorName}
               </div>
-              <div className="text-sm font-bold text-slate-100">{lastScanned.name}</div>
-              <p className="text-xs text-slate-400">{lastScanned.description}</p>
+              <div className="text-sm font-bold text-[#F4EFE6]">{lastScanned.name}</div>
+              <p className="text-xs text-[#CFE2D7]/75">{lastScanned.description}</p>
             </div>
           </div>
         )}
@@ -331,8 +331,8 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
             onClick={() => setFilter('all')}
             className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold border transition-colors ${
               filter === 'all'
-                ? 'bg-[#d4af37] text-[#060a14] border-[#f5d77f]'
-                : 'bg-[#060a14]/75 text-slate-300 border-slate-700 hover:border-slate-500'
+                ? 'bg-[#C88A3B] text-[#0B2017] border-[#E6B566]'
+                : 'bg-[#0B2017]/75 text-[#CFE2D7] border-[#5C4018] hover:border-[#C88A3B]'
             }`}
           >
             Все ({state.inventory.length})
@@ -344,8 +344,8 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
               onClick={() => setFilter(r)}
               className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold border transition-colors ${
                 filter === r
-                  ? 'bg-[#d4af37] text-[#060a14] border-[#f5d77f]'
-                  : `bg-[#060a14]/75 ${RARITY_CONFIG[r].text} border-slate-700/90 hover:border-slate-500`
+                  ? 'bg-[#C88A3B] text-[#0B2017] border-[#E6B566]'
+                  : `bg-[#0B2017]/75 ${RARITY_CONFIG[r].text} border-[#5C4018] hover:border-[#C88A3B]`
               }`}
             >
               {RARITY_CONFIG[r].label.split(' · ')[0]}
@@ -369,12 +369,12 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
               <div className="space-y-2">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2 text-[11px] text-slate-400">
+                    <div className="flex items-center gap-2 text-[11px] text-[#CFE2D7]/75">
                       <span className={`font-semibold ${rCfg.text}`}>{rCfg.label}</span>
                       <span aria-hidden="true">·</span>
                       <span>{item.category}</span>
                     </div>
-                    <h3 className="text-sm sm:text-base font-bold text-slate-100 mt-0.5 leading-snug">
+                    <h3 className="text-sm sm:text-base font-bold text-[#F4EFE6] mt-0.5 leading-snug">
                       {item.name}
                     </h3>
                   </div>
@@ -384,11 +384,11 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
                       src={item.photoDataUrl}
                       alt={item.name}
                       referrerPolicy="no-referrer"
-                      className="w-14 h-14 rounded-lg object-cover border border-[#d4af37]/55 shrink-0"
+                      className="w-14 h-14 rounded-lg object-cover border border-[#C88A3B]/55 shrink-0"
                     />
                   ) : (
                     <div
-                      className="w-9 h-9 rounded-md border border-slate-600/80 shrink-0 flex items-center justify-center"
+                      className="w-9 h-9 rounded-md border border-[#C88A3B]/55 shrink-0 flex items-center justify-center"
                       style={{ backgroundColor: item.colorHex }}
                       title={`Цвет: ${item.colorName}`}
                     >
@@ -401,7 +401,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
                   )}
                 </div>
 
-                <p className="text-xs text-slate-300/90 leading-relaxed">{item.description}</p>
+                <p className="text-xs text-[#CFE2D7] leading-relaxed">{item.description}</p>
 
                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-mono tabular-nums pt-1">
                   {bonusEntries.map(([st, val]) => (
@@ -412,14 +412,14 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
                       {STAT_META[st].label} {val >= 0 ? `+${val}` : val}
                     </span>
                   ))}
-                  <span className="text-slate-500">·</span>
-                  <span className="text-slate-400 font-sans text-[11px]">
+                  <span className="text-[#CFE2D7]/60">·</span>
+                  <span className="text-[#CFE2D7]/75 font-sans text-[11px]">
                     {item.photoDataUrl ? 'Реальное фото прикреплено' : 'Фото не прикреплено'}
                   </span>
                   {item.equipped && state.activeEquippedItemId === item.id && (
                     <>
-                      <span className="text-slate-500">·</span>
-                      <span className="text-[#f5d77f] font-sans text-[11px] font-semibold">
+                      <span className="text-[#CFE2D7]/60">·</span>
+                      <span className="text-[#E6B566] font-sans text-[11px] font-semibold">
                         В центре
                       </span>
                     </>
@@ -427,7 +427,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
                 </div>
               </div>
 
-              <div className="pt-2.5 border-t border-slate-800/70 flex flex-wrap items-center justify-between gap-2">
+              <div className="pt-2.5 border-t border-[#5C4018] flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
@@ -436,12 +436,12 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
                       pendingPhotoItemIdRef.current = item.id;
                       perItemFileInputRef.current?.click();
                     }}
-                    className="btn-3d-navy min-h-[38px] px-2.5 rounded-lg text-[11px] text-slate-200 flex items-center gap-1.5 whitespace-nowrap"
+                    className="btn-3d-navy min-h-[38px] px-2.5 rounded-lg text-[11px] text-[#F4EFE6]/90 flex items-center gap-1.5 whitespace-nowrap"
                   >
                     {isUploading ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     ) : (
-                      <ImagePlus className="w-3.5 h-3.5 text-[#d4af37]" />
+                      <ImagePlus className="w-3.5 h-3.5 text-[#C88A3B]" />
                     )}
                     <span>{item.photoDataUrl ? 'Сменить фото' : 'Загрузить / Снять фото'}</span>
                   </button>
@@ -450,7 +450,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
                     <button
                       type="button"
                       onClick={() => onSetItemPhoto(item.id, undefined)}
-                      className="min-h-[38px] px-2.5 rounded-lg bg-[#060a14]/70 border border-slate-700 text-[11px] text-slate-300 hover:text-rose-300 hover:border-rose-500/50 flex items-center gap-1 whitespace-nowrap"
+                      className="min-h-[38px] px-2.5 rounded-lg bg-[#0B2017]/70 border border-[#5C4018] text-[11px] text-[#CFE2D7] hover:text-rose-300 hover:border-rose-500/50 flex items-center gap-1 whitespace-nowrap"
                       title="Удалить фото вещи"
                       aria-label={`Удалить фото ${item.name}`}
                     >
@@ -465,7 +465,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
                     type="button"
                     onClick={() => onToggleEquip(item.id)}
                     className={`min-h-[40px] px-3.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap ${
-                      item.equipped ? 'btn-3d-navy text-slate-200' : 'btn-3d-gold'
+                      item.equipped ? 'btn-3d-navy text-[#F4EFE6]/90' : 'btn-3d-gold'
                     }`}
                   >
                     {item.equipped ? (
@@ -481,7 +481,7 @@ export const InventoryTab: React.FC<InventoryTabProps> = ({
                   <button
                     type="button"
                     onClick={() => onUnlockItem(item.id)}
-                    className="btn-3d-navy min-h-[40px] px-3.5 rounded-lg text-xs text-[#f5d77f] flex items-center gap-1.5 whitespace-nowrap"
+                    className="btn-3d-navy min-h-[40px] px-3.5 rounded-lg text-xs text-[#E6B566] flex items-center gap-1.5 whitespace-nowrap"
                   >
                     <Unlock className="w-3.5 h-3.5" />
                     <span>Получено</span>

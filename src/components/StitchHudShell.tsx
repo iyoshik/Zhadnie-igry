@@ -1,4 +1,5 @@
 import React, { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import {
   Activity,
   AlertTriangle,
@@ -49,7 +50,7 @@ const Avatar3DCanvas = lazy(() =>
   import('./Avatar3DCanvas').then((m) => ({ default: m.Avatar3DCanvas }))
 );
 
-export type DrawerTabId = TabId | 'cause_log' | 'pedestal';
+export type DrawerTabId = TabId | 'cause_log';
 export type DrawerGroupId = 'day' | 'system' | 'body' | 'finance' | 'chronicle';
 
 interface DrawerGroupSpec {
@@ -62,38 +63,29 @@ interface DrawerGroupSpec {
 const DRAWER_GROUPS: Record<DrawerGroupId, DrawerGroupSpec> = {
   day: {
     id: 'day',
-    title: 'День, Сезон и 4 Столпа',
-    subtitle: 'Каскады, Блэкаут / План Б, 4 Столпа, Главный шаг дня и Квест возврата',
-    tabs: [
-      { id: 'day_season', label: 'День и Сезон' },
-      { id: 'pedestal', label: '4 Столпа и Облик' },
-      { id: 'cause_log', label: 'Причины и Баффы' },
-    ],
+    title: 'День и Сезон',
+    subtitle: '4 Столпа дня, Главный шаг, Центр задач, Блэкаут / План Б и Квест возврата',
+    tabs: [{ id: 'day_season', label: 'День и Сезон' }],
   },
   body: {
     id: 'body',
-    title: 'Тренер, Еда, Замеры и 3D-Аватар',
-    subtitle: 'Сон, КБЖУ, белок, подтягивания, ходьба 3 км, Точка А vs Сейчас и .glb',
+    title: 'Тренер, Еда и Замеры',
+    subtitle: 'Сон, КБЖУ, белок, подтягивания, ходьба 3 км, Точка А vs Сейчас и 3D-аватар',
     tabs: [
       { id: 'trainer_food', label: 'Тренер / Еда / Замеры' },
       { id: 'avatar_3d', label: '3D-Аватар (.glb)' },
-      { id: 'pedestal', label: '4 Столпа и Фото' },
     ],
   },
   finance: {
     id: 'finance',
     title: 'Финансы и Босс «Чистый ноль»',
     subtitle: 'Вода 200 · Магазин 250 · Сосед 600, поток, буфер выживания, фонды и Level Gate',
-    tabs: [
-      { id: 'finance', label: 'Финансы и Босс' },
-      { id: 'day_season', label: 'Квесты дня' },
-      { id: 'cause_log', label: 'Причины и Баффы' },
-    ],
+    tabs: [{ id: 'finance', label: 'Финансы и Босс' }],
   },
   system: {
     id: 'system',
-    title: 'Статы, Дерево, Связки, Код и Вещи',
-    subtitle: 'Дерево генома, привычки 21д и сеты 100/50/0%, профессия/книги и инвентарь',
+    title: 'Статы, Дерево, Связки и Вещи',
+    subtitle: 'Дерево навыков, привычки 21д и сеты 100/50/0%, профессия/книги и снаряжение',
     tabs: [
       { id: 'tree_stats', label: 'Дерево и Статы' },
       { id: 'habits_streaks', label: 'Привычки 21д и Связки' },
@@ -103,11 +95,11 @@ const DRAWER_GROUPS: Record<DrawerGroupId, DrawerGroupSpec> = {
   },
   chronicle: {
     id: 'chronicle',
-    title: 'Прогресс, CauseLog, Хроника и AI-Штаб',
-    subtitle: 'Журнал причин и баффов, EventLog, канал «Усатый ЖИФ» и советники по клику',
+    title: 'Прогресс, CauseLog и AI-Штаб',
+    subtitle: 'Журнал причин и баффов, Хроника EventLog, YouTube «Усатый ЖИФ» и советники',
     tabs: [
       { id: 'cause_log', label: 'Причины и Баффы' },
-      { id: 'goals_lore', label: 'Хроника / YouTube / Цели' },
+      { id: 'goals_lore', label: 'Хроника / YouTube / Лор' },
       { id: 'ai_hq', label: 'AI-Штаб' },
     ],
   },
@@ -116,7 +108,6 @@ const DRAWER_GROUPS: Record<DrawerGroupId, DrawerGroupSpec> = {
 export function resolveDrawerGroupForTab(tab: DrawerTabId): DrawerGroupId {
   switch (tab) {
     case 'day_season':
-    case 'pedestal':
       return 'day';
     case 'trainer_food':
     case 'avatar_3d':
@@ -159,6 +150,8 @@ const ANIM_LABELS: Record<string, string> = {
   run: 'Run',
 };
 
+const STITCH_EASE = [0.2, 0, 0, 1] as const;
+
 function resolvePublicAsset(relPath: string): string {
   const base =
     typeof import.meta !== 'undefined' &&
@@ -187,8 +180,7 @@ export const StitchHudShell: React.FC<StitchHudShellProps> = ({
   onUpdateAvatar3DSettings,
   renderDrawerContent,
 }) => {
-  // Default to instant 55 KB stylized artwork (zero mobile WebGL/20MB GLB crash or hang).
-  // Users can switch to interactive 3D yoshik_avatar.glb on demand with 1 tap.
+  // Default to instant stylized emerald-hall hero artwork (1-tap switch to 3D yoshik_avatar.glb)
   const [stageVisualMode, setStageVisualMode] = useState<'art' | '3d'>('art');
   const [selectedAnim, setSelectedAnim] = useState<string>('Idle');
   const [resetCamSignal, setResetCamSignal] = useState(0);
@@ -301,541 +293,611 @@ export const StitchHudShell: React.FC<StitchHudShellProps> = ({
         ? `Квест: Чистый ноль ${remainingDebt} грн · Подтягивания ${state.benchmarks.pullups}/${state.benchmarks.pullupsGoal}`
         : `Чистый ноль взят · Подтягивания ${state.benchmarks.pullups}/${state.benchmarks.pullupsGoal}`;
 
+  const bottomNavItems = [
+    {
+      id: 'hub',
+      label: 'Хаб',
+      Icon: Shield,
+      active: activeDrawerTab === null,
+      onClick: () => onCloseDrawer(),
+    },
+    {
+      id: 'day',
+      label: 'День',
+      Icon: Calendar,
+      active: activeDrawerTab !== null && activeDrawerGroup === 'day',
+      onClick: () => onOpenDrawer('day', 'day_season'),
+    },
+    {
+      id: 'system',
+      label: 'Связки',
+      Icon: Flame,
+      active: activeDrawerTab !== null && activeDrawerGroup === 'system',
+      onClick: () => onOpenDrawer('system', 'habits_streaks'),
+    },
+    {
+      id: 'body',
+      label: 'Тело',
+      Icon: Dumbbell,
+      active: activeDrawerTab !== null && activeDrawerGroup === 'body',
+      onClick: () => onOpenDrawer('body', 'trainer_food'),
+    },
+    {
+      id: 'finance',
+      label: 'Финансы',
+      Icon: Wallet,
+      active: activeDrawerTab !== null && activeDrawerGroup === 'finance',
+      onClick: () => onOpenDrawer('finance', 'finance'),
+    },
+  ] as const;
+
   return (
-    <div
-      className={`relative h-[100dvh] min-h-[600px] w-full max-w-full overflow-hidden bg-[#081711] text-[#F4EFE6] select-none ${
-        state.recordingMode ? 'recording-mode' : ''
-      }`}
-    >
-      {/* FULL-BLEED CENTER STAGE: LARGE STYLIZED HERO IN DARK-EMERALD & BRONZE HALL */}
-      <div className="absolute inset-0 z-0 flex items-center justify-center bg-[#081711] overflow-hidden">
-        {stageVisualMode === 'art' ? (
-          <>
-            <picture className="h-full w-full flex items-center justify-center">
-              <source srcSet={heroArtWebp} type="image/webp" />
-              <img
-                src={heroArtJpg}
-                alt="Ян Драгинский — персонаж Усатый ЖИФ в тёмно-оливковой куртке в изумрудно-бронзовом зале"
-                className="h-full w-full object-cover object-[50%_18%] sm:object-contain sm:max-w-2xl opacity-95 pointer-events-none select-none"
-                decoding="async"
-                fetchPriority="high"
+    <MotionConfig reducedMotion="user">
+      <div
+        className={`relative h-[100dvh] min-h-[600px] w-full max-w-full overflow-hidden bg-[#081711] text-[#F4EFE6] select-none ${
+          state.recordingMode ? 'recording-mode' : ''
+        }`}
+      >
+        {/* FULL-BLEED CENTER STAGE: LARGE STYLIZED HERO IN DARK-EMERALD & BRONZE HALL */}
+        <div className="absolute inset-0 z-0 flex items-center justify-center bg-[#081711] overflow-hidden">
+          {stageVisualMode === 'art' ? (
+            <>
+              <picture className="h-full w-full flex items-center justify-center pt-24 pb-16 sm:pt-0 sm:pb-0">
+                <source srcSet={heroArtWebp} type="image/webp" />
+                <img
+                  src={heroArtJpg}
+                  alt="Ян Драгинский — персонаж Усатый ЖИФ в тёмно-оливковой куртке в изумрудно-бронзовом зале"
+                  className="h-full w-full object-contain object-top sm:max-w-2xl opacity-95 pointer-events-none select-none scale-[1.08] sm:scale-100 origin-top"
+                  decoding="async"
+                  fetchPriority="high"
+                />
+              </picture>
+              {/* Soft edge vignettes so peripheral HUD cards remain high-contrast while face & torso stay clear */}
+              <div
+                className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#081711]/88 via-transparent via-45% to-[#081711]/92"
+                aria-hidden="true"
               />
-            </picture>
-            {/* Subtle top/bottom/side vignettes so peripheral HUD cards stay crisp while face & torso stay clear */}
-            <div
-              className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#081711]/88 via-transparent via-45% to-[#081711]/92"
-              aria-hidden="true"
-            />
-            <div
-              className="pointer-events-none hidden sm:block absolute inset-0 bg-gradient-to-r from-[#081711]/92 via-transparent to-[#081711]/92"
-              aria-hidden="true"
-            />
-          </>
-        ) : (
-          <div className="w-full h-full max-w-2xl mx-auto pt-24 pb-24">
-            <Suspense
-              fallback={
-                <div className="w-full h-full flex items-center justify-center text-xs font-mono text-[#E6B566]">
-                  Загрузка 3D-сцены yoshik_avatar.glb...
-                </div>
-              }
-            >
-              <Avatar3DCanvas
-                modelUrl={stageModelUrl}
-                modelBuffer={settings.sourceType === 'asset' ? null : cachedBuffer}
-                modelLabel={
-                  settings.sourceType === 'asset'
-                    ? 'yoshik_avatar.glb'
-                    : settings.localFileName || settings.driveFileName || 'yoshik_avatar.glb'
+              <div
+                className="pointer-events-none hidden sm:block absolute inset-0 bg-gradient-to-r from-[#081711]/92 via-transparent to-[#081711]/92"
+                aria-hidden="true"
+              />
+            </>
+          ) : (
+            <div className="w-full h-full max-w-2xl mx-auto pt-24 pb-24">
+              <Suspense
+                fallback={
+                  <div className="w-full h-full flex items-center justify-center text-xs font-semibold text-[#E6B566] tabular-nums">
+                    Загрузка 3D-сцены yoshik_avatar.glb...
+                  </div>
                 }
-                morphValues={activeMorphs}
-                autoRotate={settings.autoRotate}
-                rotationSpeed={settings.rotationSpeed}
-                resetCameraSignal={resetCamSignal}
-                activeAnimation={selectedAnim}
-                className="h-full w-full rounded-none border-0"
-                onStatusChange={setStage3dStatus}
-              />
-            </Suspense>
-          </div>
-        )}
-      </div>
-
-      {/* PERIPHERAL MMORPG HUD LAYER (SINGLE-SCREEN, ZERO HORIZONTAL SCROLL, UNOBSTRUCTED CENTER) */}
-      <div className="relative z-10 h-full w-full max-w-xl mx-auto px-2.5 sm:px-4 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] flex flex-col justify-between gap-1.5 pointer-events-none">
-        {/* 1. TOP CHARACTER HEADER: COIN EMBLEM + NAME + LEVEL/XP + 3 VITALS */}
-        <header className="w-full rounded-xl bg-[#0E291E]/92 border border-[#C88A3B]/60 hud-bevel px-2.5 py-2 sm:px-3.5 sm:py-2.5 pointer-events-auto">
-          <div className="flex items-start gap-2.5">
-            {/* Circular Bronze-Emerald Coin Emblem */}
-            <button
-              type="button"
-              onClick={() => {
-                soundEngine.playClick();
-                onOpenDrawer('day', 'pedestal');
-              }}
-              className="relative shrink-0 w-12 h-12 sm:w-14 sm:h-14 rounded-full border-2 border-[#E6B566] shadow-lg overflow-hidden bg-[#0B2017] hover:scale-105 active:scale-95 transition-transform"
-              title="Открыть профиль, 4 Столпа и облик"
-            >
-              <img
-                src={coinLogoSrc}
-                alt="Эмблема Усатый ЖИФ"
-                className="w-full h-full object-cover"
-              />
-            </button>
-
-            <div className="flex-1 min-w-0 space-y-1.5">
-              {/* Row 1: Character Name + Level + Compact Utilities */}
-              <div className="flex items-center justify-between gap-1.5">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <button
-                    type="button"
-                    onClick={() => onOpenDrawer('chronicle', 'cause_log')}
-                    className="font-display text-base sm:text-xl font-bold text-[#E6B566] truncate leading-tight text-left hover:text-[#F4EFE6]"
-                    title="Открыть баффы, дебаффы и CauseLog"
-                  >
-                    Ян Драгинский
-                  </button>
-                  <span className="hidden sm:inline-block px-1.5 py-0.5 rounded bg-[#143528] border border-[#5C4018] text-[10px] font-semibold text-[#F4EFE6] whitespace-nowrap">
-                    Усатый. ЖИФ
-                  </span>
-                </div>
-
-                <div className="flex items-center gap-1 shrink-0">
-                  <span className="px-1.5 py-0.5 rounded bg-[#143528] border border-[#C88A3B]/70 text-[10.5px] font-mono font-bold text-[#E6B566] tabular-nums whitespace-nowrap">
-                    Ур.{levelInfo.level} · ×{combinedMult.toFixed(2)}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      soundEngine.playClick();
-                      onOpenDataSettings();
-                    }}
-                    className="h-7 px-1.5 rounded bg-[#081711]/90 border border-[#C88A3B]/50 hover:border-[#E6B566] text-[10px] font-mono text-[#CFE2D7] flex items-center gap-1 whitespace-nowrap"
-                    title="Защита данных, бэкап JSON, Google Drive, Telegram-мост и Карантин"
-                  >
-                    <Cloud
-                      className={`w-3 h-3 shrink-0 ${
-                        storageWarning ? 'text-amber-400' : 'text-emerald-400'
-                      }`}
-                    />
-                    <span>{syncLabel}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      soundEngine.playClick();
-                      setStageVisualMode((m) => (m === 'art' ? '3d' : 'art'));
-                    }}
-                    className={`w-7 h-7 rounded border flex items-center justify-center ${
-                      stageVisualMode === '3d'
-                        ? 'bg-[#C88A3B] text-[#081711] border-[#E6B566]'
-                        : 'bg-[#081711]/90 text-[#E6B566] border-[#5C4018] hover:border-[#C88A3B]'
-                    }`}
-                    title={
-                      stageVisualMode === 'art'
-                        ? 'Переключить сцену на интерактивный 3D yoshik_avatar.glb'
-                        : 'Вернуться к лёгкому стилизованному арту'
-                    }
-                    aria-label="Переключить режим сцены: Арт или 3D"
-                  >
-                    {stageVisualMode === 'art' ? (
-                      <Box className="w-3.5 h-3.5" />
-                    ) : (
-                      <User className="w-3.5 h-3.5" />
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onToggleRecordingMode}
-                    aria-pressed={state.recordingMode}
-                    className={`hidden sm:flex w-7 h-7 rounded items-center justify-center border ${
-                      state.recordingMode
-                        ? 'bg-[#C88A3B] text-[#081711] border-[#E6B566]'
-                        : 'bg-[#081711]/90 text-rose-300 border-[#5C4018] hover:border-[#C88A3B]'
-                    }`}
-                    title="Режим съёмки YouTube"
-                  >
-                    <Clapperboard className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onToggleSound}
-                    className="w-7 h-7 rounded bg-[#081711]/90 border border-[#5C4018] hover:border-[#C88A3B] text-[#E6B566] flex items-center justify-center"
-                    title={state.soundEnabled ? 'Выключить звук' : 'Включить звук'}
-                    aria-label={state.soundEnabled ? 'Выключить звук' : 'Включить звук'}
-                  >
-                    {state.soundEnabled ? (
-                      <Volume2 className="w-3.5 h-3.5" />
-                    ) : (
-                      <VolumeX className="w-3.5 h-3.5 text-slate-500" />
-                    )}
-                  </button>
-                </div>
-              </div>
-
-              {/* Row 2: Terracotta XP Progress Bar */}
-              <div className="flex items-center gap-2">
-                <div className="flex-1 h-2 rounded-full bg-[#081711] border border-[#5C4018] overflow-hidden">
-                  <div
-                    className="h-full bar-glow-terracotta rounded-full transition-[width] duration-500"
-                    style={{ width: `${Math.max(4, levelInfo.progressPct)}%` }}
-                  />
-                </div>
-                <span className="font-mono text-[10.5px] text-[#CFE2D7] tabular-nums whitespace-nowrap shrink-0">
-                  {levelInfo.currentLevelXp}/{levelInfo.xpForNextLevel} XP
-                  {levelInfo.gateBlocked ? (
-                    <span className="text-amber-300 font-bold"> · Ворота</span>
-                  ) : null}
-                </span>
-              </div>
-
-              {/* Row 3: 3 Clean Vital Gauges (HP / Focus-Mana / Spirit) */}
-              <div className="grid grid-cols-3 gap-1.5 font-mono text-[10.5px] tabular-nums">
-                <button
-                  type="button"
-                  onClick={() => onOpenDrawer('body', 'trainer_food')}
-                  className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#0B2017]/95 border border-[#5C4018]/85 hover:border-emerald-400/60"
-                  title="HP · Тело — Сон, Вес, КБЖУ, Тренер"
-                >
-                  <Heart className="w-3 h-3 text-emerald-400 shrink-0" />
-                  <div className="flex-1 h-1.5 rounded-full bg-[#081711] overflow-hidden">
-                    <div
-                      className="h-full bg-emerald-400 rounded-full"
-                      style={{ width: `${cascade.effectiveHp}%` }}
-                    />
-                  </div>
-                  <span className="text-[#F4EFE6] font-semibold">{cascade.effectiveHp}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onOpenDrawer('day', 'day_season')}
-                  className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#0B2017]/95 border border-[#5C4018]/85 hover:border-sky-400/60"
-                  title="Фокус · Мана — День и Сезон"
-                >
-                  <Zap className="w-3 h-3 text-sky-400 shrink-0" />
-                  <div className="flex-1 h-1.5 rounded-full bg-[#081711] overflow-hidden">
-                    <div
-                      className="h-full bg-sky-400 rounded-full"
-                      style={{ width: `${cascade.effectiveMana}%` }}
-                    />
-                  </div>
-                  <span className="text-[#F4EFE6] font-semibold">{cascade.effectiveMana}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onOpenDrawer('chronicle', 'cause_log')}
-                  className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#0B2017]/95 border border-[#5C4018]/85 hover:border-[#E6B566]"
-                  title="Дух · Spirit — Баффы, Дебаффы и Журнал причин"
-                >
-                  <Flame className="w-3 h-3 text-amber-400 shrink-0" />
-                  <div className="flex-1 h-1.5 rounded-full bg-[#081711] overflow-hidden">
-                    <div
-                      className="h-full bg-amber-400 rounded-full"
-                      style={{ width: `${cascade.effectiveSpirit}%` }}
-                    />
-                  </div>
-                  <span className="text-[#F4EFE6] font-semibold">{cascade.effectiveSpirit}</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        </header>
-
-        {/* 2. MIDDLE PERIPHERAL ZONE: TOP 2 HUB CARDS ABOVE HEAD, OPEN CHARACTER CENTER, BOTTOM 2 HUB CARDS BELOW TORSO */}
-        <div className="flex-1 min-h-0 flex flex-col justify-between py-0.5">
-          {/* TOP PAIR (Sits cleanly above character head) */}
-          <div className="space-y-1.5 pointer-events-auto">
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  soundEngine.playClick();
-                  onOpenDrawer('body', 'trainer_food');
-                }}
-                className="rounded-xl bg-[#0E291E]/88 backdrop-blur-[2px] border border-[#C88A3B]/55 hover:border-[#E6B566] active:scale-[0.99] transition-all hud-bevel px-2.5 py-2 text-left min-w-0"
               >
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <Dumbbell className="w-4 h-4 text-[#E6B566] shrink-0" />
-                  <span className="font-display text-sm sm:text-base font-bold text-[#F4EFE6] truncate">
-                    Состояние
-                  </span>
-                </div>
-                <p className="font-mono text-[10.5px] sm:text-[11px] text-[#CFE2D7] tabular-nums truncate mt-0.5">
-                  {state.owner.weightKg.toFixed(1)} кг · Сон {state.owner.sleepHours.toFixed(1)}ч · {todayFoodTotals.kcal} ккал
-                </p>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  soundEngine.playClick();
-                  onOpenDrawer('finance', 'finance');
-                }}
-                className="rounded-xl bg-[#0E291E]/88 backdrop-blur-[2px] border border-[#C88A3B]/55 hover:border-[#E6B566] active:scale-[0.99] transition-all hud-bevel px-2.5 py-2 text-left min-w-0"
-              >
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <Shield className="w-4 h-4 text-amber-400 shrink-0" />
-                  <span className="font-display text-sm sm:text-base font-bold text-[#F4EFE6] truncate">
-                    Трекеры
-                  </span>
-                </div>
-                <p className="font-mono text-[10.5px] sm:text-[11px] text-[#E6B566] tabular-nums truncate mt-0.5">
-                  Долг: {remainingDebt} ₴ · Фонды: {fundsSaved} ₴
-                </p>
-              </button>
-            </div>
-
-            {/* Minimal 3D controls appear ONLY when user explicitly toggles 3D stage */}
-            {stageVisualMode === '3d' && (
-              <div className="flex items-center justify-center gap-1 flex-wrap">
-                {availableAnims.slice(0, 3).map((clip) => {
-                  const isAct = clip.toLowerCase() === selectedAnim.toLowerCase();
-                  return (
-                    <button
-                      key={clip}
-                      type="button"
-                      onClick={() => setSelectedAnim(clip)}
-                      className={`h-6 px-2 rounded border text-[10px] font-mono ${
-                        isAct
-                          ? 'bg-[#C88A3B] border-[#E6B566] text-[#081711] font-bold'
-                          : 'bg-[#081711]/90 border-[#5C4018] text-[#CFE2D7]'
-                      }`}
-                    >
-                      {ANIM_LABELS[clip.toLowerCase()] ?? clip}
-                    </button>
-                  );
-                })}
-                <button
-                  type="button"
-                  onClick={() => onUpdateAvatar3DSettings({ autoRotate: !settings.autoRotate })}
-                  className="h-6 px-2 rounded bg-[#081711]/90 border border-[#5C4018] text-[#E6B566] flex items-center text-[10px]"
-                  title="Вращение 3D-аватара"
-                >
-                  {settings.autoRotate ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setResetCamSignal((n) => n + 1)}
-                  className="h-6 px-2 rounded bg-[#081711]/90 border border-[#5C4018] text-[#CFE2D7] flex items-center"
-                  title="Сбросить ракурс"
-                >
-                  <RotateCcw className="w-3 h-3" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onOpenDrawer('body', 'avatar_3d')}
-                  className="h-6 px-2 rounded bg-[#143528] border border-[#C88A3B]/60 text-[#E6B566] text-[10px] font-semibold"
-                >
-                  Морфы →
-                </button>
-              </div>
-            )}
-          </div>
-
-          {/* BOTTOM PAIR + SINGLE COMPACT QUEST / STATUS PILL (Sits cleanly below torso) */}
-          <div className="space-y-1.5 pointer-events-auto">
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  soundEngine.playClick();
-                  onOpenDrawer('system', 'tree_stats');
-                }}
-                className="rounded-xl bg-[#0E291E]/88 backdrop-blur-[2px] border border-[#C88A3B]/55 hover:border-[#E6B566] active:scale-[0.99] transition-all hud-bevel px-2.5 py-2 text-left min-w-0"
-              >
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <Brain className="w-4 h-4 text-emerald-400 shrink-0" />
-                  <span className="font-display text-sm sm:text-base font-bold text-[#F4EFE6] truncate">
-                    Статы и Дерево
-                  </span>
-                </div>
-                <p className="font-mono text-[10.5px] sm:text-[11px] text-emerald-300 tabular-nums truncate mt-0.5">
-                  {effectiveStats.confirmedAverageRating}/100 · {state.totalXp} XP · AI ${state.finance.monthlyIncomeUsd}
-                </p>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  soundEngine.playClick();
-                  onOpenDrawer('chronicle', 'cause_log');
-                }}
-                className="rounded-xl bg-[#0E291E]/88 backdrop-blur-[2px] border border-[#C88A3B]/55 hover:border-[#E6B566] active:scale-[0.99] transition-all hud-bevel px-2.5 py-2 text-left min-w-0"
-              >
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <Target className="w-4 h-4 text-[#E6B566] shrink-0" />
-                  <span className="font-display text-sm sm:text-base font-bold text-[#F4EFE6] truncate">
-                    Прогресс и Лог
-                  </span>
-                </div>
-                <p className="font-mono text-[10.5px] sm:text-[11px] text-[#E6B566] tabular-nums truncate mt-0.5">
-                  YT {state.youtube.subscribers}/{state.youtube.subscribersGoal} · Лог {state.eventLog.length}
-                </p>
-              </button>
-            </div>
-
-            <div className="flex justify-center">
-              <button
-                type="button"
-                onClick={() => {
-                  soundEngine.playClick();
-                  if (topDebuff) {
-                    onOpenDrawer('chronicle', 'cause_log');
-                  } else {
-                    onOpenDrawer(mainStepText ? 'day' : 'finance', mainStepText ? 'day_season' : 'finance');
+                <Avatar3DCanvas
+                  modelUrl={stageModelUrl}
+                  modelBuffer={settings.sourceType === 'asset' ? null : cachedBuffer}
+                  modelLabel={
+                    settings.sourceType === 'asset'
+                      ? 'yoshik_avatar.glb'
+                      : settings.localFileName || settings.driveFileName || 'yoshik_avatar.glb'
                   }
-                }}
-                className={`max-w-full inline-flex items-center gap-1.5 px-3 py-1 rounded-full border hud-bevel text-[11px] transition-colors ${
-                  topDebuff
-                    ? 'bg-rose-950/90 border-rose-400/70 text-rose-100 hover:border-rose-300'
-                    : 'bg-[#0E291E]/94 border-[#C88A3B]/65 text-[#F4EFE6] hover:border-[#E6B566]'
-                }`}
-                title="Открыть детали эффекта / текущего квеста"
-              >
-                {topDebuff ? (
-                  <AlertTriangle className="w-3.5 h-3.5 text-rose-300 shrink-0" />
-                ) : statusEffects.buffs.length > 0 ? (
-                  <Sparkles className="w-3.5 h-3.5 text-[#E6B566] shrink-0" />
-                ) : (
-                  <Activity className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                )}
-                <span className="truncate font-mono tabular-nums">{questPillText}</span>
-              </button>
+                  morphValues={activeMorphs}
+                  autoRotate={settings.autoRotate}
+                  rotationSpeed={settings.rotationSpeed}
+                  resetCameraSignal={resetCamSignal}
+                  activeAnimation={selectedAnim}
+                  className="h-full w-full rounded-none border-0"
+                  onStatusChange={setStage3dStatus}
+                />
+              </Suspense>
             </div>
-          </div>
+          )}
         </div>
 
-        {/* 3. SINGLE CLEAN 5-TAB BOTTOM NAVIGATION BAR (ZERO DUPLICATE NAV CHROME) */}
-        <nav
-          aria-label="Основная навигация RPG OS"
-          className="w-full grid grid-cols-5 gap-1 rounded-xl bg-[#0E291E]/95 border border-[#C88A3B]/65 hud-bevel p-1 pointer-events-auto"
-        >
-          {(
-            [
-              {
-                id: 'hub',
-                label: 'Хаб',
-                Icon: Shield,
-                active: activeDrawerTab === null,
-                onClick: () => onCloseDrawer(),
-              },
-              {
-                id: 'day',
-                label: 'День',
-                Icon: Calendar,
-                active: activeDrawerTab !== null && activeDrawerGroup === 'day',
-                onClick: () => onOpenDrawer('day', 'day_season'),
-              },
-              {
-                id: 'system',
-                label: 'Связки',
-                Icon: Flame,
-                active: activeDrawerTab !== null && activeDrawerGroup === 'system',
-                onClick: () => onOpenDrawer('system', 'habits_streaks'),
-              },
-              {
-                id: 'body',
-                label: 'Тело',
-                Icon: Dumbbell,
-                active: activeDrawerTab !== null && activeDrawerGroup === 'body',
-                onClick: () => onOpenDrawer('body', 'trainer_food'),
-              },
-              {
-                id: 'finance',
-                label: 'Финансы',
-                Icon: Wallet,
-                active:
-                  activeDrawerTab !== null &&
-                  (activeDrawerGroup === 'finance' || activeDrawerGroup === 'chronicle'),
-                onClick: () => onOpenDrawer('finance', 'finance'),
-              },
-            ] as const
-          ).map(({ id, label, Icon, active, onClick }) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => {
-                soundEngine.playClick();
-                onClick();
-              }}
-              aria-current={active ? 'page' : undefined}
-              className={`flex flex-col items-center justify-center py-1 px-0.5 rounded-lg text-[10.5px] font-semibold transition-colors min-w-0 ${
-                active
-                  ? 'bg-[#143528] border border-[#C88A3B] text-[#E6B566]'
-                  : 'text-[#CFE2D7]/80 hover:text-[#F4EFE6]'
-              }`}
-            >
-              <Icon className="w-4 h-4 shrink-0" />
-              <span className="truncate max-w-full mt-0.5">{label}</span>
-            </button>
-          ))}
-        </nav>
-      </div>
+        {/* PERIPHERAL MMORPG HUD LAYER (SINGLE-SCREEN, ZERO HORIZONTAL SCROLL, UNOBSTRUCTED CENTER) */}
+        <div className="relative z-10 h-full w-full max-w-xl mx-auto px-2.5 sm:px-4 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] flex flex-col justify-between gap-1.5 pointer-events-none">
+          {/* 1. TOP CHARACTER HEADER: COIN EMBLEM + NAME + LEVEL/XP + 3 VITALS */}
+          <header className="w-full rounded-xl bg-[#0E291E]/92 border border-[#C88A3B] hud-bevel px-2.5 py-2 sm:px-3.5 sm:py-2.5 pointer-events-auto">
+            <div className="flex items-start gap-2.5">
+              {/* Circular Bronze-Emerald Coin Emblem */}
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playClick();
+                  onOpenDrawer('chronicle', 'goals_lore');
+                }}
+                className="relative shrink-0 w-12 h-12 sm:w-14 sm:h-14 rounded-full border-2 border-[#E6B566] shadow-lg overflow-hidden bg-[#0B2017] hover:scale-105 active:scale-95 transition-transform duration-150"
+                title="Открыть Точку А, Лор и YouTube «Усатый ЖИФ»"
+              >
+                <img
+                  src={coinLogoSrc}
+                  alt="Эмблема Усатый ЖИФ"
+                  className="w-full h-full object-cover"
+                />
+              </button>
 
-      {/* 4. DEEP OVERLAY DRAWER / MODAL OVER DARKENED CHARACTER BACKDROP */}
-      {activeDrawerTab && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={activeGroupSpec.title}
-          className="fixed inset-0 z-40 bg-[#081711]/86 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4 select-text"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) onCloseDrawer();
-          }}
-        >
-          <div className="w-full max-w-5xl h-[90dvh] sm:h-[88dvh] rounded-t-2xl sm:rounded-2xl bg-[#081711] border-t-2 sm:border border-[#C88A3B]/75 hud-bevel flex flex-col overflow-hidden">
-            {/* Drawer Header + Sub-tabs */}
-            <div className="shrink-0 bg-[#0E291E] border-b border-[#C88A3B]/45 px-3.5 py-2.5 sm:px-5 sm:py-3 space-y-2">
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <h2 className="font-display text-lg sm:text-2xl font-bold text-[#E6B566] leading-tight truncate">
-                    {activeGroupSpec.title}
-                  </h2>
-                  <p className="text-[11px] text-[#CFE2D7]/80 truncate">
-                    {activeGroupSpec.subtitle}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={onCloseDrawer}
-                  className="w-9 h-9 rounded-lg bg-[#081711]/85 border border-[#5C4018] hover:border-[#E6B566] text-[#F4EFE6] flex items-center justify-center shrink-0"
-                  aria-label="Закрыть окно и вернуться в Хаб"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-                {activeGroupSpec.tabs.map((tab) => {
-                  const isActive = activeDrawerTab === tab.id;
-                  return (
+              <div className="flex-1 min-w-0 space-y-1.5">
+                {/* Row 1: Character Name + Level + Compact Utilities */}
+                <div className="flex items-center justify-between gap-1">
+                  <div className="flex items-center gap-1.5 min-w-0">
                     <button
-                      key={tab.id}
                       type="button"
                       onClick={() => {
                         soundEngine.playClick();
-                        onSwitchDrawerTab(tab.id);
+                        onOpenDrawer('chronicle', 'cause_log');
                       }}
-                      className={`shrink-0 min-h-[34px] px-3 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap ${
-                        isActive
-                          ? 'bg-[#C88A3B] text-[#081711] border-[#E6B566] font-bold'
-                          : 'bg-[#081711]/85 text-[#CFE2D7] border-[#5C4018] hover:border-[#C88A3B]'
-                      }`}
+                      className="font-display text-[15px] sm:text-xl font-bold text-[#E6B566] whitespace-nowrap leading-tight text-left hover:text-[#F4EFE6] transition-colors"
+                      title="Открыть баффы, дебаффы и CauseLog"
                     >
-                      {tab.label}
+                      Ян Драгинский
                     </button>
-                  );
-                })}
+                    <span className="hidden sm:inline-block px-1.5 py-0.5 rounded bg-[#143528] border border-[#5C4018] text-[10px] font-semibold text-[#F4EFE6] whitespace-nowrap">
+                      Усатый. ЖИФ
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-1 shrink-0">
+                    <span className="px-1.5 py-0.5 rounded bg-[#143528] border border-[#C88A3B] text-[10px] font-bold text-[#E6B566] tabular-nums whitespace-nowrap">
+                      Ур.{levelInfo.level} · ×{combinedMult.toFixed(2)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        soundEngine.playClick();
+                        onOpenDataSettings();
+                      }}
+                      className="h-6 px-1.5 rounded bg-[#0B2017]/95 border border-[#C88A3B]/60 hover:border-[#E6B566] text-[10px] font-semibold text-[#CFE2D7] tabular-nums flex items-center gap-1 whitespace-nowrap transition-colors"
+                      title={`Защита данных, бэкап JSON, Google Drive, Telegram-мост и Карантин (${syncLabel})`}
+                      aria-label={`Данные и синхронизация: ${syncLabel}`}
+                    >
+                      <Cloud
+                        className={`w-3 h-3 shrink-0 ${
+                          storageWarning ? 'text-[#FBBF24]' : 'text-[#34D399]'
+                        }`}
+                      />
+                      <span className="hidden sm:inline">{syncLabel}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        soundEngine.playClick();
+                        setStageVisualMode((m) => (m === 'art' ? '3d' : 'art'));
+                      }}
+                      className={`w-6 h-6 sm:w-7 sm:h-7 rounded border flex items-center justify-center transition-colors ${
+                        stageVisualMode === '3d'
+                          ? 'bg-[#C88A3B] text-[#081711] border-[#E6B566]'
+                          : 'bg-[#0B2017]/95 text-[#E6B566] border-[#5C4018] hover:border-[#C88A3B]'
+                      }`}
+                      title={
+                        stageVisualMode === 'art'
+                          ? 'Переключить сцену на интерактивный 3D yoshik_avatar.glb'
+                          : 'Вернуться к лёгкому стилизованному арту'
+                      }
+                      aria-label="Переключить режим сцены: Арт или 3D"
+                    >
+                      {stageVisualMode === 'art' ? (
+                        <Box className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+                      ) : (
+                        <User className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onToggleRecordingMode}
+                      aria-pressed={state.recordingMode}
+                      className={`hidden sm:flex w-7 h-7 rounded items-center justify-center border transition-colors ${
+                        state.recordingMode
+                          ? 'bg-[#C88A3B] text-[#081711] border-[#E6B566]'
+                          : 'bg-[#0B2017]/95 text-[#E6B566] border-[#5C4018] hover:border-[#C88A3B]'
+                      }`}
+                      title="Режим съёмки YouTube"
+                    >
+                      <Clapperboard className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onToggleSound}
+                      className="w-6 h-6 sm:w-7 sm:h-7 rounded bg-[#0B2017]/95 border border-[#5C4018] hover:border-[#C88A3B] text-[#E6B566] flex items-center justify-center transition-colors"
+                      title={state.soundEnabled ? 'Выключить звук' : 'Включить звук'}
+                      aria-label={state.soundEnabled ? 'Выключить звук' : 'Включить звук'}
+                    >
+                      {state.soundEnabled ? (
+                        <Volume2 className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+                      ) : (
+                        <VolumeX className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#CFE2D7]/55" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Row 2: Terracotta XP Progress Bar */}
+                <div className="flex items-center gap-2">
+                  <div className="flex-1 h-2 rounded-full bg-[#0B2017] border border-[#5C4018] overflow-hidden">
+                    <motion.div
+                      className="h-full bar-glow-terracotta rounded-full"
+                      initial={false}
+                      animate={{ width: `${Math.max(4, levelInfo.progressPct)}%` }}
+                      transition={{ duration: 0.36, ease: STITCH_EASE }}
+                    />
+                  </div>
+                  <span className="text-[10.5px] font-semibold text-[#CFE2D7] tabular-nums whitespace-nowrap shrink-0">
+                    {levelInfo.currentLevelXp}/{levelInfo.xpForNextLevel} XP
+                    {levelInfo.gateBlocked ? (
+                      <span className="text-[#FBBF24] font-bold"> · Ворота</span>
+                    ) : null}
+                  </span>
+                </div>
+
+                {/* Row 3: 3 Clean Vital Gauges (HP / Focus-Mana / Spirit) */}
+                <div className="grid grid-cols-3 gap-1.5 text-[10.5px] tabular-nums">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundEngine.playClick();
+                      onOpenDrawer('body', 'trainer_food');
+                    }}
+                    className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#0B2017]/95 border border-[#5C4018] hover:border-[#34D399] transition-colors"
+                    title="HP · Тело — Сон, Вес, КБЖУ, Тренер"
+                  >
+                    <Heart className="w-3 h-3 text-[#34D399] shrink-0" />
+                    <div className="flex-1 h-1.5 rounded-full bg-[#0E291E] overflow-hidden">
+                      <motion.div
+                        className="h-full bg-[#34D399] rounded-full"
+                        initial={false}
+                        animate={{ width: `${cascade.effectiveHp}%` }}
+                        transition={{ duration: 0.32, ease: STITCH_EASE }}
+                      />
+                    </div>
+                    <span className="text-[#F4EFE6] font-semibold">{cascade.effectiveHp}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundEngine.playClick();
+                      onOpenDrawer('day', 'day_season');
+                    }}
+                    className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#0B2017]/95 border border-[#5C4018] hover:border-[#1E88E5] transition-colors"
+                    title="Фокус · Мана — День и Сезон"
+                  >
+                    <Zap className="w-3 h-3 text-[#1E88E5] shrink-0" />
+                    <div className="flex-1 h-1.5 rounded-full bg-[#0E291E] overflow-hidden">
+                      <motion.div
+                        className="h-full bg-[#1E88E5] rounded-full"
+                        initial={false}
+                        animate={{ width: `${cascade.effectiveMana}%` }}
+                        transition={{ duration: 0.32, ease: STITCH_EASE }}
+                      />
+                    </div>
+                    <span className="text-[#F4EFE6] font-semibold">{cascade.effectiveMana}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundEngine.playClick();
+                      onOpenDrawer('chronicle', 'cause_log');
+                    }}
+                    className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#0B2017]/95 border border-[#5C4018] hover:border-[#FBBF24] transition-colors"
+                    title="Дух · Spirit — Баффы, Дебаффы и Журнал причин"
+                  >
+                    <Flame className="w-3 h-3 text-[#FBBF24] shrink-0" />
+                    <div className="flex-1 h-1.5 rounded-full bg-[#0E291E] overflow-hidden">
+                      <motion.div
+                        className="h-full bg-[#FBBF24] rounded-full"
+                        initial={false}
+                        animate={{ width: `${cascade.effectiveSpirit}%` }}
+                        transition={{ duration: 0.32, ease: STITCH_EASE }}
+                      />
+                    </div>
+                    <span className="text-[#F4EFE6] font-semibold">{cascade.effectiveSpirit}</span>
+                  </button>
+                </div>
               </div>
             </div>
+          </header>
 
-            {/* Scrollable Drawer Body */}
-            <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3 sm:px-5 py-4 pb-10">
-              {renderDrawerContent(activeDrawerTab)}
+          {/* 2. MIDDLE PERIPHERAL ZONE: 4 HUB CARDS (2 ABOVE HEAD, 2 BELOW TORSO — CHARACTER CLEAR) */}
+          <div className="flex-1 min-h-0 flex flex-col justify-between py-0.5">
+            {/* TOP PAIR */}
+            <div className="space-y-1.5 pointer-events-auto">
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playClick();
+                    onOpenDrawer('body', 'trainer_food');
+                  }}
+                  className="hud-card-live rounded-lg bg-[#0E291E]/90 border border-[#C88A3B] hud-bevel px-2.5 py-2 text-left min-w-0"
+                >
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Dumbbell className="w-4 h-4 text-[#E6B566] shrink-0" />
+                    <span className="font-display text-sm sm:text-base font-bold text-[#F4EFE6] truncate">
+                      Состояние
+                    </span>
+                  </div>
+                  <p className="text-[10.5px] sm:text-[11px] font-semibold text-[#CFE2D7] tabular-nums truncate mt-0.5">
+                    {state.owner.weightKg.toFixed(1)} кг · Сон {state.owner.sleepHours.toFixed(1)}ч · {todayFoodTotals.kcal} ккал
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playClick();
+                    onOpenDrawer('finance', 'finance');
+                  }}
+                  className="hud-card-live rounded-lg bg-[#0E291E]/90 border border-[#C88A3B] hud-bevel px-2.5 py-2 text-left min-w-0"
+                >
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Shield className="w-4 h-4 text-[#FBBF24] shrink-0" />
+                    <span className="font-display text-sm sm:text-base font-bold text-[#F4EFE6] truncate">
+                      Трекеры
+                    </span>
+                  </div>
+                  <p className="text-[10.5px] sm:text-[11px] font-semibold text-[#E6B566] tabular-nums truncate mt-0.5">
+                    Долг: {remainingDebt} ₴ · Фонды: {fundsSaved} ₴
+                  </p>
+                </button>
+              </div>
+
+              {/* Compact 3D controls appear ONLY when user explicitly switches stage to 3D */}
+              {stageVisualMode === '3d' && (
+                <div className="flex items-center justify-center gap-1 flex-wrap">
+                  {availableAnims.slice(0, 3).map((clip) => {
+                    const isAct = clip.toLowerCase() === selectedAnim.toLowerCase();
+                    return (
+                      <button
+                        key={clip}
+                        type="button"
+                        onClick={() => setSelectedAnim(clip)}
+                        className={`h-6 px-2 rounded border text-[10px] font-semibold transition-colors ${
+                          isAct
+                            ? 'bg-[#C88A3B] border-[#E6B566] text-[#081711] font-bold'
+                            : 'bg-[#0B2017]/95 border-[#5C4018] text-[#CFE2D7]'
+                        }`}
+                      >
+                        {ANIM_LABELS[clip.toLowerCase()] ?? clip}
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() => onUpdateAvatar3DSettings({ autoRotate: !settings.autoRotate })}
+                    className="h-6 px-2 rounded bg-[#0B2017]/95 border border-[#5C4018] text-[#E6B566] flex items-center text-[10px]"
+                    title="Вращение 3D-аватара"
+                  >
+                    {settings.autoRotate ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setResetCamSignal((n) => n + 1)}
+                    className="h-6 px-2 rounded bg-[#0B2017]/95 border border-[#5C4018] text-[#CFE2D7] flex items-center"
+                    title="Сбросить ракурс"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenDrawer('body', 'avatar_3d')}
+                    className="h-6 px-2 rounded bg-[#143528] border border-[#C88A3B] text-[#E6B566] text-[10px] font-semibold"
+                  >
+                    Морфы →
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* BOTTOM PAIR + COMPACT QUEST / DEBUFF PILL */}
+            <div className="space-y-1.5 pointer-events-auto">
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playClick();
+                    onOpenDrawer('system', 'tree_stats');
+                  }}
+                  className="hud-card-live rounded-lg bg-[#0E291E]/90 border border-[#C88A3B] hud-bevel px-2.5 py-2 text-left min-w-0"
+                >
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Brain className="w-4 h-4 text-[#34D399] shrink-0" />
+                    <span className="font-display text-sm sm:text-base font-bold text-[#F4EFE6] truncate">
+                      Статы и Дерево
+                    </span>
+                  </div>
+                  <p className="text-[10.5px] sm:text-[11px] font-semibold text-[#34D399] tabular-nums truncate mt-0.5">
+                    {effectiveStats.confirmedAverageRating}/100 · {state.totalXp} XP · AI ${state.finance.monthlyIncomeUsd}
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playClick();
+                    onOpenDrawer('chronicle', 'cause_log');
+                  }}
+                  className="hud-card-live rounded-lg bg-[#0E291E]/90 border border-[#C88A3B] hud-bevel px-2.5 py-2 text-left min-w-0"
+                >
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Target className="w-4 h-4 text-[#E6B566] shrink-0" />
+                    <span className="font-display text-sm sm:text-base font-bold text-[#F4EFE6] truncate">
+                      Прогресс и Лог
+                    </span>
+                  </div>
+                  <p className="text-[10.5px] sm:text-[11px] font-semibold text-[#E6B566] tabular-nums truncate mt-0.5">
+                    YT {state.youtube.subscribers}/{state.youtube.subscribersGoal} · Лог {state.eventLog.length}
+                  </p>
+                </button>
+              </div>
+
+              <div className="flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playClick();
+                    if (topDebuff) {
+                      onOpenDrawer('chronicle', 'cause_log');
+                    } else {
+                      onOpenDrawer(mainStepText ? 'day' : 'finance', mainStepText ? 'day_season' : 'finance');
+                    }
+                  }}
+                  className={`hud-card-live max-w-full inline-flex items-center gap-1.5 px-3 py-1 rounded-full border hud-pill-shadow text-[11px] font-semibold ${
+                    topDebuff
+                      ? 'bg-[#B85A1E]/25 border-[#B85A1E] text-[#F4EFE6]'
+                      : 'bg-[#0E291E]/95 border-[#C88A3B] text-[#F4EFE6]'
+                  }`}
+                  title="Открыть детали эффекта / текущего квеста"
+                >
+                  {topDebuff ? (
+                    <AlertTriangle className="w-3.5 h-3.5 text-[#FBBF24] shrink-0" />
+                  ) : statusEffects.buffs.length > 0 ? (
+                    <Sparkles className="w-3.5 h-3.5 text-[#E6B566] shrink-0" />
+                  ) : (
+                    <Activity className="w-3.5 h-3.5 text-[#FBBF24] shrink-0" />
+                  )}
+                  <span className="truncate tabular-nums">{questPillText}</span>
+                </button>
+              </div>
             </div>
           </div>
+
+          {/* 3. SINGLE CLEAN 5-TAB BOTTOM NAVIGATION BAR WITH SLIDING ACTIVE INDICATOR */}
+          <nav
+            aria-label="Основная навигация RPG OS"
+            className="w-full grid grid-cols-5 gap-1 rounded-xl bg-[#0E291E]/95 border border-[#C88A3B] hud-bevel p-1 pointer-events-auto"
+          >
+            {bottomNavItems.map(({ id, label, Icon, active, onClick }) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => {
+                  soundEngine.playClick();
+                  onClick();
+                }}
+                aria-current={active ? 'page' : undefined}
+                className={`relative flex flex-col items-center justify-center py-1 px-0.5 rounded-lg text-[10.5px] font-semibold transition-colors min-w-0 ${
+                  active ? 'text-[#E6B566]' : 'text-[#CFE2D7]/80 hover:text-[#F4EFE6]'
+                }`}
+              >
+                {active && (
+                  <motion.span
+                    layoutId="hud-bottom-nav-pill"
+                    className="absolute inset-0 rounded-lg bg-[#143528] border border-[#C88A3B] shadow-inner"
+                    transition={{ duration: 0.2, ease: STITCH_EASE }}
+                    aria-hidden="true"
+                  />
+                )}
+                <Icon className="relative z-10 w-4 h-4 shrink-0" />
+                <span className="relative z-10 truncate max-w-full mt-0.5">{label}</span>
+              </button>
+            ))}
+          </nav>
         </div>
-      )}
-    </div>
+
+        {/* 4. ANIMATED STITCH OVERLAY DRAWER / MODAL OVER DARKENED CHARACTER BACKDROP */}
+        <AnimatePresence>
+          {activeDrawerTab && (
+            <motion.div
+              key="stitch-drawer-backdrop"
+              role="dialog"
+              aria-modal="true"
+              aria-label={activeGroupSpec.title}
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.18, ease: STITCH_EASE }}
+              className="fixed inset-0 z-40 bg-[#081711]/88 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4 select-text"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) onCloseDrawer();
+              }}
+            >
+              <motion.div
+                key="stitch-drawer-sheet"
+                initial={{ opacity: 0, y: 20, scale: 0.97 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: 14, scale: 0.97 }}
+                transition={{ duration: 0.22, ease: STITCH_EASE }}
+                className="w-full max-w-5xl h-[90dvh] sm:h-[88dvh] rounded-t-2xl sm:rounded-2xl bg-[#081711] border-t-2 sm:border-2 border-[#C88A3B] hud-bevel flex flex-col overflow-hidden"
+              >
+                {/* Drawer Header + Animated Sub-Tabs */}
+                <div className="shrink-0 bg-[#0E291E] border-b border-[#5C4018] px-3.5 py-2.5 sm:px-5 sm:py-3 space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <h2 className="font-display text-lg sm:text-2xl font-bold text-[#E6B566] leading-tight truncate">
+                        {activeGroupSpec.title}
+                      </h2>
+                      <p className="text-[11px] text-[#CFE2D7]/85 truncate">
+                        {activeGroupSpec.subtitle}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        soundEngine.playClick();
+                        onCloseDrawer();
+                      }}
+                      className="w-9 h-9 rounded-lg bg-[#143528] border border-[#C88A3B] hover:bg-[#1B3F30] text-[#E6B566] flex items-center justify-center shrink-0 active:scale-95 transition-transform"
+                      aria-label="Закрыть окно и вернуться в Хаб"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  {activeGroupSpec.tabs.length > 1 && (
+                    <div
+                      role="tablist"
+                      aria-label="Подразделы окна"
+                      className="flex items-center gap-1.5 overflow-x-auto pb-0.5"
+                    >
+                      {activeGroupSpec.tabs.map((tab) => {
+                        const isActive = activeDrawerTab === tab.id;
+                        return (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={isActive}
+                            onClick={() => {
+                              soundEngine.playClick();
+                              onSwitchDrawerTab(tab.id);
+                            }}
+                            className={`relative shrink-0 min-h-[34px] px-3 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap ${
+                              isActive
+                                ? 'border-[#E6B566] text-[#081711] font-bold'
+                                : 'bg-[#0B2017] text-[#CFE2D7] border-[#5C4018] hover:border-[#C88A3B]'
+                            }`}
+                          >
+                            {isActive && (
+                              <motion.span
+                                layoutId="drawer-subtab-pill"
+                                className="absolute inset-0 rounded-[7px] bg-[#C88A3B]"
+                                transition={{ duration: 0.2, ease: STITCH_EASE }}
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span className="relative z-10">{tab.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Scrollable Drawer Body with Smooth Tab Transition */}
+                <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3 sm:px-5 py-4 pb-10">
+                  <AnimatePresence mode="wait">
+                    <motion.div
+                      key={activeDrawerTab}
+                      initial={{ opacity: 0, y: 8 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -6 }}
+                      transition={{ duration: 0.18, ease: STITCH_EASE }}
+                    >
+                      {renderDrawerContent(activeDrawerTab)}
+                    </motion.div>
+                  </AnimatePresence>
+                </div>
+              </motion.div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
+    </MotionConfig>
   );
 };

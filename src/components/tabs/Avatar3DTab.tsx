@@ -533,19 +533,19 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
       />
 
       {/* Header */}
-      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-800/80 pb-3">
+      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#5C4018] pb-3">
         <div className="space-y-1 min-w-0">
           <div className="flex items-center gap-2">
-            <Box className="w-5 h-5 text-[#f5d77f] shrink-0" />
-            <h2 className="font-display text-lg sm:text-xl font-bold text-[#f5d77f] tracking-wide">
+            <Box className="w-5 h-5 text-[#E6B566] shrink-0" />
+            <h2 className="font-display text-lg sm:text-xl font-bold text-[#E6B566] tracking-wide">
               3D-Аватар · Живая морфология
             </h2>
           </div>
-          <p className="text-xs text-slate-400 leading-relaxed">
-            Загрузка <span className="font-mono text-slate-200">.glb</span> модели (включая{' '}
-            <span className="font-mono text-[#f5d77f]">yoshik_avatar.glb</span> со скелетом{' '}
-            <span className="font-mono text-slate-300">YoshikRig</span>) с вращением и плавным
-            обновлением <span className="font-mono text-slate-300">morphTargetInfluences</span>.
+          <p className="text-xs text-[#CFE2D7]/75 leading-relaxed">
+            Загрузка <span className="font-mono text-[#F4EFE6]/90">.glb</span> модели (включая{' '}
+            <span className="font-mono text-[#E6B566]">yoshik_avatar.glb</span> со скелетом{' '}
+            <span className="font-mono text-[#CFE2D7]">YoshikRig</span>) с вращением и плавным
+            обновлением <span className="font-mono text-[#CFE2D7]">morphTargetInfluences</span>.
           </p>
         </div>
 
@@ -556,7 +556,7 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
             className={`min-h-[34px] px-2.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
               state.goalPreviewStr75
                 ? 'bg-emerald-500/20 border border-emerald-400 text-emerald-200'
-                : 'btn-3d-navy text-slate-200 hover:text-[#f5d77f]'
+                : 'btn-3d-navy text-[#F4EFE6]/90 hover:text-[#E6B566]'
             }`}
           >
             <Sparkles className="w-3.5 h-3.5" />
@@ -572,7 +572,7 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
             className={`min-h-[34px] px-2.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
               settings.controlMode === 'manual'
                 ? 'btn-3d-gold'
-                : 'btn-3d-navy text-[#f5d77f]'
+                : 'btn-3d-navy text-[#E6B566]'
             }`}
           >
             <Sliders className="w-3.5 h-3.5" />
@@ -582,14 +582,14 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
       </div>
 
       {/* Model Source Controls: Device / Google Drive / IndexedDB Cache / Asset Path */}
-      <div className="rounded-lg bg-[#060a14]/90 border border-[#d4af37]/30 p-3 space-y-2.5">
+      <div className="rounded-lg bg-[#0B2017]/90 border border-[#C88A3B]/30 p-3 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 text-xs font-semibold text-[#f5d77f]">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-[#E6B566]">
             <FolderOpen className="w-3.5 h-3.5 shrink-0" />
             <span>Источник 3D-модели (.glb)</span>
           </div>
-          <span className="text-[11px] font-mono text-slate-400 truncate max-w-[300px]">
-            <span className="text-slate-200">{activeModelLabel}</span>
+          <span className="text-[11px] font-mono text-[#CFE2D7]/75 truncate max-w-[300px]">
+            <span className="text-[#F4EFE6]/90">{activeModelLabel}</span>
             {activeFileSize ? ` (${formatBytes(activeFileSize)})` : ''}
           </span>
         </div>
@@ -608,7 +608,7 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
             type="button"
             disabled={driveBusy}
             onClick={() => void handleOpenDriveGlbPicker()}
-            className="btn-3d-navy min-h-[36px] px-3 rounded-lg text-xs font-semibold text-[#f5d77f] flex items-center gap-1.5"
+            className="btn-3d-navy min-h-[36px] px-3 rounded-lg text-xs font-semibold text-[#E6B566] flex items-center gap-1.5"
           >
             {driveBusy ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
@@ -633,10 +633,10 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
           <button
             type="button"
             onClick={() => handleLoadAssetPath(DEFAULT_AVATAR_GLB_PATH)}
-            className="min-h-[36px] px-2.5 rounded-lg bg-[#080f20] border border-slate-700/90 hover:border-[#d4af37]/60 text-[11px] text-slate-200 font-mono flex items-center gap-1"
+            className="min-h-[36px] px-2.5 rounded-lg bg-[#0E291E] border border-[#5C4018] hover:border-[#C88A3B]/60 text-[11px] text-[#F4EFE6]/90 font-mono flex items-center gap-1"
             title="Загрузить стандартный путь /models/yoshik_avatar.glb"
           >
-            <HardDrive className="w-3 h-3 text-[#d4af37]" />
+            <HardDrive className="w-3 h-3 text-[#C88A3B]" />
             <span>/models/yoshik_avatar.glb</span>
           </button>
         </div>
@@ -650,18 +650,18 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
           className="flex items-center gap-2"
         >
           <div className="relative flex-1 min-w-0">
-            <Link2 className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Link2 className="w-3.5 h-3.5 text-[#CFE2D7]/75 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={assetPathInput}
               onChange={(e) => setAssetPathInput(e.target.value)}
               placeholder="/models/yoshik_avatar.glb"
-              className="w-full min-h-[34px] rounded-md bg-[#04070f] border border-slate-700/90 focus:border-[#d4af37] focus:outline-none pl-8 pr-2.5 text-xs font-mono text-slate-100"
+              className="w-full min-h-[34px] rounded-md bg-[#081711] border border-[#5C4018] focus:border-[#C88A3B] focus:outline-none pl-8 pr-2.5 text-xs font-mono text-[#F4EFE6]"
             />
           </div>
           <button
             type="submit"
-            className="btn-3d-navy min-h-[34px] px-3 rounded-md text-xs text-slate-200 hover:text-[#f5d77f] whitespace-nowrap"
+            className="btn-3d-navy min-h-[34px] px-3 rounded-md text-xs text-[#F4EFE6]/90 hover:text-[#E6B566] whitespace-nowrap"
           >
             Загрузить путь
           </button>
@@ -669,13 +669,13 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
 
         {/* Drive .glb file list */}
         {drivePickerOpen && driveFiles.length > 0 && (
-          <div className="rounded-lg bg-[#04070f] border border-[#d4af37]/35 p-2 space-y-1.5">
-            <div className="flex items-center justify-between text-[11px] text-slate-300 px-1">
+          <div className="rounded-lg bg-[#081711] border border-[#C88A3B]/35 p-2 space-y-1.5">
+            <div className="flex items-center justify-between text-[11px] text-[#CFE2D7] px-1">
               <span>Найденные .glb файлы на Google Диске ({driveFiles.length})</span>
               <button
                 type="button"
                 onClick={() => setDrivePickerOpen(false)}
-                className="text-slate-400 hover:text-white"
+                className="text-[#CFE2D7]/75 hover:text-white"
               >
                 Скрыть
               </button>
@@ -692,14 +692,14 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
                     onClick={() => void handleSelectDriveGlb(file)}
                     className={`w-full text-left rounded-md px-2.5 py-1.5 text-xs flex items-center justify-between gap-2 border transition-colors ${
                       isSelected
-                        ? 'bg-[#d4af37]/20 border-[#f5d77f]/70 text-[#fff1b8]'
-                        : 'bg-[#080f20] border-slate-800 hover:border-[#d4af37]/50 text-slate-200'
+                        ? 'bg-[#C88A3B]/20 border-[#E6B566]/70 text-[#E6B566]'
+                        : 'bg-[#0E291E] border-[#5C4018] hover:border-[#C88A3B]/50 text-[#F4EFE6]/90'
                     }`}
                   >
                     <span className="truncate font-mono">{file.name}</span>
-                    <span className="flex items-center gap-1.5 text-[10px] text-slate-400 shrink-0">
+                    <span className="flex items-center gap-1.5 text-[10px] text-[#CFE2D7]/75 shrink-0">
                       {file.size ? formatBytes(Number(file.size)) : ''}
-                      <CloudDownload className="w-3.5 h-3.5 text-[#d4af37]" />
+                      <CloudDownload className="w-3.5 h-3.5 text-[#C88A3B]" />
                     </span>
                   </button>
                 );
@@ -784,7 +784,7 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
                     ? 'bg-emerald-950/85 border-emerald-400/55 text-emerald-200'
                     : loadStatus.phase === 'loading' || isHydratingSource
                       ? 'bg-amber-950/85 border-amber-400/50 text-amber-200'
-                      : 'bg-[#060a14]/85 border-[#d4af37]/40 text-[#f5d77f]'
+                      : 'bg-[#0B2017]/85 border-[#C88A3B]/40 text-[#E6B566]'
                 }`}
               >
                 {loadStatus.phase === 'loaded'
@@ -794,14 +794,14 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
                     : 'Ошибка загрузки .glb'}
               </span>
 
-              <span className="rounded-md bg-[#060a14]/85 border border-slate-700/80 px-2 py-0.5 text-[10px] font-mono text-slate-200 tabular-nums shrink-0">
+              <span className="rounded-md bg-[#0B2017]/85 border border-[#5C4018] px-2 py-0.5 text-[10px] font-mono text-[#F4EFE6]/90 tabular-nums shrink-0">
                 {displayWeightKg.toFixed(1)} кг · жир {displayBodyFatPct.toFixed(1)}%
               </span>
             </div>
           </div>
 
           {/* Viewport rotation, camera & animation switcher toolbar */}
-          <div className="rounded-lg bg-[#060a14]/90 border border-slate-800 px-3 py-2 space-y-2">
+          <div className="rounded-lg bg-[#0B2017]/90 border border-[#5C4018] px-3 py-2 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
                 <button
@@ -811,8 +811,8 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
                   }
                   className={`min-h-[30px] px-2.5 rounded-md text-[11px] font-semibold flex items-center gap-1 border transition-colors ${
                     settings.autoRotate
-                      ? 'bg-[#d4af37]/20 border-[#f5d77f]/65 text-[#f5d77f]'
-                      : 'bg-[#080f20] border-slate-700 text-slate-300'
+                      ? 'bg-[#C88A3B]/20 border-[#E6B566]/65 text-[#E6B566]'
+                      : 'bg-[#0E291E] border-[#5C4018] text-[#CFE2D7]'
                   }`}
                 >
                   {settings.autoRotate ? (
@@ -826,7 +826,7 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
                 <button
                   type="button"
                   onClick={() => setResetCameraSignal((n) => n + 1)}
-                  className="min-h-[30px] px-2 rounded-md bg-[#080f20] border border-slate-700 text-[11px] text-slate-300 hover:text-[#f5d77f] flex items-center gap-1"
+                  className="min-h-[30px] px-2 rounded-md bg-[#0E291E] border border-[#5C4018] text-[11px] text-[#CFE2D7] hover:text-[#E6B566] flex items-center gap-1"
                   title="Сбросить ракурс камеры"
                 >
                   <RotateCcw className="w-3 h-3" />
@@ -834,7 +834,7 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
                 </button>
               </div>
 
-              <label className="flex items-center gap-2 text-[11px] text-slate-400">
+              <label className="flex items-center gap-2 text-[11px] text-[#CFE2D7]/75">
                 <span>Скорость</span>
                 <input
                   type="range"
@@ -845,20 +845,20 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
                   onChange={(e) =>
                     onUpdateAvatar3DSettings({ rotationSpeed: Number(e.target.value) })
                   }
-                  className="w-20 accent-[#d4af37]"
+                  className="w-20 accent-[#C88A3B]"
                 />
-                <span className="font-mono text-slate-200 w-7 text-right tabular-nums">
+                <span className="font-mono text-[#F4EFE6]/90 w-7 text-right tabular-nums">
                   {settings.rotationSpeed.toFixed(1)}×
                 </span>
               </label>
             </div>
 
             {loadStatus.phase === 'loaded' && orderedAnimations.length > 0 && (
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80">
-                <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
-                  <Activity className="w-3.5 h-3.5 text-[#d4af37] shrink-0" />
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#5C4018]">
+                <div className="flex items-center gap-1.5 text-[11px] text-[#CFE2D7]/75">
+                  <Activity className="w-3.5 h-3.5 text-[#C88A3B] shrink-0" />
                   <span>Анимация:</span>
-                  <span className="font-mono text-[#f5d77f] font-semibold">
+                  <span className="font-mono text-[#E6B566] font-semibold">
                     {currentActiveAnimation ?? '—'}
                   </span>
                 </div>
@@ -875,8 +875,8 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
                         aria-pressed={isActive}
                         className={`min-h-[28px] px-2.5 rounded-md text-[11px] font-semibold border transition-colors ${
                           isActive
-                            ? 'bg-[#d4af37]/25 border-[#f5d77f]/75 text-[#fff1b8] shadow-[0_0_10px_rgba(212,175,55,0.18)]'
-                            : 'bg-[#080f20] border-slate-700/90 text-slate-300 hover:border-[#d4af37]/50 hover:text-[#f5d77f]'
+                            ? 'bg-[#C88A3B]/25 border-[#E6B566]/75 text-[#E6B566] shadow-[0_0_10px_rgba(212,175,55,0.18)]'
+                            : 'bg-[#0E291E] border-[#5C4018] text-[#CFE2D7] hover:border-[#C88A3B]/50 hover:text-[#E6B566]'
                         }`}
                       >
                         {formatAnimationLabel(clipName)}
@@ -889,9 +889,9 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
           </div>
 
           {/* Structured Model Info, Source, Rig & Shape Keys Diagnostics */}
-          <div className="rounded-lg bg-[#060a14]/90 border border-slate-800/90 p-3 space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-800/80 pb-2">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#f5d77f]">
+          <div className="rounded-lg bg-[#0B2017]/90 border border-[#5C4018] p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[#5C4018] pb-2">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#E6B566]">
                 Статус 3D-модели
               </span>
               <span
@@ -900,7 +900,7 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
                     ? 'bg-emerald-950/60 border-emerald-500/50 text-emerald-200'
                     : loadStatus.phase === 'loading' || isHydratingSource
                       ? 'bg-amber-950/60 border-amber-500/45 text-amber-200'
-                      : 'bg-slate-900 border-slate-700 text-slate-300'
+                      : 'bg-[#0B2017] border-[#5C4018] text-[#CFE2D7]'
                 }`}
               >
                 {loadStatus.phase === 'loaded'
@@ -912,31 +912,31 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
-              <div className="rounded-md bg-[#080f20] border border-slate-800/80 px-2.5 py-1.5 min-w-0">
-                <div className="text-[10px] text-slate-400">Файл / путь</div>
-                <div className="font-mono text-slate-100 truncate" title={activeModelLabel}>
+              <div className="rounded-md bg-[#0E291E] border border-[#5C4018] px-2.5 py-1.5 min-w-0">
+                <div className="text-[10px] text-[#CFE2D7]/75">Файл / путь</div>
+                <div className="font-mono text-[#F4EFE6] truncate" title={activeModelLabel}>
                   {activeModelLabel}
                   {activeFileSize ? (
-                    <span className="text-slate-400"> · {formatBytes(activeFileSize)}</span>
+                    <span className="text-[#CFE2D7]/75"> · {formatBytes(activeFileSize)}</span>
                   ) : null}
                 </div>
               </div>
 
-              <div className="rounded-md bg-[#080f20] border border-slate-800/80 px-2.5 py-1.5 min-w-0">
-                <div className="text-[10px] text-slate-400">Источник</div>
-                <div className="text-slate-100 truncate" title={effectiveSourceLabel}>
+              <div className="rounded-md bg-[#0E291E] border border-[#5C4018] px-2.5 py-1.5 min-w-0">
+                <div className="text-[10px] text-[#CFE2D7]/75">Источник</div>
+                <div className="text-[#F4EFE6] truncate" title={effectiveSourceLabel}>
                   {effectiveSourceLabel}
                 </div>
               </div>
 
               {loadStatus.phase === 'loaded' && (
-                <div className="sm:col-span-2 rounded-md bg-[#080f20] border border-slate-800/80 px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                  <span className="text-slate-300">
-                    Мешей: <strong className="font-mono text-slate-100">{loadStatus.meshCount}</strong>
+                <div className="sm:col-span-2 rounded-md bg-[#0E291E] border border-[#5C4018] px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <span className="text-[#CFE2D7]">
+                    Мешей: <strong className="font-mono text-[#F4EFE6]">{loadStatus.meshCount}</strong>
                     {loadStatus.rigName || loadStatus.boneCount > 0 ? (
                       <>
                         {' · '}Скелет:{' '}
-                        <strong className="font-mono text-[#f5d77f]">
+                        <strong className="font-mono text-[#E6B566]">
                           {loadStatus.rigName || 'Rig'}
                         </strong>
                         {loadStatus.boneCount > 0 ? ` (${loadStatus.boneCount} костей)` : ''}
@@ -957,7 +957,7 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
               )}
             </div>
 
-            <p className="text-[11px] text-slate-300 leading-relaxed">{loadStatus.message}</p>
+            <p className="text-[11px] text-[#CFE2D7] leading-relaxed">{loadStatus.message}</p>
 
             {/* Quick recovery buttons when model loading failed */}
             {loadStatus.phase === 'error' && (
@@ -987,7 +987,7 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="btn-3d-navy min-h-[30px] px-2.5 rounded-md text-[11px] text-[#f5d77f] flex items-center gap-1.5"
+                    className="btn-3d-navy min-h-[30px] px-2.5 rounded-md text-[11px] text-[#E6B566] flex items-center gap-1.5"
                   >
                     <Upload className="w-3 h-3" />
                     <span>Загрузить .glb с устройства</span>
@@ -1008,7 +1008,7 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
 
             {/* Shape Keys Map with live influence percentages */}
             <div className="space-y-1.5 pt-1">
-              <div className="flex items-center justify-between text-[10px] text-slate-400">
+              <div className="flex items-center justify-between text-[10px] text-[#CFE2D7]/75">
                 <span>Целевые Shape Keys ({loadStatus.detectedMorphKeys.length}/9 найдено в .glb)</span>
                 <span className="font-mono">текущее влияние</span>
               </div>
@@ -1022,7 +1022,7 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
                       className={`px-1.5 py-0.5 rounded text-[10px] font-mono border tabular-nums ${
                         isDetected
                           ? 'bg-emerald-950/60 border-emerald-500/50 text-emerald-200'
-                          : 'bg-[#080f20] border-slate-800 text-slate-400'
+                          : 'bg-[#0E291E] border-[#5C4018] text-[#CFE2D7]/75'
                       }`}
                       title={
                         isDetected
@@ -1037,7 +1037,7 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
                 })}
               </div>
               {loadStatus.extraMorphKeys.length > 0 && (
-                <div className="text-[10px] font-mono text-slate-500">
+                <div className="text-[10px] font-mono text-[#CFE2D7]/60">
                   Доп. морфы в файле: {loadStatus.extraMorphKeys.join(', ')}
                 </div>
               )}
@@ -1048,9 +1048,9 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
         {/* Right: Real-Time Tracker Linkage + Manual Preview Sliders */}
         <div className="xl:col-span-6 space-y-3">
           {/* Mode Banner + Quick Actions */}
-          <div className="rounded-lg bg-[#060a14]/90 border border-[#d4af37]/30 p-3 space-y-2.5">
+          <div className="rounded-lg bg-[#0B2017]/90 border border-[#C88A3B]/30 p-3 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-[#f5d77f]">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-[#E6B566]">
                 <Activity className="w-3.5 h-3.5" />
                 <span>
                   {settings.controlMode === 'manual'
@@ -1062,15 +1062,15 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
                 <button
                   type="button"
                   onClick={handleResetToTracker}
-                  className="px-2 py-1 rounded bg-[#080f20] border border-slate-700 hover:border-[#d4af37]/60 text-[11px] text-slate-200 flex items-center gap-1"
+                  className="px-2 py-1 rounded bg-[#0E291E] border border-[#5C4018] hover:border-[#C88A3B]/60 text-[11px] text-[#F4EFE6]/90 flex items-center gap-1"
                 >
-                  <RefreshCw className="w-3 h-3 text-[#d4af37]" />
+                  <RefreshCw className="w-3 h-3 text-[#C88A3B]" />
                   <span>Вернуть данные трекера</span>
                 </button>
               )}
             </div>
 
-            <p className="text-[11px] text-slate-400 leading-relaxed">
+            <p className="text-[11px] text-[#CFE2D7]/75 leading-relaxed">
               Покрутите любой ползунок ниже — модель мгновенно отреагирует. В авто-режиме каналы
               считаются из веса ({state.owner.weightKg.toFixed(1)} кг), % жира (
               {tracker.effectiveBodyFatPct.toFixed(1)}%), тренировок ({tracker.workoutSessionsCount}
@@ -1082,10 +1082,10 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
             <div className="space-y-2.5 pt-1">
               <div className="space-y-1">
                 <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-200 font-medium">
-                    Вес тела → <span className="font-mono text-[11px] text-[#f5d77f]">weight_mass</span>
+                  <span className="text-[#F4EFE6]/90 font-medium">
+                    Вес тела → <span className="font-mono text-[11px] text-[#E6B566]">weight_mass</span>
                   </span>
-                  <span className="font-mono text-[#f5d77f] tabular-nums">
+                  <span className="font-mono text-[#E6B566] tabular-nums">
                     {displayWeightKg.toFixed(1)} кг ({Math.round(activeMorphs.weight_mass * 100)}%)
                   </span>
                 </div>
@@ -1096,16 +1096,16 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
                   step={0.5}
                   value={displayWeightKg}
                   onChange={(e) => handlePreviewWeightChange(Number(e.target.value))}
-                  className="w-full accent-[#d4af37]"
+                  className="w-full accent-[#C88A3B]"
                 />
               </div>
 
               <div className="space-y-1">
                 <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-200 font-medium">
-                    Процент жира → <span className="font-mono text-[11px] text-[#f5d77f]">body_fat</span>
+                  <span className="text-[#F4EFE6]/90 font-medium">
+                    Процент жира → <span className="font-mono text-[11px] text-[#E6B566]">body_fat</span>
                   </span>
-                  <span className="font-mono text-[#f5d77f] tabular-nums">
+                  <span className="font-mono text-[#E6B566] tabular-nums">
                     {displayBodyFatPct.toFixed(1)}% ({Math.round(activeMorphs.body_fat * 100)}%)
                   </span>
                 </div>
@@ -1122,7 +1122,7 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
 
               <div className="space-y-1">
                 <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-200 font-medium">
+                  <span className="text-[#F4EFE6]/90 font-medium">
                     Прогресс тренировок →{' '}
                     <span className="font-mono text-[11px] text-emerald-300">training_progress</span>
                   </span>
@@ -1145,11 +1145,11 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
             </div>
 
             {/* Commit weight & body fat % to PlayerState.owner */}
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-800/80">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[#5C4018]">
               <button
                 type="button"
                 onClick={handleCommitBodyMetrics}
-                className="btn-3d-navy min-h-[32px] px-3 rounded-md text-[11px] font-semibold text-[#f5d77f] flex items-center gap-1.5"
+                className="btn-3d-navy min-h-[32px] px-3 rounded-md text-[11px] font-semibold text-[#E6B566] flex items-center gap-1.5"
               >
                 <Save className="w-3.5 h-3.5" />
                 <span>Зафиксировать вес и % жира в профиль</span>
@@ -1164,13 +1164,13 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
           </div>
 
           {/* 6 Muscle Group Morph Sliders */}
-          <div className="rounded-lg bg-[#060a14]/90 border border-slate-800/90 p-3 space-y-2.5">
+          <div className="rounded-lg bg-[#0B2017]/90 border border-[#5C4018] p-3 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-[#f5d77f]">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-[#E6B566]">
                 <Dumbbell className="w-3.5 h-3.5" />
                 <span>Мышечные группы (Shape Keys)</span>
               </div>
-              <span className="text-[10px] font-mono text-slate-400">
+              <span className="text-[10px] font-mono text-[#CFE2D7]/75">
                 трекер ↔ ручная настройка
               </span>
             </div>
@@ -1188,13 +1188,13 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
                 return (
                   <div key={key} className="space-y-1">
                     <div className="flex items-center justify-between gap-1 text-xs">
-                      <span className="text-slate-200 font-medium truncate" title={meta.hint}>
+                      <span className="text-[#F4EFE6]/90 font-medium truncate" title={meta.hint}>
                         {meta.label}{' '}
-                        <span className="text-[10px] font-mono text-slate-500">
+                        <span className="text-[10px] font-mono text-[#CFE2D7]/60">
                           {hits > 0 ? `(${hits})` : ''}
                         </span>
                       </span>
-                      <span className="font-mono text-[11px] text-[#f5d77f] tabular-nums shrink-0">
+                      <span className="font-mono text-[11px] text-[#E6B566] tabular-nums shrink-0">
                         {Math.round(val * 100)}%
                       </span>
                     </div>
@@ -1205,10 +1205,10 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
                       step={0.01}
                       value={val}
                       onChange={(e) => handleManualMorphSlider(key, Number(e.target.value))}
-                      className="w-full accent-[#d4af37]"
+                      className="w-full accent-[#C88A3B]"
                       aria-label={`${meta.label} (${key})`}
                     />
-                    <div className="flex items-center justify-between text-[10px] font-mono text-slate-500">
+                    <div className="flex items-center justify-between text-[10px] font-mono text-[#CFE2D7]/60">
                       <span>{key}</span>
                       <span>трекер: {Math.round(trackerVal * 100)}%</span>
                     </div>

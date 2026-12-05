@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   Check,
   CheckCircle2,
@@ -112,8 +113,6 @@ export const DataSettingsModal: React.FC<DataSettingsModalProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, onClose]);
-
-  if (!open) return null;
 
   const handleRequestPersist = async () => {
     soundEngine.playClick();
@@ -248,34 +247,48 @@ export const DataSettingsModal: React.FC<DataSettingsModalProps> = ({
   })();
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="data-settings-modal-title"
-      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-start justify-center p-3 sm:p-5 overflow-y-auto"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div className="deco-panel w-full max-w-3xl rounded-xl p-4 sm:p-5 space-y-5 my-4 border-[#d4af37]/50">
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          key="data-settings-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="data-settings-modal-title"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.18, ease: [0.2, 0, 0, 1] }}
+          className="fixed inset-0 z-50 bg-[#081711]/88 backdrop-blur-sm flex items-start justify-center p-3 sm:p-5 overflow-y-auto"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) onClose();
+          }}
+        >
+          <motion.div
+            key="data-settings-sheet"
+            initial={{ opacity: 0, y: 18, scale: 0.97 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 12, scale: 0.97 }}
+            transition={{ duration: 0.22, ease: [0.2, 0, 0, 1] }}
+            className="deco-panel w-full max-w-3xl rounded-xl p-4 sm:p-5 space-y-5 my-4 border-[#C88A3B]"
+          >
         {/* Modal Header */}
-        <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-3">
+        <div className="flex items-start justify-between gap-3 border-b border-[#5C4018] pb-3">
           <div>
             <h3
               id="data-settings-modal-title"
-              className="font-display text-xl font-bold text-[#f5d77f] flex items-center gap-2"
+              className="font-display text-xl font-bold text-[#E6B566] flex items-center gap-2"
             >
-              <Database className="w-5 h-5 text-[#d4af37] shrink-0" />
+              <Database className="w-5 h-5 text-[#C88A3B] shrink-0" />
               <span>Данные, синхронизация и бэкапы</span>
             </h3>
-            <p className="text-xs text-slate-400 mt-0.5">
+            <p className="text-xs text-[#CFE2D7]/75 mt-0.5">
               Единый центр управления: IndexedDB + дневные снапшоты + Google Drive + экспорт/импорт JSON
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="w-9 h-9 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center shrink-0"
+            className="w-9 h-9 rounded-lg bg-[#143528] hover:bg-[#1B3F30] text-[#CFE2D7] hover:text-white flex items-center justify-center shrink-0"
             aria-label="Закрыть окно данных и настроек"
           >
             <X className="w-4 h-4" />
@@ -283,7 +296,7 @@ export const DataSettingsModal: React.FC<DataSettingsModalProps> = ({
         </div>
 
         {/* Storage & Unified EventLog Health Summary */}
-        <div className="rounded-xl bg-[#060a14]/85 border border-slate-800 p-3.5 space-y-3">
+        <div className="rounded-xl bg-[#0B2017]/85 border border-[#5C4018] p-3.5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-semibold text-emerald-300">
               <HardDrive className="w-4 h-4 shrink-0" />
@@ -306,7 +319,7 @@ export const DataSettingsModal: React.FC<DataSettingsModalProps> = ({
                 <button
                   type="button"
                   onClick={() => void handleRequestPersist()}
-                  className="text-[11px] text-[#f5d77f] hover:underline"
+                  className="text-[11px] text-[#E6B566] hover:underline"
                 >
                   Запросить
                 </button>
@@ -315,26 +328,26 @@ export const DataSettingsModal: React.FC<DataSettingsModalProps> = ({
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-mono tabular-nums">
-            <div className="rounded-lg bg-[#0b1326]/90 border border-slate-800 p-2.5">
-              <div className="text-[10px] text-slate-400 font-sans">Сохранено</div>
-              <div className="text-slate-100 font-semibold mt-0.5 text-[11px]">{savedAtLabel}</div>
+            <div className="rounded-lg bg-[#0E291E]/90 border border-[#5C4018] p-2.5">
+              <div className="text-[10px] text-[#CFE2D7]/75 font-sans">Сохранено</div>
+              <div className="text-[#F4EFE6] font-semibold mt-0.5 text-[11px]">{savedAtLabel}</div>
             </div>
-            <div className="rounded-lg bg-[#0b1326]/90 border border-slate-800 p-2.5">
-              <div className="text-[10px] text-slate-400 font-sans">Записей Хроники</div>
-              <div className="text-[#f5d77f] font-bold mt-0.5">
-                {ledgerSummary.totalEvents} <span className="text-[10px] text-slate-400 font-normal">(без лимита)</span>
+            <div className="rounded-lg bg-[#0E291E]/90 border border-[#5C4018] p-2.5">
+              <div className="text-[10px] text-[#CFE2D7]/75 font-sans">Записей Хроники</div>
+              <div className="text-[#E6B566] font-bold mt-0.5">
+                {ledgerSummary.totalEvents} <span className="text-[10px] text-[#CFE2D7]/75 font-normal">(без лимита)</span>
               </div>
             </div>
-            <div className="rounded-lg bg-[#0b1326]/90 border border-slate-800 p-2.5">
-              <div className="text-[10px] text-slate-400 font-sans">Факты / Корректировки</div>
+            <div className="rounded-lg bg-[#0E291E]/90 border border-[#5C4018] p-2.5">
+              <div className="text-[10px] text-[#CFE2D7]/75 font-sans">Факты / Корректировки</div>
               <div className="text-emerald-300 font-bold mt-0.5">
                 {ledgerSummary.rewardEventsCount} /{' '}
                 <span className="text-amber-300">{ledgerSummary.reversalEventsCount}</span>
               </div>
             </div>
-            <div className="rounded-lg bg-[#0b1326]/90 border border-slate-800 p-2.5">
-              <div className="text-[10px] text-slate-400 font-sans">Активных дней · Карантин</div>
-              <div className="text-sky-300 font-bold mt-0.5">
+            <div className="rounded-lg bg-[#0E291E]/90 border border-[#5C4018] p-2.5">
+              <div className="text-[10px] text-[#CFE2D7]/75 font-sans">Активных дней · Карантин</div>
+              <div className="text-[#E6B566] font-bold mt-0.5">
                 {ledgerSummary.activeDaysCount} ·{' '}
                 <span className={combinedQuarantine.length > 0 ? 'text-amber-300' : 'text-emerald-300'}>
                   Кар: {combinedQuarantine.length}
@@ -376,8 +389,8 @@ export const DataSettingsModal: React.FC<DataSettingsModalProps> = ({
                         <span>{item.category} · {item.source}{item.externalId ? ` · ${item.externalId}` : ''}</span>
                         <span>{item.recordedAt.slice(0, 19).replace('T', ' ')}</span>
                       </div>
-                      <div className="text-slate-200">{item.reason}</div>
-                      <div className="font-mono text-[10px] text-slate-400 truncate">{item.rawPayload}</div>
+                      <div className="text-[#F4EFE6]/90">{item.reason}</div>
+                      <div className="font-mono text-[10px] text-[#CFE2D7]/75 truncate">{item.rawPayload}</div>
                     </div>
                   ))}
                 </div>
@@ -386,7 +399,7 @@ export const DataSettingsModal: React.FC<DataSettingsModalProps> = ({
           )}
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-            <span className="text-[11px] text-slate-400">
+            <span className="text-[11px] text-[#CFE2D7]/75">
               Объединяет IndexedDB, резервные и дневные снапшоты, зеркало и Google Drive без потерь:
             </span>
             <button
@@ -407,7 +420,7 @@ export const DataSettingsModal: React.FC<DataSettingsModalProps> = ({
                   ? 'bg-rose-950/50 border-rose-500/40 text-rose-200'
                   : restoreNotice.kind === 'ok'
                     ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-200'
-                    : 'bg-sky-950/50 border-sky-500/40 text-sky-200'
+                    : 'bg-[#143528] border-[#C88A3B]/55 text-[#E6B566]'
               }`}
             >
               {restoreNotice.kind === 'ok' ? (
@@ -429,18 +442,18 @@ export const DataSettingsModal: React.FC<DataSettingsModalProps> = ({
         />
 
         {/* Field Bridge Contour: iPhone SE 2020 -> tgcloud (SQLite) -> Zhadnie-igry */}
-        <div className="rounded-xl bg-[#060a14]/85 border border-sky-500/35 p-4 space-y-3">
+        <div className="rounded-xl bg-[#0B2017]/85 border border-[#C88A3B]/50 p-4 space-y-3">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
-              <h4 className="font-display text-base font-bold text-[#f5d77f] flex items-center gap-2">
-                <Radio className="w-4 h-4 text-sky-300 shrink-0" />
+              <h4 className="font-display text-base font-bold text-[#E6B566] flex items-center gap-2">
+                <Radio className="w-4 h-4 text-[#E6B566] shrink-0" />
                 <span>Полевой контур · Telegram-пульт / tgcloud</span>
               </h4>
-              <p className="text-xs text-slate-400 mt-0.5">
+              <p className="text-xs text-[#CFE2D7]/75 mt-0.5">
                 Приём полевых улик (JSON / JSONL из SQLite на tgcloud) в единый EventLog с проверкой T1–T5, анти-фарма и дедупликацией по ID
               </p>
             </div>
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-sky-950/60 border border-sky-500/40 text-sky-200 tabular-nums shrink-0">
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-[#143528] border border-[#C88A3B]/55 text-[#E6B566] tabular-nums shrink-0">
               В Хронике из TG: {tgSyncedCount}
             </span>
           </div>
@@ -481,16 +494,16 @@ export const DataSettingsModal: React.FC<DataSettingsModalProps> = ({
                   text: 'Экспортирован контекст для Telegram-бота (уровень, ворота, контур, квоты 7д, активные привычки и synced IDs).',
                 });
               }}
-              className="btn-3d-navy min-h-[36px] px-3 rounded-lg text-xs text-sky-200 flex items-center gap-1.5 whitespace-nowrap"
+              className="btn-3d-navy min-h-[36px] px-3 rounded-lg text-xs text-[#E6B566] flex items-center gap-1.5 whitespace-nowrap"
             >
-              <Download className="w-3.5 h-3.5 text-sky-300" />
+              <Download className="w-3.5 h-3.5 text-[#E6B566]" />
               <span>Экспорт контекста боту</span>
             </button>
 
             <button
               type="button"
               onClick={() => setShowFieldSchema((v) => !v)}
-              className="min-h-[36px] px-2.5 rounded-lg bg-[#0b1326] border border-slate-700 text-[11px] text-slate-300 hover:text-[#f5d77f] whitespace-nowrap"
+              className="min-h-[36px] px-2.5 rounded-lg bg-[#0E291E] border border-[#5C4018] text-[11px] text-[#CFE2D7] hover:text-[#E6B566] whitespace-nowrap"
             >
               {showFieldSchema ? 'Скрыть схему SQLite' : 'Схема SQLite → JSON'}
             </button>
@@ -503,10 +516,10 @@ export const DataSettingsModal: React.FC<DataSettingsModalProps> = ({
               value={fieldPasteText}
               onChange={(e) => setFieldPasteText(e.target.value)}
               placeholder='Вставьте JSON-массив, JSON-конверт или JSONL из tgcloud (например: {"externalId":"tg_1042","kind":"action","title":"Турник 4х6","proofText":"4 подхода по 6 повт, фото","hasPhoto":true,"reps":6,"exercise":"pullups"})'
-              className="w-full rounded-lg bg-[#0b1326] border border-slate-700/90 p-2.5 text-[11px] font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
+              className="w-full rounded-lg bg-[#0E291E] border border-[#5C4018] p-2.5 text-[11px] font-mono text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#E6B566]"
             />
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[10px] font-mono text-slate-500">
+              <span className="text-[10px] font-mono text-[#CFE2D7]/60">
                 Схема: {FIELD_BRIDGE_SCHEMA_VERSION} · Без фонового поллинга
               </span>
               <button
@@ -518,7 +531,7 @@ export const DataSettingsModal: React.FC<DataSettingsModalProps> = ({
                     setFieldPasteText('');
                   }
                 }}
-                className="btn-3d-navy min-h-[34px] px-3 rounded-md text-xs text-[#f5d77f] disabled:opacity-45 disabled:cursor-not-allowed"
+                className="btn-3d-navy min-h-[34px] px-3 rounded-md text-xs text-[#E6B566] disabled:opacity-45 disabled:cursor-not-allowed"
               >
                 Принять в Хронику
               </button>
@@ -526,21 +539,21 @@ export const DataSettingsModal: React.FC<DataSettingsModalProps> = ({
           </div>
 
           {showFieldSchema && (
-            <div className="rounded-lg bg-[#04070f] border border-slate-800 p-3 space-y-2">
+            <div className="rounded-lg bg-[#081711] border border-[#5C4018] p-3 space-y-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-semibold text-sky-300">
+                <span className="text-[11px] font-semibold text-[#E6B566]">
                   Выгрузка из SQLite на tgcloud (формат v1)
                 </span>
                 <button
                   type="button"
                   onClick={() => void handleCopySqliteSnippet()}
-                  className="px-2 py-1 rounded bg-slate-900 border border-slate-700 text-[10px] text-slate-200 hover:text-[#f5d77f] flex items-center gap-1"
+                  className="px-2 py-1 rounded bg-[#0B2017] border border-[#5C4018] text-[10px] text-[#F4EFE6]/90 hover:text-[#E6B566] flex items-center gap-1"
                 >
                   {snippetCopied ? <Check className="w-3 h-3 text-emerald-300" /> : <Copy className="w-3 h-3" />}
                   <span>{snippetCopied ? 'Скопировано' : 'Копировать'}</span>
                 </button>
               </div>
-              <pre className="text-[10px] font-mono text-slate-300 whitespace-pre-wrap break-words overflow-x-auto leading-relaxed">
+              <pre className="text-[10px] font-mono text-[#CFE2D7] whitespace-pre-wrap break-words overflow-x-auto leading-relaxed">
                 {FIELD_SQLITE_EXPORT_SNIPPET}
               </pre>
             </div>
@@ -553,7 +566,7 @@ export const DataSettingsModal: React.FC<DataSettingsModalProps> = ({
                   ? 'bg-rose-950/50 border-rose-500/40 text-rose-200'
                   : fieldNotice.kind === 'ok'
                     ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-200'
-                    : 'bg-sky-950/45 border-sky-500/40 text-sky-200'
+                    : 'bg-[#143528] border-[#C88A3B]/55 text-[#E6B566]'
               }`}
             >
               <div>{fieldNotice.text}</div>
@@ -585,13 +598,13 @@ export const DataSettingsModal: React.FC<DataSettingsModalProps> = ({
         </div>
 
         {/* Local JSON Backup & Safe Reset */}
-        <div className="rounded-xl bg-[#060a14]/85 border border-slate-800 p-4 space-y-3">
+        <div className="rounded-xl bg-[#0B2017]/85 border border-[#5C4018] p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h4 className="font-display text-base font-bold text-[#f5d77f]">
+              <h4 className="font-display text-base font-bold text-[#E6B566]">
                 Локальный JSON-бэкап и сброс
               </h4>
-              <p className="text-xs text-slate-400">
+              <p className="text-xs text-[#CFE2D7]/75">
                 Полный снимок состояния для переноса между устройствами или перед крупным обновлением кода
               </p>
             </div>
@@ -618,7 +631,7 @@ export const DataSettingsModal: React.FC<DataSettingsModalProps> = ({
               <button
                 type="button"
                 onClick={() => importInputRef.current?.click()}
-                className="btn-3d-navy min-h-[38px] rounded-lg px-3 text-xs text-[#f5d77f] flex items-center gap-1.5 whitespace-nowrap"
+                className="btn-3d-navy min-h-[38px] rounded-lg px-3 text-xs text-[#E6B566] flex items-center gap-1.5 whitespace-nowrap"
               >
                 <Upload className="w-3.5 h-3.5" />
                 <span>Импорт JSON</span>
@@ -638,12 +651,12 @@ export const DataSettingsModal: React.FC<DataSettingsModalProps> = ({
             </div>
           )}
 
-          <div className="pt-2 border-t border-slate-800/80">
+          <div className="pt-2 border-t border-[#5C4018]">
             {!confirmReset ? (
               <button
                 type="button"
                 onClick={() => setConfirmReset(true)}
-                className="text-xs text-slate-400 hover:text-rose-300 flex items-center gap-1.5"
+                className="text-xs text-[#CFE2D7]/75 hover:text-rose-300 flex items-center gap-1.5"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 <span>Сбросить прогресс к Точке А ({state.owner.startDate})</span>
@@ -665,7 +678,7 @@ export const DataSettingsModal: React.FC<DataSettingsModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setConfirmReset(false)}
-                  className="min-h-[34px] px-3 rounded bg-slate-800 text-slate-200 text-xs"
+                  className="min-h-[34px] px-3 rounded bg-[#143528] text-[#F4EFE6]/90 text-xs"
                 >
                   Отмена
                 </button>
@@ -673,7 +686,9 @@ export const DataSettingsModal: React.FC<DataSettingsModalProps> = ({
             )}
           </div>
         </div>
-      </div>
-    </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 };

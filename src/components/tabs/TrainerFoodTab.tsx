@@ -852,28 +852,28 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
       <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h2 className="font-display text-2xl font-bold text-[#f5d77f]">Тренер и Еда</h2>
-            <p className="text-xs text-slate-400">
+            <h2 className="font-display text-2xl font-bold text-[#E6B566]">Тренер и Еда</h2>
+            <p className="text-xs text-[#CFE2D7]/75">
               Формула Миффлина — Сан-Жеора · Рост {state.owner.heightCm} см · Возраст {state.owner.age} лет · Данные синхронизированы с блоком «Реальная форма и замеры»
             </p>
           </div>
-          <div className="flex items-center gap-2 bg-[#060a14]/80 border border-[#d4af37]/30 rounded-lg px-2.5 py-1.5">
-            <span className="text-xs text-slate-400">Вес (кг):</span>
+          <div className="flex items-center gap-2 bg-[#0B2017]/80 border border-[#C88A3B]/30 rounded-lg px-2.5 py-1.5">
+            <span className="text-xs text-[#CFE2D7]/75">Вес (кг):</span>
             <button
               type="button"
               onClick={() => onSetWeightKg(Number((state.owner.weightKg - 0.2).toFixed(1)))}
-              className="w-8 h-8 rounded bg-slate-800 text-slate-200 flex items-center justify-center hover:bg-slate-700"
+              className="w-8 h-8 rounded bg-[#143528] text-[#F4EFE6]/90 flex items-center justify-center hover:bg-[#1B3F30]"
               aria-label="Уменьшить вес"
             >
               <Minus className="w-3.5 h-3.5" />
             </button>
-            <span className="font-mono text-sm font-bold text-[#f5d77f] tabular-nums w-11 text-center">
+            <span className="font-mono text-sm font-bold text-[#E6B566] tabular-nums w-11 text-center">
               {state.owner.weightKg.toFixed(1)}
             </span>
             <button
               type="button"
               onClick={() => onSetWeightKg(Number((state.owner.weightKg + 0.2).toFixed(1)))}
-              className="w-8 h-8 rounded bg-slate-800 text-slate-200 flex items-center justify-center hover:bg-slate-700"
+              className="w-8 h-8 rounded bg-[#143528] text-[#F4EFE6]/90 flex items-center justify-center hover:bg-[#1B3F30]"
               aria-label="Увеличить вес"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -883,35 +883,35 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
 
         {/* BMR & Bulk KPI Strip */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 font-mono tabular-nums">
-          <div className="rounded-lg bg-[#060a14]/80 border border-slate-800 p-3">
-            <div className="text-[11px] font-sans text-slate-400">BMR (база покоя)</div>
-            <div className="text-lg font-bold text-slate-100">{targets.bmr} ккал</div>
+          <div className="rounded-lg bg-[#0B2017]/80 border border-[#5C4018] p-3">
+            <div className="text-[11px] font-sans text-[#CFE2D7]/75">BMR (база покоя)</div>
+            <div className="text-lg font-bold text-[#F4EFE6]">{targets.bmr} ккал</div>
           </div>
-          <div className="rounded-lg bg-[#060a14]/80 border border-[#d4af37]/35 p-3">
-            <div className="text-[11px] font-sans text-slate-400">Цель (сухая масса)</div>
-            <div className="text-lg font-bold text-[#f5d77f]">~{targets.bulkCalories} ккал</div>
+          <div className="rounded-lg bg-[#0B2017]/80 border border-[#C88A3B]/35 p-3">
+            <div className="text-[11px] font-sans text-[#CFE2D7]/75">Цель (сухая масса)</div>
+            <div className="text-lg font-bold text-[#E6B566]">~{targets.bulkCalories} ккал</div>
           </div>
-          <div className="rounded-lg bg-[#060a14]/80 border border-emerald-500/35 p-3">
-            <div className="text-[11px] font-sans text-slate-400">Цель белка</div>
+          <div className="rounded-lg bg-[#0B2017]/80 border border-emerald-500/35 p-3">
+            <div className="text-[11px] font-sans text-[#CFE2D7]/75">Цель белка</div>
             <div className="text-lg font-bold text-emerald-300">{targets.proteinGrams} г</div>
           </div>
-          <div className="rounded-lg bg-[#060a14]/80 border border-slate-800 p-3">
-            <div className="text-[11px] font-sans text-slate-400">Ж / У ориентир</div>
-            <div className="text-sm font-bold text-sky-300 pt-1">
+          <div className="rounded-lg bg-[#0B2017]/80 border border-[#5C4018] p-3">
+            <div className="text-[11px] font-sans text-[#CFE2D7]/75">Ж / У ориентир</div>
+            <div className="text-sm font-bold text-[#E6B566] pt-1">
               {targets.fatGrams}г / {targets.carbsGrams}г
             </div>
           </div>
         </div>
 
         {/* Sleep Tracker by Bedtime & Wake Time (auto-calculates duration across midnight) */}
-        <div className="rounded-lg bg-[#060a14]/80 border border-[#d4af37]/25 p-3.5 space-y-3">
+        <div className="rounded-lg bg-[#0B2017]/80 border border-[#C88A3B]/25 p-3.5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-xs sm:text-sm font-semibold text-slate-100 flex items-center gap-1.5">
-              <Moon className="w-4 h-4 text-sky-300 shrink-0" />
+            <div className="text-xs sm:text-sm font-semibold text-[#F4EFE6] flex items-center gap-1.5">
+              <Moon className="w-4 h-4 text-[#E6B566] shrink-0" />
               <span>Сон по времени отбоя и подъёма</span>
             </div>
             <div className="flex items-center gap-2 text-xs">
-              <label htmlFor="sleep-date-input" className="text-[11px] text-slate-400">
+              <label htmlFor="sleep-date-input" className="text-[11px] text-[#CFE2D7]/75">
                 Дата:
               </label>
               <input
@@ -926,7 +926,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                     setSleepManualUnlock(false);
                   }
                 }}
-                className="min-h-[30px] rounded-md bg-[#0f172a] border border-slate-700 px-2 text-xs font-mono text-slate-100 focus:outline-none focus:border-[#d4af37]"
+                className="min-h-[30px] rounded-md bg-[#143528] border border-[#5C4018] px-2 text-xs font-mono text-[#F4EFE6] focus:outline-none focus:border-[#C88A3B]"
               />
             </div>
           </div>
@@ -935,9 +935,9 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
             <div className="sm:col-span-4 space-y-1">
               <label
                 htmlFor="sleep-bedtime"
-                className="text-[11px] font-medium text-slate-300 flex items-center gap-1"
+                className="text-[11px] font-medium text-[#CFE2D7] flex items-center gap-1"
               >
-                <Moon className="w-3.5 h-3.5 text-sky-300" />
+                <Moon className="w-3.5 h-3.5 text-[#E6B566]" />
                 <span>Лёг спать</span>
               </label>
               <input
@@ -945,14 +945,14 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                 type="time"
                 value={bedtimeInput}
                 onChange={(e) => setBedtimeInput(e.target.value)}
-                className="w-full min-h-[40px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-sm font-mono text-slate-100 tabular-nums focus:outline-none focus:border-[#d4af37]"
+                className="w-full min-h-[40px] rounded-lg bg-[#143528] border border-[#5C4018] px-3 text-sm font-mono text-[#F4EFE6] tabular-nums focus:outline-none focus:border-[#C88A3B]"
               />
             </div>
 
             <div className="sm:col-span-4 space-y-1">
               <label
                 htmlFor="sleep-waketime"
-                className="text-[11px] font-medium text-slate-300 flex items-center gap-1"
+                className="text-[11px] font-medium text-[#CFE2D7] flex items-center gap-1"
               >
                 <Sun className="w-3.5 h-3.5 text-amber-300" />
                 <span>Проснулся</span>
@@ -962,25 +962,25 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                 type="time"
                 value={wakeTimeInput}
                 onChange={(e) => setWakeTimeInput(e.target.value)}
-                className="w-full min-h-[40px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-sm font-mono text-slate-100 tabular-nums focus:outline-none focus:border-[#d4af37]"
+                className="w-full min-h-[40px] rounded-lg bg-[#143528] border border-[#5C4018] px-3 text-sm font-mono text-[#F4EFE6] tabular-nums focus:outline-none focus:border-[#C88A3B]"
               />
             </div>
 
-            <div className="sm:col-span-4 rounded-lg bg-[#0f172a]/85 border border-slate-800 px-3 py-2 min-h-[40px] flex flex-col justify-center">
-              <div className="text-[10px] text-slate-400 flex items-center justify-between gap-1">
+            <div className="sm:col-span-4 rounded-lg bg-[#143528]/85 border border-[#5C4018] px-3 py-2 min-h-[40px] flex flex-col justify-center">
+              <div className="text-[10px] text-[#CFE2D7]/75 flex items-center justify-between gap-1">
                 <span className="flex items-center gap-1">
-                  <Clock className="w-3 h-3 text-[#d4af37]" />
+                  <Clock className="w-3 h-3 text-[#C88A3B]" />
                   Расчёт сна
                 </span>
                 {sleepCalc.valid && sleepCalc.crossedMidnight && (
-                  <span className="text-[9px] font-mono text-sky-300">через полночь</span>
+                  <span className="text-[9px] font-mono text-[#E6B566]">через полночь</span>
                 )}
               </div>
               {sleepCalc.valid ? (
                 <div className="flex items-baseline justify-between gap-1.5 font-mono tabular-nums mt-0.5">
                   <span className="text-sm font-bold text-white">
                     {sleepCalc.formattedDuration}{' '}
-                    <span className="text-xs text-[#f5d77f]">({sleepCalc.hours.toFixed(1)} ч)</span>
+                    <span className="text-xs text-[#E6B566]">({sleepCalc.hours.toFixed(1)} ч)</span>
                   </span>
                   <span
                     className={
@@ -1005,15 +1005,15 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
             </div>
           )}
 
-          <div className="flex flex-wrap items-center justify-between text-[11px] text-slate-400 gap-2">
+          <div className="flex flex-wrap items-center justify-between text-[11px] text-[#CFE2D7]/75 gap-2">
             <div className="space-y-0.5">
               <div>
                 {sleepCalc.valid ? previewSleepInfo.label : sleepInfo.label} ·{' '}
-                <span className="font-mono tabular-nums text-slate-300">
+                <span className="font-mono tabular-nums text-[#CFE2D7]">
                   {sleepCalc.windowLabel}
                 </span>
               </div>
-              <div className="text-[10px] text-slate-500 font-mono tabular-nums">
+              <div className="text-[10px] text-[#CFE2D7]/60 font-mono tabular-nums">
                 {savedSleepForSelectedDate
                   ? `Зафиксировано за ${sleepDateKey}: ${savedSleepForSelectedDate.bedtime} → ${savedSleepForSelectedDate.wakeTime} (${savedSleepForSelectedDate.hours.toFixed(1)} ч)${
                       formatRecordedStamp(savedSleepForSelectedDate.recordedAt)
@@ -1030,7 +1030,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                 <button
                   type="button"
                   onClick={() => setSleepManualUnlock(true)}
-                  className="btn-3d-navy min-h-[34px] px-2.5 rounded-md text-[11px] text-slate-300 hover:text-[#f5d77f] flex items-center gap-1 whitespace-nowrap"
+                  className="btn-3d-navy min-h-[34px] px-2.5 rounded-md text-[11px] text-[#CFE2D7] hover:text-[#E6B566] flex items-center gap-1 whitespace-nowrap"
                 >
                   <Edit3 className="w-3 h-3" />
                   <span>Изменить / пересчитать</span>
@@ -1067,7 +1067,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                 }}
                 className={
                   isSleepCommittedForCurrentInputs
-                    ? 'min-h-[34px] px-3.5 rounded-md text-[11px] font-semibold flex items-center gap-1.5 whitespace-nowrap bg-slate-800/90 border border-slate-700 text-slate-400 cursor-not-allowed'
+                    ? 'min-h-[34px] px-3.5 rounded-md text-[11px] font-semibold flex items-center gap-1.5 whitespace-nowrap bg-[#143528] border border-[#5C4018] text-[#CFE2D7]/75 cursor-not-allowed'
                     : 'btn-3d-gold min-h-[34px] px-3.5 rounded-md text-[11px] font-bold flex items-center gap-1.5 whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed'
                 }
               >
@@ -1100,17 +1100,17 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
       <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-4">
         <div className="space-y-3">
           <div>
-            <h3 className="font-display text-xl font-bold text-[#f5d77f] flex items-center gap-2">
-              <Scale className="w-5 h-5 text-[#d4af37]" />
+            <h3 className="font-display text-xl font-bold text-[#E6B566] flex items-center gap-2">
+              <Scale className="w-5 h-5 text-[#C88A3B]" />
               Замеры веса, фото прогресса и прогноз КБЖУ
             </h3>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-[#CFE2D7]/75">
               К каждому замеру можно прикрепить реальное фото прогресса — оно сразу появится в центральном блоке «Реальная форма и замеры»
             </p>
           </div>
 
           {/* Proof-gated weight measurement + optional progress photo */}
-          <div className="rounded-lg bg-[#060a14]/80 border border-slate-800 p-3 space-y-2.5">
+          <div className="rounded-lg bg-[#0B2017]/80 border border-[#5C4018] p-3 space-y-2.5">
             <input
               ref={weightPhotoInputRef}
               type="file"
@@ -1138,19 +1138,19 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                 value={weightNote}
                 onChange={(e) => setWeightNote(e.target.value)}
                 placeholder={`Условия замера: натощак, время, самочувствие (мин. ${MIN_PROOF_LENGTH} симв.)`}
-                className="flex-1 min-h-[42px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
+                className="flex-1 min-h-[42px] rounded-lg bg-[#143528] border border-[#5C4018] px-3 text-xs text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#C88A3B]"
                 aria-label="Условия замера веса"
               />
               <button
                 type="button"
                 disabled={isProcessingWeightPhoto}
                 onClick={() => weightPhotoInputRef.current?.click()}
-                className="btn-3d-navy min-h-[42px] px-3 rounded-lg text-xs text-slate-200 flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
+                className="btn-3d-navy min-h-[42px] px-3 rounded-lg text-xs text-[#F4EFE6]/90 flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
               >
                 {isProcessingWeightPhoto ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
                 ) : (
-                  <ImagePlus className="w-4 h-4 text-[#d4af37]" />
+                  <ImagePlus className="w-4 h-4 text-[#C88A3B]" />
                 )}
                 <span>{pendingWeightPhoto ? 'Фото готово' : '+ Фото прогресса'}</span>
               </button>
@@ -1180,7 +1180,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
             </div>
 
             {pendingWeightPhoto && (
-              <div className="flex items-center gap-2.5 rounded-md bg-[#0f172a]/85 border border-emerald-500/40 px-2.5 py-2">
+              <div className="flex items-center gap-2.5 rounded-md bg-[#143528]/85 border border-emerald-500/40 px-2.5 py-2">
                 <img
                   src={pendingWeightPhoto}
                   alt="Предпросмотр фото прогресса"
@@ -1192,7 +1192,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                 <button
                   type="button"
                   onClick={() => setPendingWeightPhoto(undefined)}
-                  className="text-xs text-slate-400 hover:text-rose-300"
+                  className="text-xs text-[#CFE2D7]/75 hover:text-rose-300"
                 >
                   Убрать
                 </button>
@@ -1209,21 +1209,21 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
         </div>
 
         {/* Summary Metrics Strip */}
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-mono tabular-nums text-slate-300">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-mono tabular-nums text-[#CFE2D7]">
           <span>
             Замеров: <strong className="text-white">{state.weightHistory.length}</strong>
           </span>
-          <span className="text-slate-600">·</span>
+          <span className="text-[#CFE2D7]/50">·</span>
           <span>
-            Поддержка TDEE: <strong className="text-slate-200">{maintenanceKcal} ккал</strong>
+            Поддержка TDEE: <strong className="text-[#F4EFE6]/90">{maintenanceKcal} ккал</strong>
           </span>
-          <span className="text-slate-600">·</span>
+          <span className="text-[#CFE2D7]/50">·</span>
           <span>
             Баланс foodLog:{' '}
             <strong
               className={
                 totals.calories === 0
-                  ? 'text-slate-400'
+                  ? 'text-[#CFE2D7]/75'
                   : dailyCalBalance >= 0
                     ? 'text-emerald-300'
                     : 'text-rose-300'
@@ -1234,7 +1234,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                 : `${dailyCalBalance >= 0 ? '+' : ''}${dailyCalBalance} ккал`}
             </strong>
           </span>
-          <span className="text-slate-600">·</span>
+          <span className="text-[#CFE2D7]/50">·</span>
           <span>
             Прогноз +7д:{' '}
             <strong className="text-emerald-300">
@@ -1245,7 +1245,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
         </div>
 
         {/* Responsive Recharts Container */}
-        <div className="w-full h-56 sm:h-64 rounded-lg bg-[#050811] border border-[#d4af37]/25 p-2 sm:p-3">
+        <div className="w-full h-56 sm:h-64 rounded-lg bg-[#081711] border border-[#C88A3B]/25 p-2 sm:p-3">
           <ResponsiveContainer width="100%" height="100%">
             <ComposedChart
               data={weightChartData}
@@ -1253,8 +1253,8 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
             >
               <defs>
                 <linearGradient id="weightGoldFill" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="5%" stopColor="#d4af37" stopOpacity={0.38} />
-                  <stop offset="95%" stopColor="#d4af37" stopOpacity={0.02} />
+                  <stop offset="5%" stopColor="#C88A3B" stopOpacity={0.38} />
+                  <stop offset="95%" stopColor="#C88A3B" stopOpacity={0.02} />
                 </linearGradient>
               </defs>
               <CartesianGrid
@@ -1264,27 +1264,27 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
               />
               <XAxis
                 dataKey="date"
-                stroke="#94a3b8"
-                tick={{ fill: '#94a3b8', fontSize: 11, fontFamily: 'JetBrains Mono, monospace' }}
+                stroke="#CFE2D7"
+                tick={{ fill: '#CFE2D7', fontSize: 11, fontFamily: 'Manrope, sans-serif' }}
                 tickLine={false}
                 axisLine={{ stroke: 'rgba(212,175,55,0.25)' }}
               />
               <YAxis
                 domain={yBounds}
-                stroke="#94a3b8"
-                tick={{ fill: '#94a3b8', fontSize: 11, fontFamily: 'JetBrains Mono, monospace' }}
+                stroke="#CFE2D7"
+                tick={{ fill: '#CFE2D7', fontSize: 11, fontFamily: 'Manrope, sans-serif' }}
                 tickLine={false}
                 axisLine={false}
                 tickFormatter={(v: number) => `${v.toFixed(1)}`}
               />
               <Tooltip
                 contentStyle={{
-                  backgroundColor: '#060a14',
+                  backgroundColor: '#0B2017',
                   borderColor: 'rgba(212,175,55,0.55)',
                   borderRadius: '8px',
                   fontSize: '12px',
-                  fontFamily: 'JetBrains Mono, monospace',
-                  color: '#f1f5f9',
+                  fontFamily: 'Manrope, sans-serif',
+                  color: '#F4EFE6',
                 }}
                 formatter={(value: unknown, name: unknown) => {
                   if (typeof value !== 'number') return ['—', String(name)];
@@ -1303,12 +1303,12 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                 type="monotone"
                 dataKey="weightKg"
                 name="weightKg"
-                stroke="#f5d77f"
+                stroke="#E6B566"
                 strokeWidth={2.5}
                 fill="url(#weightGoldFill)"
                 connectNulls={false}
-                dot={{ r: 4, fill: '#f5d77f', stroke: '#060a14', strokeWidth: 2 }}
-                activeDot={{ r: 6, fill: '#f5d77f', stroke: '#ffffff', strokeWidth: 1.5 }}
+                dot={{ r: 4, fill: '#E6B566', stroke: '#0B2017', strokeWidth: 2 }}
+                activeDot={{ r: 6, fill: '#E6B566', stroke: '#ffffff', strokeWidth: 1.5 }}
               />
               <Line
                 type="monotone"
@@ -1318,7 +1318,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                 strokeWidth={2.5}
                 strokeDasharray="6 4"
                 connectNulls
-                dot={{ r: 4, fill: '#34d399', stroke: '#060a14', strokeWidth: 2 }}
+                dot={{ r: 4, fill: '#34d399', stroke: '#0B2017', strokeWidth: 2 }}
               />
             </ComposedChart>
           </ResponsiveContainer>
@@ -1327,7 +1327,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
         {/* Saved Progress Photos Gallery */}
         {savedProgressPhotos.length > 0 && (
           <div className="space-y-2 pt-1">
-            <div className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+            <div className="text-xs font-semibold text-[#F4EFE6]/90 flex items-center gap-1.5">
               <Camera className="w-3.5 h-3.5 text-emerald-400" />
               <span>Сохранённые фото прогресса ({savedProgressPhotos.length})</span>
             </div>
@@ -1335,14 +1335,14 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
               {savedProgressPhotos.map((m) => (
                 <div
                   key={m.id}
-                  className="rounded-lg bg-[#060a14]/85 border border-slate-800 overflow-hidden flex flex-col"
+                  className="rounded-lg bg-[#0B2017]/85 border border-[#5C4018] overflow-hidden flex flex-col"
                 >
                   <button
                     type="button"
                     onClick={() =>
                       setPreviewProgressPhotoId((cur) => (cur === m.id ? null : m.id))
                     }
-                    className="relative aspect-[3/4] w-full overflow-hidden bg-slate-950"
+                    className="relative aspect-[3/4] w-full overflow-hidden bg-[#081711]"
                   >
                     <img
                       src={m.photoDataUrl}
@@ -1351,13 +1351,13 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                     />
                   </button>
                   <div className="p-2 flex items-center justify-between gap-1 text-[11px] font-mono">
-                    <span className="text-[#f5d77f] truncate">
+                    <span className="text-[#E6B566] truncate">
                       {m.date} · {m.weightKg.toFixed(1)}кг
                     </span>
                     <button
                       type="button"
                       onClick={() => onDeleteWeightPhoto(m.id)}
-                      className="text-slate-400 hover:text-rose-300"
+                      className="text-[#CFE2D7]/75 hover:text-rose-300"
                       aria-label={`Удалить фото замера ${m.date}`}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -1371,22 +1371,22 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
               const target = savedProgressPhotos.find((m) => m.id === previewProgressPhotoId);
               if (!target?.photoDataUrl) return null;
               return (
-                <div className="rounded-lg bg-[#060a14] border border-emerald-400/50 p-3 flex flex-col sm:flex-row gap-3 items-start">
+                <div className="rounded-lg bg-[#0B2017] border border-emerald-400/50 p-3 flex flex-col sm:flex-row gap-3 items-start">
                   <img
                     src={target.photoDataUrl}
                     alt={`Увеличенное фото ${target.date}`}
-                    className="w-full sm:w-44 rounded-lg object-cover border border-slate-700"
+                    className="w-full sm:w-44 rounded-lg object-cover border border-[#5C4018]"
                   />
                   <div className="space-y-1 text-xs flex-1">
                     <div className="font-mono font-bold text-emerald-300">
                       {target.date} · {target.weightKg.toFixed(1)} кг
                       {target.caloriesLogged ? ` · ${target.caloriesLogged} ккал` : ''}
                     </div>
-                    <p className="text-slate-300 leading-relaxed">{target.note}</p>
+                    <p className="text-[#CFE2D7] leading-relaxed">{target.note}</p>
                     <button
                       type="button"
                       onClick={() => setPreviewProgressPhotoId(null)}
-                      className="text-slate-400 hover:text-white underline pt-1"
+                      className="text-[#CFE2D7]/75 hover:text-white underline pt-1"
                     >
                       Скрыть просмотр
                     </button>
@@ -1402,11 +1402,11 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
       <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
-            <h3 className="font-display text-2xl font-bold text-[#f5d77f] flex items-center gap-2">
-              <Dumbbell className="w-5 h-5 text-[#d4af37]" />
+            <h3 className="font-display text-2xl font-bold text-[#E6B566] flex items-center gap-2">
+              <Dumbbell className="w-5 h-5 text-[#C88A3B]" />
               Личный тренер · Программа, факт и недоделки
             </h3>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-[#CFE2D7]/75">
               Прогрессия 0 → 5 чистых подтягиваний (турник/резинки/негативы) + отжимания/приседания/маршрут 3 км · План можно редактировать под себя
             </p>
           </div>
@@ -1419,7 +1419,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
               <ClipboardCheck className="w-4 h-4 shrink-0" />
               <span>Рекомендация тренера после последней сессии ({latestWorkout.timestamp})</span>
             </div>
-            <p className="text-xs sm:text-sm text-slate-100 leading-relaxed">
+            <p className="text-xs sm:text-sm text-[#F4EFE6] leading-relaxed">
               {latestWorkout.coachRecommendation}
             </p>
             {latestWorkout.missedDetails && (
@@ -1429,8 +1429,8 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
             )}
           </div>
         ) : (
-          <div className="rounded-lg bg-[#060a14]/80 border border-[#d4af37]/30 p-3 text-xs text-slate-300 leading-relaxed">
-            <span className="text-[#f5d77f] font-semibold">Ориентир тренера на старт: </span>
+          <div className="rounded-lg bg-[#0B2017]/80 border border-[#C88A3B]/30 p-3 text-xs text-[#CFE2D7] leading-relaxed">
+            <span className="text-[#E6B566] font-semibold">Ориентир тренера на старт: </span>
             при 0 подтягиваний главный рычаг — 4×4 медленных негативных спуска (5 сек) + подтягивания с резинкой №5. Заполните «План vs Факт» ниже, чтобы получить персональную правку на следующую тренировку.
           </div>
         )}
@@ -1438,16 +1438,16 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
         {/* Benchmarks 3-card row */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           {/* Pullups 0/5 */}
-          <div className="rounded-lg bg-[#060a14]/85 border border-[#d4af37]/40 p-3 space-y-2">
+          <div className="rounded-lg bg-[#0B2017]/85 border border-[#C88A3B]/40 p-3 space-y-2">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-[#f5d77f]">Подтягивания</span>
+              <span className="font-semibold text-[#E6B566]">Подтягивания</span>
               <span className="font-mono font-bold text-white tabular-nums">
                 {state.benchmarks.pullups} / {state.benchmarks.pullupsGoal}
               </span>
             </div>
-            <div className="h-2 rounded-sm bg-slate-900 border border-slate-700 overflow-hidden">
+            <div className="h-2 rounded-sm bg-[#0B2017] border border-[#5C4018] overflow-hidden">
               <div
-                className="h-full bg-gradient-to-r from-[#b38b22] to-[#f5d77f] transition-all"
+                className="h-full bg-gradient-to-r from-[#5C4018] to-[#E6B566] transition-all"
                 style={{ width: `${pullupPct}%` }}
               />
             </div>
@@ -1477,14 +1477,14 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
           </div>
 
           {/* Pushups */}
-          <div className="rounded-lg bg-[#060a14]/85 border border-slate-800 p-3 space-y-2">
+          <div className="rounded-lg bg-[#0B2017]/85 border border-[#5C4018] p-3 space-y-2">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-slate-200">Отжимания (макс)</span>
+              <span className="font-semibold text-[#F4EFE6]/90">Отжимания (макс)</span>
               <span className="font-mono font-bold text-emerald-300 tabular-nums">
                 {state.benchmarks.pushups}
               </span>
             </div>
-            <div className="text-[11px] text-slate-400">Старт Точки А: 8 раз</div>
+            <div className="text-[11px] text-[#CFE2D7]/75">Старт Точки А: 8 раз</div>
             <div className="flex items-center justify-between gap-2 pt-1">
               <button
                 type="button"
@@ -1503,7 +1503,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                   setActiveBenchmarkField((prev) => (prev === 'pushups' ? null : 'pushups'));
                   setBenchmarkProof('');
                 }}
-                className="btn-3d-navy min-h-[40px] flex-1 rounded-md text-[#f5d77f] text-xs font-semibold"
+                className="btn-3d-navy min-h-[40px] flex-1 rounded-md text-[#E6B566] text-xs font-semibold"
               >
                 +1 рекорд
               </button>
@@ -1511,14 +1511,14 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
           </div>
 
           {/* Squats 60s */}
-          <div className="rounded-lg bg-[#060a14]/85 border border-slate-800 p-3 space-y-2">
+          <div className="rounded-lg bg-[#0B2017]/85 border border-[#5C4018] p-3 space-y-2">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-slate-200">Приседания / 60с</span>
-              <span className="font-mono font-bold text-sky-300 tabular-nums">
+              <span className="font-semibold text-[#F4EFE6]/90">Приседания / 60с</span>
+              <span className="font-mono font-bold text-[#E6B566] tabular-nums">
                 {state.benchmarks.squats60s}
               </span>
             </div>
-            <div className="text-[11px] text-slate-400">Старт Точки А: 25 за 60 сек</div>
+            <div className="text-[11px] text-[#CFE2D7]/75">Старт Точки А: 25 за 60 сек</div>
             <div className="flex items-center justify-between gap-2 pt-1">
               <button
                 type="button"
@@ -1537,7 +1537,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                   setActiveBenchmarkField((prev) => (prev === 'squats60s' ? null : 'squats60s'));
                   setBenchmarkProof('');
                 }}
-                className="btn-3d-navy min-h-[40px] flex-1 rounded-md text-[#f5d77f] text-xs font-semibold"
+                className="btn-3d-navy min-h-[40px] flex-1 rounded-md text-[#E6B566] text-xs font-semibold"
               >
                 +1 рекорд
               </button>
@@ -1547,9 +1547,9 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
 
         {/* Inline Proof Confirmation for Benchmark +1 */}
         {activeBenchmarkField && (
-          <div className="rounded-lg bg-[#060a14]/90 border border-[#d4af37]/45 p-3.5 space-y-2.5">
+          <div className="rounded-lg bg-[#0B2017]/90 border border-[#C88A3B]/45 p-3.5 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
-              <div className="text-xs font-semibold text-[#f5d77f]">
+              <div className="text-xs font-semibold text-[#E6B566]">
                 Подтверждение нового рекорда: {benchmarkLabels[activeBenchmarkField]} (→{' '}
                 {state.benchmarks[activeBenchmarkField] + 1})
               </div>
@@ -1559,7 +1559,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                   setActiveBenchmarkField(null);
                   setBenchmarkProof('');
                 }}
-                className="text-xs text-slate-400 hover:text-slate-200"
+                className="text-xs text-[#CFE2D7]/75 hover:text-[#F4EFE6]"
               >
                 Отмена
               </button>
@@ -1570,7 +1570,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                 value={benchmarkProof}
                 onChange={(e) => setBenchmarkProof(e.target.value)}
                 placeholder={`Опишите технику и подход (напр.: чистый хват, подбородок выше перекладины, мин. ${MIN_PROOF_LENGTH} симв.)`}
-                className="flex-1 min-h-[42px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
+                className="flex-1 min-h-[42px] rounded-lg bg-[#143528] border border-[#5C4018] px-3 text-xs text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#C88A3B]"
               />
               <button
                 type="button"
@@ -1639,21 +1639,21 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
             return (
               <div
                 key={day.id}
-                className="rounded-xl bg-[#060a14]/80 border border-slate-800 p-3.5 sm:p-4 space-y-3"
+                className="rounded-xl bg-[#0B2017]/80 border border-[#5C4018] p-3.5 sm:p-4 space-y-3"
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="space-y-0.5 min-w-0">
-                    <div className="text-[11px] text-[#f5d77f] font-medium">{day.gear}</div>
-                    <h4 className="text-sm sm:text-base font-bold text-slate-100">{day.title}</h4>
+                    <div className="text-[11px] text-[#E6B566] font-medium">{day.gear}</div>
+                    <h4 className="text-sm sm:text-base font-bold text-[#F4EFE6]">{day.title}</h4>
                   </div>
 
                   {!isEditing ? (
                     <button
                       type="button"
                       onClick={() => openProgramEditor(day)}
-                      className="btn-3d-navy min-h-[36px] px-2.5 rounded-md text-[11px] text-slate-200 flex items-center gap-1 whitespace-nowrap"
+                      className="btn-3d-navy min-h-[36px] px-2.5 rounded-md text-[11px] text-[#F4EFE6]/90 flex items-center gap-1 whitespace-nowrap"
                     >
-                      <Edit3 className="w-3.5 h-3.5 text-[#d4af37]" />
+                      <Edit3 className="w-3.5 h-3.5 text-[#C88A3B]" />
                       <span>Редактировать план</span>
                     </button>
                   ) : (
@@ -1661,7 +1661,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                       <button
                         type="button"
                         onClick={() => setEditingDayId(null)}
-                        className="btn-3d-navy min-h-[36px] px-2.5 rounded-md text-[11px] text-slate-300"
+                        className="btn-3d-navy min-h-[36px] px-2.5 rounded-md text-[11px] text-[#CFE2D7]"
                       >
                         Отмена
                       </button>
@@ -1682,18 +1682,18 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                     {day.exercises.map((ex) => (
                       <div
                         key={ex.id}
-                        className="rounded-md bg-[#0f172a]/70 border border-slate-800/90 px-2.5 py-2 space-y-0.5"
+                        className="rounded-md bg-[#143528]/70 border border-[#5C4018] px-2.5 py-2 space-y-0.5"
                       >
-                        <div className="font-semibold text-slate-100">{ex.name}</div>
-                        <div className="font-mono text-[11px] text-[#f5d77f] tabular-nums">
+                        <div className="font-semibold text-[#F4EFE6]">{ex.name}</div>
+                        <div className="font-mono text-[11px] text-[#E6B566] tabular-nums">
                           {ex.targetSets} × {ex.targetReps} ·{' '}
-                          <span className="font-sans text-slate-400">{ex.equipment}</span>
+                          <span className="font-sans text-[#CFE2D7]/75">{ex.equipment}</span>
                         </div>
                       </div>
                     ))}
                   </div>
                 ) : (
-                  <div className="space-y-2 rounded-lg bg-[#0f172a]/80 border border-[#d4af37]/35 p-3">
+                  <div className="space-y-2 rounded-lg bg-[#143528]/80 border border-[#C88A3B]/35 p-3">
                     {dayDraftExercises.map((ex, idx) => (
                       <div
                         key={ex.id}
@@ -1708,7 +1708,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                             )
                           }
                           placeholder="Упражнение"
-                          className="sm:col-span-5 min-h-[36px] rounded bg-[#060a14] border border-slate-700 px-2 text-xs text-slate-100"
+                          className="sm:col-span-5 min-h-[36px] rounded bg-[#0B2017] border border-[#5C4018] px-2 text-xs text-[#F4EFE6]"
                         />
                         <input
                           type="text"
@@ -1721,7 +1721,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                             )
                           }
                           placeholder="Подх."
-                          className="sm:col-span-2 min-h-[36px] rounded bg-[#060a14] border border-slate-700 px-2 text-xs font-mono text-slate-100"
+                          className="sm:col-span-2 min-h-[36px] rounded bg-[#0B2017] border border-[#5C4018] px-2 text-xs font-mono text-[#F4EFE6]"
                         />
                         <input
                           type="text"
@@ -1734,7 +1734,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                             )
                           }
                           placeholder="Повт./время"
-                          className="sm:col-span-2 min-h-[36px] rounded bg-[#060a14] border border-slate-700 px-2 text-xs font-mono text-slate-100"
+                          className="sm:col-span-2 min-h-[36px] rounded bg-[#0B2017] border border-[#5C4018] px-2 text-xs font-mono text-[#F4EFE6]"
                         />
                         <input
                           type="text"
@@ -1747,7 +1747,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                             )
                           }
                           placeholder="Снаряд"
-                          className="sm:col-span-2 min-h-[36px] rounded bg-[#060a14] border border-slate-700 px-2 text-xs text-slate-300"
+                          className="sm:col-span-2 min-h-[36px] rounded bg-[#0B2017] border border-[#5C4018] px-2 text-xs text-[#CFE2D7]"
                         />
                         <button
                           type="button"
@@ -1762,34 +1762,34 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                       </div>
                     ))}
 
-                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-1.5 pt-2 border-t border-slate-800">
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-1.5 pt-2 border-t border-[#5C4018]">
                       <input
                         type="text"
                         value={newExName}
                         onChange={(e) => setNewExName(e.target.value)}
                         placeholder="Новое упражнение"
-                        className="sm:col-span-5 min-h-[36px] rounded bg-[#060a14] border border-slate-700 px-2 text-xs text-slate-100"
+                        className="sm:col-span-5 min-h-[36px] rounded bg-[#0B2017] border border-[#5C4018] px-2 text-xs text-[#F4EFE6]"
                       />
                       <input
                         type="text"
                         value={newExSets}
                         onChange={(e) => setNewExSets(e.target.value)}
                         placeholder="3"
-                        className="sm:col-span-2 min-h-[36px] rounded bg-[#060a14] border border-slate-700 px-2 text-xs font-mono text-slate-100"
+                        className="sm:col-span-2 min-h-[36px] rounded bg-[#0B2017] border border-[#5C4018] px-2 text-xs font-mono text-[#F4EFE6]"
                       />
                       <input
                         type="text"
                         value={newExReps}
                         onChange={(e) => setNewExReps(e.target.value)}
                         placeholder="10 повт."
-                        className="sm:col-span-2 min-h-[36px] rounded bg-[#060a14] border border-slate-700 px-2 text-xs font-mono text-slate-100"
+                        className="sm:col-span-2 min-h-[36px] rounded bg-[#0B2017] border border-[#5C4018] px-2 text-xs font-mono text-[#F4EFE6]"
                       />
                       <input
                         type="text"
                         value={newExEquip}
                         onChange={(e) => setNewExEquip(e.target.value)}
                         placeholder="Турник/пол"
-                        className="sm:col-span-2 min-h-[36px] rounded bg-[#060a14] border border-slate-700 px-2 text-xs text-slate-300"
+                        className="sm:col-span-2 min-h-[36px] rounded bg-[#0B2017] border border-[#5C4018] px-2 text-xs text-[#CFE2D7]"
                       />
                       <button
                         type="button"
@@ -1810,7 +1810,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                           setNewExReps('');
                           setNewExEquip('');
                         }}
-                        className="sm:col-span-1 btn-3d-navy min-h-[36px] rounded text-xs text-[#f5d77f] flex items-center justify-center"
+                        className="sm:col-span-1 btn-3d-navy min-h-[36px] rounded text-xs text-[#E6B566] flex items-center justify-center"
                         aria-label="Добавить упражнение"
                       >
                         <Plus className="w-4 h-4" />
@@ -1820,7 +1820,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                 )}
 
                 {/* Plan vs Fact Execution Form */}
-                <div className="space-y-2.5 pt-2 border-t border-slate-800/80">
+                <div className="space-y-2.5 pt-2 border-t border-[#5C4018]">
                   <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
                     <input
                       type="number"
@@ -1830,7 +1830,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                       value={draft.minutes}
                       onChange={(e) => updateWorkoutDraft(day.id, { minutes: e.target.value })}
                       placeholder="Факт мин"
-                      className="sm:col-span-2 min-h-[40px] rounded-lg bg-[#0f172a] border border-slate-700 px-2.5 text-xs font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
+                      className="sm:col-span-2 min-h-[40px] rounded-lg bg-[#143528] border border-[#5C4018] px-2.5 text-xs font-mono text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#C88A3B]"
                     />
                     <input
                       type="text"
@@ -1839,7 +1839,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                         updateWorkoutDraft(day.id, { actualSummary: e.target.value })
                       }
                       placeholder="Факт: подходы/повторы (напр.: вис 3×30с, негативы 4×3, отж. 3×8)"
-                      className="sm:col-span-5 min-h-[40px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
+                      className="sm:col-span-5 min-h-[40px] rounded-lg bg-[#143528] border border-[#5C4018] px-3 text-xs text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#C88A3B]"
                     />
                     <input
                       type="text"
@@ -1848,13 +1848,13 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                         updateWorkoutDraft(day.id, { missedDetails: e.target.value })
                       }
                       placeholder="Что не доделал и почему (если всё по плану — пусто)"
-                      className="sm:col-span-5 min-h-[40px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
+                      className="sm:col-span-5 min-h-[40px] rounded-lg bg-[#143528] border border-[#5C4018] px-3 text-xs text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#C88A3B]"
                     />
                   </div>
 
                   {/* Feeling / Load Selector */}
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[11px] text-slate-400 mr-1">Ощущения/нагрузка:</span>
+                    <span className="text-[11px] text-[#CFE2D7]/75 mr-1">Ощущения/нагрузка:</span>
                     {FEELING_OPTIONS.map((opt) => (
                       <button
                         key={opt.id}
@@ -1862,8 +1862,8 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                         onClick={() => updateWorkoutDraft(day.id, { feeling: opt.id })}
                         className={`min-h-[34px] px-2.5 rounded-md border text-[11px] font-medium transition-colors ${
                           draft.feeling === opt.id
-                            ? 'bg-[#d4af37]/25 border-[#f5d77f] text-[#f5d77f] font-semibold'
-                            : 'bg-[#0f172a] border-slate-700 text-slate-300 hover:border-slate-500'
+                            ? 'bg-[#C88A3B]/25 border-[#E6B566] text-[#E6B566] font-semibold'
+                            : 'bg-[#143528] border-[#5C4018] text-[#CFE2D7] hover:border-[#C88A3B]'
                         }`}
                       >
                         {opt.label} · {opt.hint}
@@ -1877,7 +1877,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                       value={draft.proofText}
                       onChange={(e) => updateWorkoutDraft(day.id, { proofText: e.target.value })}
                       placeholder={`Обязательный факт и самочувствие после сессии (мин. ${MIN_PROOF_LENGTH} симв.)`}
-                      className="flex-1 min-h-[40px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
+                      className="flex-1 min-h-[40px] rounded-lg bg-[#143528] border border-[#5C4018] px-3 text-xs text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#C88A3B]"
                     />
                     <button
                       type="button"
@@ -1910,8 +1910,8 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                   </div>
 
                   {parsedMin > 0 && coachPreview && (
-                    <div className="rounded-md bg-[#0f172a]/70 border border-slate-800 px-3 py-2 text-[11px] space-y-0.5">
-                      <div className="font-mono text-slate-300 tabular-nums">
+                    <div className="rounded-md bg-[#143528]/70 border border-[#5C4018] px-3 py-2 text-[11px] space-y-0.5">
+                      <div className="font-mono text-[#CFE2D7] tabular-nums">
                         Факт: {autoRes.factSummary} → Авто-C {autoRes.c.toFixed(1)}× ({autoRes.tierLabel}) · +{scorePreview.finalXp} XP
                       </div>
                       <div className="text-emerald-300">
@@ -1934,24 +1934,24 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
 
         {/* Recent Structured Workout History */}
         {state.workoutHistory.length > 0 && (
-          <div className="space-y-2 pt-2 border-t border-slate-800">
-            <div className="text-xs font-semibold text-slate-300">
+          <div className="space-y-2 pt-2 border-t border-[#5C4018]">
+            <div className="text-xs font-semibold text-[#CFE2D7]">
               Журнал тренировок ({state.workoutHistory.length})
             </div>
             <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
               {state.workoutHistory.slice(0, 6).map((rec) => (
                 <div
                   key={rec.id}
-                  className="rounded-lg bg-[#060a14]/80 border border-slate-800 px-3 py-2 text-xs space-y-1"
+                  className="rounded-lg bg-[#0B2017]/80 border border-[#5C4018] px-3 py-2 text-xs space-y-1"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
-                    <span className="text-slate-400">
+                    <span className="text-[#CFE2D7]/75">
                       {rec.timestamp} · {rec.actualMinutes} мин
                     </span>
-                    <span className="text-[#f5d77f] font-bold">+{rec.xpEarned} XP</span>
+                    <span className="text-[#E6B566] font-bold">+{rec.xpEarned} XP</span>
                   </div>
-                  <div className="font-semibold text-slate-100">{rec.programTitle}</div>
-                  <div className="text-slate-300">Факт: {rec.actualSummary}</div>
+                  <div className="font-semibold text-[#F4EFE6]">{rec.programTitle}</div>
+                  <div className="text-[#CFE2D7]">Факт: {rec.actualSummary}</div>
                   {rec.missedDetails && (
                     <div className="text-amber-300">Недоделка: {rec.missedDetails}</div>
                   )}
@@ -1969,11 +1969,11 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
       <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h3 className="font-display text-xl font-bold text-[#f5d77f] flex items-center gap-2">
-              <Utensils className="w-5 h-5 text-[#d4af37]" />
+            <h3 className="font-display text-xl font-bold text-[#E6B566] flex items-center gap-2">
+              <Utensils className="w-5 h-5 text-[#C88A3B]" />
               Питание, КБЖУ и Нутрициолог
             </h3>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-[#CFE2D7]/75">
               Ввод еды и напитков текстом без весов/фото, фото из галереи с подписью или быстрые пресеты
             </p>
           </div>
@@ -2016,7 +2016,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
               type="button"
               disabled={isScanningFood}
               onClick={() => foodGalleryInputRef.current?.click()}
-              className="btn-3d-navy min-h-[44px] px-3 sm:px-3.5 rounded-lg text-xs sm:text-sm text-[#f5d77f] flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-60"
+              className="btn-3d-navy min-h-[44px] px-3 sm:px-3.5 rounded-lg text-xs sm:text-sm text-[#E6B566] flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-60"
             >
               {isScanningFood ? (
                 <>
@@ -2025,7 +2025,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                 </>
               ) : (
                 <>
-                  <ImagePlus className="w-4 h-4 shrink-0 text-[#f5d77f]" />
+                  <ImagePlus className="w-4 h-4 shrink-0 text-[#E6B566]" />
                   <span>Из галереи</span>
                 </>
               )}
@@ -2034,15 +2034,15 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
         </div>
 
         {/* Text Meal Entry (no photo / no scales) + Optional Photo Caption */}
-        <div className="rounded-xl bg-[#060a14]/85 border border-[#d4af37]/30 p-3 sm:p-3.5 space-y-2.5">
+        <div className="rounded-xl bg-[#0B2017]/85 border border-[#C88A3B]/30 p-3 sm:p-3.5 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <label
               htmlFor="food-text-or-caption"
-              className="text-xs font-semibold text-[#f5d77f]"
+              className="text-xs font-semibold text-[#E6B566]"
             >
               Еда и напитки текстом (без весов и фото) или подпись к фото
             </label>
-            <span className="text-[10px] font-mono text-slate-400">
+            <span className="text-[10px] font-mono text-[#CFE2D7]/75">
               Дата: {activeFoodDate}
             </span>
           </div>
@@ -2054,10 +2054,10 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
             maxLength={1500}
             disabled={isScanningFood}
             placeholder="Например: тарелка макарон и 4 котлеты из говяжьего фарша; Snickers, кофе американо с молоком и чай с лимоном..."
-            className="w-full rounded-lg bg-[#0b1224] border border-slate-700/90 focus:border-[#d4af37] focus:outline-none px-3 py-2 text-xs sm:text-sm text-slate-100 placeholder:text-slate-500 resize-y disabled:opacity-60"
+            className="w-full rounded-lg bg-[#0E291E] border border-[#5C4018] focus:border-[#C88A3B] focus:outline-none px-3 py-2 text-xs sm:text-sm text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 resize-y disabled:opacity-60"
           />
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[11px] text-slate-400 leading-snug">
+            <span className="text-[11px] text-[#CFE2D7]/75 leading-snug">
               Можно перечислить всё одним текстом и нажать «Посчитать текстом» — или сначала написать подпись, а потом выбрать фото «Из галереи».
             </span>
             <div className="flex items-center gap-2 shrink-0">
@@ -2065,7 +2065,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                 <button
                   type="button"
                   onClick={handleCancelFoodAnalysis}
-                  className="btn-3d-navy min-h-[36px] px-3 rounded-lg text-xs text-slate-200 flex items-center gap-1"
+                  className="btn-3d-navy min-h-[36px] px-3 rounded-lg text-xs text-[#F4EFE6]/90 flex items-center gap-1"
                 >
                   <X className="w-3.5 h-3.5" />
                   <span>Отменить</span>
@@ -2094,7 +2094,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
         </div>
 
         {/* Embedded «Нутрициолог» Advisor Panel */}
-        <div className="rounded-xl bg-[#060a14]/90 border border-emerald-500/35 p-3.5 sm:p-4 space-y-3">
+        <div className="rounded-xl bg-[#0B2017]/90 border border-emerald-500/35 p-3.5 sm:p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="text-sm font-bold text-emerald-300 flex items-center gap-2">
               <Apple className="w-4 h-4 shrink-0" />
@@ -2113,7 +2113,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                     ? 'text-amber-300'
                     : nutritionAdvice.statusTone === 'rose'
                       ? 'text-rose-300'
-                      : 'text-sky-300'
+                      : 'text-[#E6B566]'
               }`}
             >
               {nutritionAdvice.statusLabel}
@@ -2122,21 +2122,21 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
 
           {/* Remaining / Deficit to Daily Targets */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono tabular-nums text-xs">
-            <div className="rounded-lg bg-[#0f172a]/85 border border-slate-800 px-2.5 py-2">
-              <div className="text-[10px] font-sans text-slate-400">
+            <div className="rounded-lg bg-[#143528]/85 border border-[#5C4018] px-2.5 py-2">
+              <div className="text-[10px] font-sans text-[#CFE2D7]/75">
                 {totals.calories >= targets.bulkCalories ? 'Калории (цель закрыта)' : 'Не добрал ккал'}
               </div>
-              <div className="text-sm font-bold text-[#f5d77f]">
+              <div className="text-sm font-bold text-[#E6B566]">
                 {totals.calories >= targets.bulkCalories
                   ? `+${totals.calories - targets.bulkCalories} ккал`
                   : `${nutritionAdvice.remainingCalories} ккал`}
               </div>
-              <div className="text-[10px] text-slate-500">
+              <div className="text-[10px] text-[#CFE2D7]/60">
                 {totals.calories} / {targets.bulkCalories}
               </div>
             </div>
-            <div className="rounded-lg bg-[#0f172a]/85 border border-slate-800 px-2.5 py-2">
-              <div className="text-[10px] font-sans text-slate-400">
+            <div className="rounded-lg bg-[#143528]/85 border border-[#5C4018] px-2.5 py-2">
+              <div className="text-[10px] font-sans text-[#CFE2D7]/75">
                 {totals.protein >= targets.proteinGrams ? 'Белок (цель закрыта)' : 'Не добрал белка'}
               </div>
               <div className="text-sm font-bold text-emerald-300">
@@ -2144,12 +2144,12 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                   ? `+${totals.protein - targets.proteinGrams} г`
                   : `${nutritionAdvice.remainingProtein} г`}
               </div>
-              <div className="text-[10px] text-slate-500">
+              <div className="text-[10px] text-[#CFE2D7]/60">
                 {totals.protein} / {targets.proteinGrams} г
               </div>
             </div>
-            <div className="rounded-lg bg-[#0f172a]/85 border border-slate-800 px-2.5 py-2">
-              <div className="text-[10px] font-sans text-slate-400">
+            <div className="rounded-lg bg-[#143528]/85 border border-[#5C4018] px-2.5 py-2">
+              <div className="text-[10px] font-sans text-[#CFE2D7]/75">
                 {totals.fat >= targets.fatGrams ? 'Жиры (цель закрыта)' : 'Не добрал жиров'}
               </div>
               <div className="text-sm font-bold text-amber-200">
@@ -2157,28 +2157,28 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                   ? `+${totals.fat - targets.fatGrams} г`
                   : `${nutritionAdvice.remainingFat} г`}
               </div>
-              <div className="text-[10px] text-slate-500">
+              <div className="text-[10px] text-[#CFE2D7]/60">
                 {totals.fat} / {targets.fatGrams} г
               </div>
             </div>
-            <div className="rounded-lg bg-[#0f172a]/85 border border-slate-800 px-2.5 py-2">
-              <div className="text-[10px] font-sans text-slate-400">
+            <div className="rounded-lg bg-[#143528]/85 border border-[#5C4018] px-2.5 py-2">
+              <div className="text-[10px] font-sans text-[#CFE2D7]/75">
                 {totals.carbs >= targets.carbsGrams ? 'Углеводы (цель закрыта)' : 'Не добрал углеводов'}
               </div>
-              <div className="text-sm font-bold text-sky-300">
+              <div className="text-sm font-bold text-[#E6B566]">
                 {totals.carbs >= targets.carbsGrams
                   ? `+${totals.carbs - targets.carbsGrams} г`
                   : `${nutritionAdvice.remainingCarbs} г`}
               </div>
-              <div className="text-[10px] text-slate-500">
+              <div className="text-[10px] text-[#CFE2D7]/60">
                 {totals.carbs} / {targets.carbsGrams} г
               </div>
             </div>
           </div>
 
           <div className="space-y-1.5 text-xs leading-relaxed">
-            <p className="text-slate-200">{nutritionAdvice.summary}</p>
-            <p className={sleepInfo.isDebuff ? 'text-rose-300' : 'text-slate-400'}>
+            <p className="text-[#F4EFE6]/90">{nutritionAdvice.summary}</p>
+            <p className={sleepInfo.isDebuff ? 'text-rose-300' : 'text-[#CFE2D7]/75'}>
               {nutritionAdvice.sleepImpactNote}
             </p>
             <div className="rounded-lg bg-emerald-950/35 border border-emerald-500/30 px-3 py-2 text-emerald-200 flex items-start gap-2">
@@ -2191,11 +2191,11 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
         </div>
 
         {pendingCameraConfirm && (
-          <div className="rounded-lg bg-[#0c1428] border border-[#d4af37]/55 p-3 space-y-2 text-xs">
-            <div className="font-semibold text-[#f5d77f]">
+          <div className="rounded-lg bg-[#0E291E] border border-[#C88A3B]/55 p-3 space-y-2 text-xs">
+            <div className="font-semibold text-[#E6B566]">
               Подтвердить использование камеры (однократно)
             </div>
-            <p className="text-slate-300 leading-relaxed">
+            <p className="text-[#CFE2D7] leading-relaxed">
               Камера нужна только для распознавания порции еды (исходное фото удаляется из памяти сразу после расчёта КБЖУ). Подтверждение запомнится в приложении и Google Drive.
             </p>
             <div className="flex flex-wrap items-center gap-2">
@@ -2209,7 +2209,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
               <button
                 type="button"
                 onClick={() => setPendingCameraConfirm(false)}
-                className="btn-3d-navy min-h-[34px] px-3 rounded-md text-xs text-slate-300"
+                className="btn-3d-navy min-h-[34px] px-3 rounded-md text-xs text-[#CFE2D7]"
               >
                 Отмена
               </button>
@@ -2224,7 +2224,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
         )}
 
         {isScanningFood && foodScanStatus && (
-          <div className="rounded-lg bg-sky-950/45 border border-sky-500/40 px-3.5 py-2 text-xs text-sky-200 flex items-center gap-2">
+          <div className="rounded-lg bg-[#143528] border border-[#C88A3B]/55 px-3.5 py-2 text-xs text-[#E6B566] flex items-center gap-2">
             <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
             <span>{foodScanStatus}</span>
           </div>
@@ -2244,38 +2244,38 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
 
         {/* Daily Progress Bars */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div className="rounded-lg bg-[#060a14]/80 border border-slate-800 p-3 space-y-1.5">
+          <div className="rounded-lg bg-[#0B2017]/80 border border-[#5C4018] p-3 space-y-1.5">
             <div className="flex justify-between text-xs">
-              <span className="text-slate-300 flex items-center gap-1">
-                <Flame className="w-3.5 h-3.5 text-[#f5d77f]" />
+              <span className="text-[#CFE2D7] flex items-center gap-1">
+                <Flame className="w-3.5 h-3.5 text-[#E6B566]" />
                 Калории сегодня
               </span>
-              <span className="font-mono font-bold text-[#f5d77f] tabular-nums">
+              <span className="font-mono font-bold text-[#E6B566] tabular-nums">
                 {totals.calories} / {targets.bulkCalories} ккал
               </span>
             </div>
-            <div className="h-2.5 rounded-sm bg-slate-900 border border-slate-700 overflow-hidden">
+            <div className="h-2.5 rounded-sm bg-[#0B2017] border border-[#5C4018] overflow-hidden">
               <div
-                className="h-full bg-gradient-to-r from-[#b38b22] to-[#f5d77f] transition-all"
+                className="h-full bg-gradient-to-r from-[#5C4018] to-[#E6B566] transition-all"
                 style={{ width: `${calPct}%` }}
               />
             </div>
           </div>
 
-          <div className="rounded-lg bg-[#060a14]/80 border border-slate-800 p-3 space-y-1.5">
+          <div className="rounded-lg bg-[#0B2017]/80 border border-[#5C4018] p-3 space-y-1.5">
             <div className="flex justify-between text-xs">
-              <span className="text-slate-300">Белок сегодня</span>
+              <span className="text-[#CFE2D7]">Белок сегодня</span>
               <span className="font-mono font-bold text-emerald-300 tabular-nums">
                 {totals.protein} / {targets.proteinGrams} г
               </span>
             </div>
-            <div className="h-2.5 rounded-sm bg-slate-900 border border-slate-700 overflow-hidden">
+            <div className="h-2.5 rounded-sm bg-[#0B2017] border border-[#5C4018] overflow-hidden">
               <div
                 className="h-full bg-gradient-to-r from-emerald-600 to-emerald-300 transition-all"
                 style={{ width: `${proPct}%` }}
               />
             </div>
-            <div className="text-[11px] font-mono text-slate-400 tabular-nums">
+            <div className="text-[11px] font-mono text-[#CFE2D7]/75 tabular-nums">
               Жиры: {totals.fat} г · Углеводы: {totals.carbs} г
             </div>
           </div>
@@ -2283,7 +2283,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
 
         {/* Quick Food Presets */}
         <div className="space-y-2">
-          <div className="text-xs font-semibold text-slate-300">Быстрые пресеты (1 тап):</div>
+          <div className="text-xs font-semibold text-[#CFE2D7]">Быстрые пресеты (1 тап):</div>
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
             {FOOD_PRESETS.map((preset) => (
               <button
@@ -2307,10 +2307,10 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                 }}
                 className="btn-3d-navy min-h-[54px] rounded-lg px-2.5 py-2 text-left flex flex-col justify-between"
               >
-                <span className="text-xs font-semibold text-slate-100 leading-tight line-clamp-1">
+                <span className="text-xs font-semibold text-[#F4EFE6] leading-tight line-clamp-1">
                   {preset.name.split(' (')[0]}
                 </span>
-                <span className="text-[10px] font-mono text-[#f5d77f] tabular-nums">
+                <span className="text-[10px] font-mono text-[#E6B566] tabular-nums">
                   {preset.calories} ккал · Б {preset.protein}г
                 </span>
               </button>
@@ -2322,7 +2322,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
         <div className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs font-semibold text-slate-300">
+              <span className="text-xs font-semibold text-[#CFE2D7]">
                 {isViewingTodayFood
                   ? `Съедено сегодня (${dayFoodLog.length})`
                   : `Рацион за ${activeFoodDate.split('-').reverse().join('.')} (${dayFoodLog.length})`}
@@ -2341,7 +2341,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                 <button
                   type="button"
                   onClick={() => onClearTodayFood(activeFoodDate)}
-                  className="text-xs text-slate-400 hover:text-rose-300 underline"
+                  className="text-xs text-[#CFE2D7]/75 hover:text-rose-300 underline"
                 >
                   {isViewingTodayFood
                     ? 'Очистить сегодня'
@@ -2367,8 +2367,8 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                     onClick={() => setSelectedFoodDate(dk)}
                     className={`min-h-[30px] px-2.5 rounded-md text-[11px] font-mono border transition-colors ${
                       active
-                        ? 'bg-[#d4af37]/20 border-[#f5d77f] text-[#f5d77f] font-bold'
-                        : 'bg-[#060a14]/70 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-600'
+                        ? 'bg-[#C88A3B]/20 border-[#E6B566] text-[#E6B566] font-bold'
+                        : 'bg-[#0B2017]/70 border-[#5C4018] text-[#CFE2D7]/75 hover:text-[#F4EFE6] hover:border-[#C88A3B]'
                     }`}
                   >
                     {label} ({count})
@@ -2379,13 +2379,13 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
           )}
 
           {dayFoodLog.length === 0 ? (
-            <div className="rounded-lg bg-[#060a14]/60 border border-slate-800/90 p-4 text-center text-xs text-slate-400">
+            <div className="rounded-lg bg-[#0B2017]/60 border border-[#5C4018] p-4 text-center text-xs text-[#CFE2D7]/75">
               {isViewingTodayFood
                 ? 'Рацион за сегодня пока пуст. Нажмите на быстрый пресет выше или добавьте фото через «Снять фото» / «Из галереи».'
                 : `За ${activeFoodDate.split('-').reverse().join('.')} записей питания нет.`}
             </div>
           ) : (
-            <div className="divide-y divide-slate-800/80 rounded-lg bg-[#060a14]/70 border border-slate-800 px-3">
+            <div className="divide-y divide-[#5C4018] rounded-lg bg-[#0B2017]/70 border border-[#5C4018] px-3">
               {dayFoodLog.map((item) => (
                 <div key={item.id} className="py-2.5 flex items-center justify-between gap-2.5">
                   <div className="flex items-start gap-2.5 min-w-0">
@@ -2394,13 +2394,13 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                         src={item.photoDataUrl}
                         alt={item.name}
                         referrerPolicy="no-referrer"
-                        className="w-10 h-10 rounded-md object-cover border border-slate-700 shrink-0"
+                        className="w-10 h-10 rounded-md object-cover border border-[#5C4018] shrink-0"
                       />
                     )}
                     <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5 text-xs sm:text-sm font-semibold text-slate-100">
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#F4EFE6]">
                         <span className="truncate">{item.name}</span>
-                        <span className="text-[11px] font-mono text-slate-400">
+                        <span className="text-[11px] font-mono text-[#CFE2D7]/75">
                           ({item.grams}г)
                         </span>
                         {item.isEstimated && (
@@ -2409,7 +2409,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                           </span>
                         )}
                       </div>
-                      <div className="text-[11px] font-mono text-slate-400 tabular-nums">
+                      <div className="text-[11px] font-mono text-[#CFE2D7]/75 tabular-nums">
                         {item.isEstimated ? '~' : ''}
                         {item.calories} ккал · Б {item.protein}г · Ж {item.fat}г · У {item.carbs}г ·{' '}
                         {item.timestamp}
@@ -2424,7 +2424,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                   <button
                     type="button"
                     onClick={() => onRemoveFood(item.id)}
-                    className="min-w-[36px] min-h-[36px] rounded-md text-slate-400 hover:text-rose-300 hover:bg-rose-950/40 flex items-center justify-center shrink-0"
+                    className="min-w-[36px] min-h-[36px] rounded-md text-[#CFE2D7]/75 hover:text-rose-300 hover:bg-rose-950/40 flex items-center justify-center shrink-0"
                     aria-label={`Удалить ${item.name}`}
                   >
                     <Trash2 className="w-4 h-4" />

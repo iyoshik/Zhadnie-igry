@@ -269,23 +269,23 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
     <div className="space-y-5">
       {/* Embedded «Финансовый стратег» Advisor */}
       <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-2.5">
-        <div className="text-sm font-bold text-[#f5d77f] flex items-center gap-2">
-          <Compass className="w-4 h-4 text-[#d4af37] shrink-0" />
+        <div className="text-sm font-bold text-[#E6B566] flex items-center gap-2">
+          <Compass className="w-4 h-4 text-[#C88A3B] shrink-0" />
           <span>Финансовый стратег · План выхода из долгов к $1 000/мес</span>
         </div>
-        <div className="rounded-lg bg-[#060a14]/85 border border-[#d4af37]/35 px-3 py-2 text-xs sm:text-sm text-slate-100 font-medium leading-relaxed">
+        <div className="rounded-lg bg-[#0B2017]/85 border border-[#C88A3B]/35 px-3 py-2 text-xs sm:text-sm text-[#F4EFE6] font-medium leading-relaxed">
           {strategist.priorityAction}
         </div>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs text-slate-300 leading-relaxed">
-          <div className="rounded-lg bg-[#060a14]/75 border border-slate-800 p-2.5">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs text-[#CFE2D7] leading-relaxed">
+          <div className="rounded-lg bg-[#0B2017]/75 border border-[#5C4018] p-2.5">
             <div className="text-[11px] font-semibold text-rose-300 mb-0.5">Босс «Чистый ноль»</div>
             {strategist.debtStrategy}
           </div>
-          <div className="rounded-lg bg-[#060a14]/75 border border-slate-800 p-2.5">
-            <div className="text-[11px] font-semibold text-sky-300 mb-0.5">Наличные и фонды</div>
+          <div className="rounded-lg bg-[#0B2017]/75 border border-[#5C4018] p-2.5">
+            <div className="text-[11px] font-semibold text-[#E6B566] mb-0.5">Наличные и фонды</div>
             {strategist.cashAndFundsNote}
           </div>
-          <div className="rounded-lg bg-[#060a14]/75 border border-slate-800 p-2.5">
+          <div className="rounded-lg bg-[#0B2017]/75 border border-[#5C4018] p-2.5">
             <div className="text-[11px] font-semibold text-emerald-300 mb-0.5">Путь к $1 000/мес</div>
             {strategist.incomePathNote}
           </div>
@@ -293,51 +293,51 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
       </div>
 
       {/* No-Call First Money Funnel (Weekly Tracker) */}
-      <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-3.5 border-[#d4af37]/40">
+      <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-3.5 border-[#C88A3B]/40">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 className="font-display text-xl font-bold text-[#f5d77f] flex items-center gap-2">
-              <Send className="w-4 h-4 text-[#d4af37] shrink-0" />
+            <h3 className="font-display text-xl font-bold text-[#E6B566] flex items-center gap-2">
+              <Send className="w-4 h-4 text-[#C88A3B] shrink-0" />
               <span>Воронка первых денег без звонков (Неделя)</span>
             </h3>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-[#CFE2D7]/75">
               Автосброс каждый понедельник (неделя с {funnel.weekStart}) · База +20/+45 XP масштабируется движком: каскад ×{salesCascade.multiplier.toFixed(2)} · срыв ×{systemCascade.relapseMult.toFixed(2)} ({salesCascade.reason})
             </p>
           </div>
           <button
             type="button"
             onClick={handleManualResetFunnel}
-            className="btn-3d-navy min-h-[34px] px-2.5 rounded-lg text-[11px] text-slate-300 hover:text-[#f5d77f] flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            className="btn-3d-navy min-h-[34px] px-2.5 rounded-lg text-[11px] text-[#CFE2D7] hover:text-[#E6B566] flex items-center gap-1.5 whitespace-nowrap shrink-0"
             title="Сбросить счётчики текущей недели вручную"
           >
-            <RotateCcw className="w-3.5 h-3.5 text-[#d4af37]" />
+            <RotateCcw className="w-3.5 h-3.5 text-[#C88A3B]" />
             <span>Сброс недели</span>
           </button>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           {/* Counter 1: Text Outreach / Touches */}
-          <div className="rounded-lg bg-[#060a14]/85 border border-[#d4af37]/30 p-3.5 space-y-2.5">
+          <div className="rounded-lg bg-[#0B2017]/85 border border-[#C88A3B]/30 p-3.5 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-slate-100 flex items-center gap-1.5">
-                <Send className="w-3.5 h-3.5 text-[#d4af37] shrink-0" />
+              <span className="text-xs font-semibold text-[#F4EFE6] flex items-center gap-1.5">
+                <Send className="w-3.5 h-3.5 text-[#C88A3B] shrink-0" />
                 <span>Текстовые отклики / касания</span>
               </span>
               <span
                 className={`font-mono text-sm font-bold tabular-nums ${
-                  funnel.touches >= WEEKLY_TOUCHES_GOAL ? 'text-emerald-300' : 'text-[#f5d77f]'
+                  funnel.touches >= WEEKLY_TOUCHES_GOAL ? 'text-emerald-300' : 'text-[#E6B566]'
                 }`}
               >
                 {funnel.touches} / {WEEKLY_TOUCHES_GOAL}
               </span>
             </div>
 
-            <div className="h-2 rounded-sm bg-slate-900 border border-slate-700 overflow-hidden">
+            <div className="h-2 rounded-sm bg-[#0B2017] border border-[#5C4018] overflow-hidden">
               <div
                 className={`h-full transition-all duration-300 ${
                   funnel.touches >= WEEKLY_TOUCHES_GOAL
                     ? 'bg-emerald-400'
-                    : 'bg-gradient-to-r from-[#a67c00] via-[#d4af37] to-[#f5d77f]'
+                    : 'bg-gradient-to-r from-[#5C4018] via-[#C88A3B] to-[#E6B566]'
                 }`}
                 style={{ width: `${touchesPct}%` }}
               />
@@ -350,7 +350,7 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
                 onChange={(e) => setTouchTargetInput(e.target.value)}
                 placeholder="Кому / куда написал (Telegram, Upwork, чат...)"
                 aria-label="Кому или куда написал"
-                className="flex-1 min-w-0 min-h-[38px] rounded-md bg-[#0f172a] border border-slate-700 px-2.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
+                className="flex-1 min-w-0 min-h-[38px] rounded-md bg-[#143528] border border-[#5C4018] px-2.5 text-xs text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#C88A3B]"
               />
               <button
                 type="button"
@@ -364,27 +364,27 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
           </div>
 
           {/* Counter 2: AI Mini-Demos / Prototypes */}
-          <div className="rounded-lg bg-[#060a14]/85 border border-sky-500/30 p-3.5 space-y-2.5">
+          <div className="rounded-lg bg-[#0B2017]/85 border border-[#C88A3B]/45 p-3.5 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-slate-100 flex items-center gap-1.5">
-                <Cpu className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+              <span className="text-xs font-semibold text-[#F4EFE6] flex items-center gap-1.5">
+                <Cpu className="w-3.5 h-3.5 text-[#E6B566] shrink-0" />
                 <span>Мини-демо / прототипы на AI</span>
               </span>
               <span
                 className={`font-mono text-sm font-bold tabular-nums ${
-                  funnel.demos >= WEEKLY_DEMOS_GOAL ? 'text-emerald-300' : 'text-sky-300'
+                  funnel.demos >= WEEKLY_DEMOS_GOAL ? 'text-emerald-300' : 'text-[#E6B566]'
                 }`}
               >
                 {funnel.demos} / {WEEKLY_DEMOS_GOAL}
               </span>
             </div>
 
-            <div className="h-2 rounded-sm bg-slate-900 border border-slate-700 overflow-hidden">
+            <div className="h-2 rounded-sm bg-[#0B2017] border border-[#5C4018] overflow-hidden">
               <div
                 className={`h-full transition-all duration-300 ${
                   funnel.demos >= WEEKLY_DEMOS_GOAL
                     ? 'bg-emerald-400'
-                    : 'bg-gradient-to-r from-sky-600 via-sky-400 to-cyan-200'
+                    : 'bg-gradient-to-r from-[#B85A1E] via-[#C88A3B] to-[#E6B566]'
                 }`}
                 style={{ width: `${demosPct}%` }}
               />
@@ -397,7 +397,7 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
                 onChange={(e) => setDemoBuiltInput(e.target.value)}
                 placeholder="Что собрал (мини-сайт, бот, калькулятор...)"
                 aria-label="Что собрал в мини-демо"
-                className="flex-1 min-w-0 min-h-[38px] rounded-md bg-[#0f172a] border border-slate-700 px-2.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
+                className="flex-1 min-w-0 min-h-[38px] rounded-md bg-[#143528] border border-[#5C4018] px-2.5 text-xs text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#E6B566]"
               />
               <button
                 type="button"
@@ -412,8 +412,8 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
         </div>
 
         {funnel.entries.length > 0 && (
-          <div className="space-y-1 pt-1 border-t border-slate-800/80">
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+          <div className="space-y-1 pt-1 border-t border-[#5C4018]">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-[#CFE2D7]/75">
               Последние шаги воронки на этой неделе
             </div>
             <div className="flex flex-wrap gap-1.5">
@@ -422,12 +422,12 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
                   key={entry.id}
                   className={`rounded-md border px-2 py-1 text-[11px] leading-snug ${
                     entry.kind === 'demo'
-                      ? 'bg-sky-950/35 border-sky-500/35 text-sky-200'
-                      : 'bg-[#060a14]/85 border-[#d4af37]/30 text-slate-200'
+                      ? 'bg-[#143528] border-[#C88A3B]/50 text-[#E6B566]'
+                      : 'bg-[#0B2017]/85 border-[#C88A3B]/30 text-[#F4EFE6]/90'
                   }`}
                 >
-                  <span className="font-mono text-[10px] text-slate-400 mr-1">{entry.time}</span>
-                  <strong className={entry.kind === 'demo' ? 'text-sky-300' : 'text-[#f5d77f]'}>
+                  <span className="font-mono text-[10px] text-[#CFE2D7]/75 mr-1">{entry.time}</span>
+                  <strong className={entry.kind === 'demo' ? 'text-[#E6B566]' : 'text-[#E6B566]'}>
                     {entry.kind === 'demo' ? 'Демо:' : 'Касание:'}
                   </strong>{' '}
                   {entry.text}
@@ -441,20 +441,20 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
       {/* Real Economy Overview */}
       <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-4">
         <div>
-          <h2 className="font-display text-2xl font-bold text-[#f5d77f]">
+          <h2 className="font-display text-2xl font-bold text-[#E6B566]">
             Финансы (Реальная экономика)
           </h2>
-          <p className="text-xs text-slate-400">
+          <p className="text-xs text-[#CFE2D7]/75">
             Раздельный учёт с подтверждением каждой операции: сумма &gt; 0 и фактический комментарий (мин. {MIN_PROOF_LENGTH} симв.)
           </p>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
           {/* Cash on Hand */}
-          <div className="rounded-lg bg-[#060a14]/85 border border-[#d4af37]/30 p-3.5 space-y-2.5">
+          <div className="rounded-lg bg-[#0B2017]/85 border border-[#C88A3B]/30 p-3.5 space-y-2.5">
             <div className="flex items-center justify-between">
-              <span className="text-xs text-slate-400 flex items-center gap-1.5">
-                <Wallet className="w-4 h-4 text-[#d4af37]" />
+              <span className="text-xs text-[#CFE2D7]/75 flex items-center gap-1.5">
+                <Wallet className="w-4 h-4 text-[#C88A3B]" />
                 На руках сейчас
               </span>
               <span className="font-mono text-xl font-bold text-white tabular-nums">
@@ -467,7 +467,7 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
               value={cashProof}
               onChange={(e) => setCashProof(e.target.value)}
               placeholder={`Откуда приход / на что расход (мин. ${MIN_PROOF_LENGTH} симв.)`}
-              className="w-full min-h-[40px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
+              className="w-full min-h-[40px] rounded-lg bg-[#143528] border border-[#5C4018] px-3 text-xs text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#C88A3B]"
               aria-label="Комментарий операции с наличными"
             />
 
@@ -479,7 +479,7 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
                 value={cashInput}
                 onChange={(e) => setCashInput(e.target.value)}
                 placeholder="Грн"
-                className="w-24 min-h-[40px] rounded-lg bg-[#0f172a] border border-slate-700 px-2.5 text-sm font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
+                className="w-24 min-h-[40px] rounded-lg bg-[#143528] border border-[#5C4018] px-2.5 text-sm font-mono text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#C88A3B]"
                 aria-label="Сумма в гривнах"
               />
               <button
@@ -527,9 +527,9 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
           </div>
 
           {/* Monthly Income Goal $1000/mo */}
-          <div className="rounded-lg bg-[#060a14]/85 border border-emerald-500/30 p-3.5 space-y-2.5">
+          <div className="rounded-lg bg-[#0B2017]/85 border border-emerald-500/30 p-3.5 space-y-2.5">
             <div className="flex items-center justify-between">
-              <span className="text-xs text-slate-400 flex items-center gap-1.5">
+              <span className="text-xs text-[#CFE2D7]/75 flex items-center gap-1.5">
                 <TrendingUp className="w-4 h-4 text-emerald-400" />
                 Доход за месяц
               </span>
@@ -537,7 +537,7 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
                 ${state.finance.monthlyIncomeUsd} / ${state.finance.monthlyIncomeGoalUsd}
               </span>
             </div>
-            <div className="h-2.5 rounded-sm bg-slate-900 border border-slate-700 overflow-hidden">
+            <div className="h-2.5 rounded-sm bg-[#0B2017] border border-[#5C4018] overflow-hidden">
               <div
                 className="h-full bg-gradient-to-r from-emerald-600 to-emerald-300 transition-all"
                 style={{ width: `${incomePct}%` }}
@@ -549,7 +549,7 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
               value={incomeProof}
               onChange={(e) => setIncomeProof(e.target.value)}
               placeholder={`Клиент / проект / источник оплаты (мин. ${MIN_PROOF_LENGTH} симв.)`}
-              className="w-full min-h-[40px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
+              className="w-full min-h-[40px] rounded-lg bg-[#143528] border border-[#5C4018] px-3 text-xs text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#C88A3B]"
               aria-label="Подтверждение дохода"
             />
 
@@ -561,7 +561,7 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
                 value={incomeUsdInput}
                 onChange={(e) => setIncomeUsdInput(e.target.value)}
                 placeholder="USD"
-                className="w-24 min-h-[40px] rounded-lg bg-[#0f172a] border border-slate-700 px-2.5 text-sm font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
+                className="w-24 min-h-[40px] rounded-lg bg-[#143528] border border-[#5C4018] px-2.5 text-sm font-mono text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#C88A3B]"
                 aria-label="Доход в долларах"
               />
               <button
@@ -611,10 +611,10 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
                 {bossDefeated ? 'БОСС ПОВЕРЖЕН · ЧИСТЫЙ НОЛЬ ДОСТИГНУТ' : 'АКТИВНЫЙ БОСС-КВЕСТ'}
               </span>
             </div>
-            <h3 className="font-display text-2xl font-bold text-[#f5d77f]">
+            <h3 className="font-display text-2xl font-bold text-[#E6B566]">
               Босс «Чистый ноль» — {totalDebtInitial.toLocaleString('ru-RU')} грн
             </h3>
-            <p className="text-[11px] text-slate-400 mt-0.5 font-mono tabular-nums">
+            <p className="text-[11px] text-[#CFE2D7]/75 mt-0.5 font-mono tabular-nums">
               Погашено: {totalDebtPaid.toLocaleString('ru-RU')} грн · Ворота уровней: Ур.3 (≥200 грн) · Ур.4 (≤450 грн) · Ур.5+ (0 грн)
             </p>
           </div>
@@ -622,20 +622,51 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
             <div className="text-lg font-bold text-rose-300">
               HP: {totalDebtRemaining} / {totalDebtInitial} грн
             </div>
-            <div className="text-[11px] text-slate-400">Осталось закрыть</div>
+            <div className="text-[11px] text-[#CFE2D7]/75">Осталось закрыть</div>
           </div>
         </div>
 
-        {/* Boss HP Gauge */}
-        <div className="h-3.5 w-full rounded-sm bg-[#060a14] border border-rose-500/45 overflow-hidden p-[1px]">
-          <div
-            className={`h-full transition-all duration-300 ${
-              bossDefeated
-                ? 'bg-emerald-400'
-                : 'bg-gradient-to-r from-rose-700 via-rose-500 to-amber-400'
-            }`}
-            style={{ width: `${bossDefeated ? 100 : bossHpPct}%` }}
-          />
+        {/* Segmented Boss HP Gauge by Creditors (Stitch html 8.html) */}
+        <div className="space-y-1.5">
+          <div className="h-3.5 w-full rounded-full bg-[#0B2017] border border-[#5C4018] overflow-hidden flex gap-0.5 p-0.5">
+            {bossDefeated ? (
+              <div className="h-full w-full bg-[#34D399] rounded-full transition-all duration-300" />
+            ) : (
+              state.finance.debts.map((d, idx) => {
+                const segPct =
+                  totalDebtInitial > 0 ? Math.max(0, (d.remaining / totalDebtInitial) * 100) : 0;
+                const segColor =
+                  idx === 0 ? 'bg-[#B85A1E]' : idx === 1 ? 'bg-[#C88A3B]' : 'bg-[#FBBF24]';
+                if (segPct <= 0) return null;
+                return (
+                  <div
+                    key={d.id}
+                    className={`h-full ${segColor} first:rounded-l-full last:rounded-r-full transition-[width] duration-300`}
+                    style={{ width: `${segPct}%` }}
+                    title={`${d.creditor}: ${d.remaining} грн`}
+                  />
+                );
+              })
+            )}
+          </div>
+          <div className="grid grid-cols-3 gap-1.5 text-[11px] tabular-nums">
+            {state.finance.debts.map((d, idx) => {
+              const dotColor =
+                idx === 0 ? 'bg-[#B85A1E]' : idx === 1 ? 'bg-[#C88A3B]' : 'bg-[#FBBF24]';
+              return (
+                <div
+                  key={d.id}
+                  className="rounded bg-[#143528] border border-[#5C4018] px-2 py-1 flex items-center justify-between gap-1"
+                >
+                  <span className="inline-flex items-center gap-1 min-w-0 text-[#F4EFE6] truncate font-medium">
+                    <span className={`w-1.5 h-1.5 rounded-full ${dotColor} shrink-0`} />
+                    <span className="truncate">{d.creditor}</span>
+                  </span>
+                  <span className="font-bold text-[#E6B566] shrink-0">{d.remaining}</span>
+                </div>
+              );
+            })}
+          </div>
         </div>
 
         {financeGateReqs.length > 0 && (
@@ -645,7 +676,7 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
                 ? 'bg-emerald-950/35 border-emerald-500/40 text-emerald-200'
                 : levelInfo.gateBlocked
                   ? 'bg-amber-950/45 border-amber-500/50 text-amber-100'
-                  : 'bg-[#060a14]/80 border-slate-800 text-slate-300'
+                  : 'bg-[#0B2017]/80 border-[#5C4018] text-[#CFE2D7]'
             }`}
           >
             <div className="space-y-0.5">
@@ -659,7 +690,7 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
                 </div>
               ))}
             </div>
-            <span className="text-[11px] font-mono text-slate-300 shrink-0">
+            <span className="text-[11px] font-mono text-[#CFE2D7] shrink-0">
               Контур финансов: ×{salesCascade.multiplier.toFixed(2)}
             </span>
           </div>
@@ -682,11 +713,11 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
                 className={`rounded-lg border p-3.5 space-y-2.5 ${
                   closed
                     ? 'bg-emerald-950/30 border-emerald-500/40'
-                    : 'bg-[#060a14]/80 border-slate-800'
+                    : 'bg-[#0B2017]/80 border-[#5C4018]'
                 }`}
               >
                 <div className="flex items-center justify-between">
-                  <span className="text-sm font-bold text-slate-100">{debt.creditor}</span>
+                  <span className="text-sm font-bold text-[#F4EFE6]">{debt.creditor}</span>
                   <span
                     className={`font-mono text-xs font-bold tabular-nums ${
                       closed ? 'text-emerald-300' : 'text-rose-300'
@@ -695,7 +726,7 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
                     {debt.remaining} / {debt.total} грн
                   </span>
                 </div>
-                <div className="h-1.5 rounded-sm bg-slate-900 overflow-hidden">
+                <div className="h-1.5 rounded-sm bg-[#0B2017] overflow-hidden">
                   <div
                     className={closed ? 'h-full bg-emerald-400' : 'h-full bg-rose-500'}
                     style={{ width: `${closed ? 100 : pctLeft}%` }}
@@ -719,7 +750,7 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
                           setDebtAmounts((prev) => ({ ...prev, [debt.id]: e.target.value }))
                         }
                         placeholder="Сумма грн"
-                        className="flex-1 min-h-[38px] rounded-md bg-[#0f172a] border border-slate-700 px-2.5 text-xs font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
+                        className="flex-1 min-h-[38px] rounded-md bg-[#143528] border border-[#5C4018] px-2.5 text-xs font-mono text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#C88A3B]"
                         aria-label={`Сумма погашения ${debt.creditor}`}
                       />
                       <button
@@ -730,7 +761,7 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
                             [debt.id]: String(Math.min(100, debt.remaining)),
                           }))
                         }
-                        className="min-h-[38px] px-2 rounded-md bg-slate-800/90 hover:bg-slate-700 text-[11px] font-mono text-slate-200"
+                        className="min-h-[38px] px-2 rounded-md bg-[#143528] hover:bg-[#1B3F30] text-[11px] font-mono text-[#F4EFE6]/90"
                         title="Подставить 100 грн"
                       >
                         100
@@ -743,7 +774,7 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
                             [debt.id]: String(debt.remaining),
                           }))
                         }
-                        className="min-h-[38px] px-2 rounded-md bg-slate-800/90 hover:bg-slate-700 text-[11px] font-mono text-[#f5d77f]"
+                        className="min-h-[38px] px-2 rounded-md bg-[#143528] hover:bg-[#1B3F30] text-[11px] font-mono text-[#E6B566]"
                         title="Подставить весь остаток"
                       >
                         Всё
@@ -757,7 +788,7 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
                         setDebtProofs((prev) => ({ ...prev, [debt.id]: e.target.value }))
                       }
                       placeholder={`Как передано / перевод / чек (мин. ${MIN_PROOF_LENGTH} симв.)`}
-                      className="w-full min-h-[38px] rounded-md bg-[#0f172a] border border-slate-700 px-2.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
+                      className="w-full min-h-[38px] rounded-md bg-[#143528] border border-[#5C4018] px-2.5 text-xs text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#C88A3B]"
                       aria-label={`Подтверждение погашения ${debt.creditor}`}
                     />
 
@@ -800,8 +831,8 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
       {/* Savings Funds (PC & iPhone 14/15) + Financial Literacy Quests */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
         <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-4">
-          <h3 className="font-display text-xl font-bold text-[#f5d77f] flex items-center gap-2">
-            <PiggyBank className="w-5 h-5 text-[#d4af37]" />
+          <h3 className="font-display text-xl font-bold text-[#E6B566] flex items-center gap-2">
+            <PiggyBank className="w-5 h-5 text-[#C88A3B]" />
             Фонды на ПК и iPhone 14/15
           </h3>
           <div className="space-y-4">
@@ -816,20 +847,20 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
               return (
                 <div
                   key={fund.id}
-                  className="rounded-lg bg-[#060a14]/80 border border-slate-800 p-3.5 space-y-2.5"
+                  className="rounded-lg bg-[#0B2017]/80 border border-[#5C4018] p-3.5 space-y-2.5"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-bold text-slate-100">{fund.name}</span>
-                    <span className="font-mono text-xs text-[#f5d77f] font-bold tabular-nums">
+                    <span className="text-sm font-bold text-[#F4EFE6]">{fund.name}</span>
+                    <span className="font-mono text-xs text-[#E6B566] font-bold tabular-nums">
                       {pct}%
                     </span>
                   </div>
-                  <div className="text-xs font-mono text-slate-300 tabular-nums">
+                  <div className="text-xs font-mono text-[#CFE2D7] tabular-nums">
                     {fund.saved.toLocaleString('ru-RU')} / {fund.target.toLocaleString('ru-RU')} грн
                   </div>
-                  <div className="h-2 rounded-sm bg-slate-900 border border-slate-700 overflow-hidden">
+                  <div className="h-2 rounded-sm bg-[#0B2017] border border-[#5C4018] overflow-hidden">
                     <div
-                      className="h-full bg-gradient-to-r from-[#b38b22] to-[#f5d77f] transition-all"
+                      className="h-full bg-gradient-to-r from-[#5C4018] to-[#E6B566] transition-all"
                       style={{ width: `${pct}%` }}
                     />
                   </div>
@@ -841,7 +872,7 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
                       setFundProofs((prev) => ({ ...prev, [fund.id]: e.target.value }))
                     }
                     placeholder={`Откуда отложено / куда переведено (мин. ${MIN_PROOF_LENGTH} симв.)`}
-                    className="w-full min-h-[38px] rounded-md bg-[#0f172a] border border-slate-700 px-2.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
+                    className="w-full min-h-[38px] rounded-md bg-[#143528] border border-[#5C4018] px-2.5 text-xs text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#C88A3B]"
                     aria-label={`Подтверждение взноса в ${fund.name}`}
                   />
 
@@ -855,7 +886,7 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
                         setFundAmounts((prev) => ({ ...prev, [fund.id]: e.target.value }))
                       }
                       placeholder="Грн"
-                      className="w-24 min-h-[40px] rounded-md bg-[#0f172a] border border-slate-700 px-2.5 text-xs font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
+                      className="w-24 min-h-[40px] rounded-md bg-[#143528] border border-[#5C4018] px-2.5 text-xs font-mono text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#C88A3B]"
                       aria-label={`Сумма пополнения ${fund.name}`}
                     />
                     <button
@@ -871,7 +902,7 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
                         setFundAmounts((prev) => ({ ...prev, [fund.id]: '' }));
                         setFundProofs((prev) => ({ ...prev, [fund.id]: '' }));
                       }}
-                      className="btn-3d-navy flex-1 min-h-[40px] rounded-md text-xs text-[#f5d77f] disabled:opacity-45 disabled:cursor-not-allowed"
+                      className="btn-3d-navy flex-1 min-h-[40px] rounded-md text-xs text-[#E6B566] disabled:opacity-45 disabled:cursor-not-allowed"
                     >
                       + Пополнить фонд
                     </button>
@@ -897,11 +928,11 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
         </div>
 
         <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-3.5">
-          <h3 className="font-display text-xl font-bold text-[#f5d77f] flex items-center gap-2">
-            <Coins className="w-5 h-5 text-[#d4af37]" />
+          <h3 className="font-display text-xl font-bold text-[#E6B566] flex items-center gap-2">
+            <Coins className="w-5 h-5 text-[#C88A3B]" />
             Квесты финансовой грамотности
           </h3>
-          <div className="divide-y divide-slate-800/80">
+          <div className="divide-y divide-[#5C4018]">
             {state.finance.quests.map((fq) => {
               const proofVal = questProofs[fq.id] ?? '';
               const proofCheck = validateProofText(proofVal);
@@ -911,10 +942,10 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
                 <div key={fq.id} className="py-3.5 first:pt-1 last:pb-0 space-y-2">
                   <div className="flex items-start justify-between gap-2.5">
                     <div className="space-y-0.5 min-w-0">
-                      <div className="text-xs sm:text-sm font-semibold text-slate-100">
+                      <div className="text-xs sm:text-sm font-semibold text-[#F4EFE6]">
                         {fq.title}
                       </div>
-                      <p className="text-xs text-slate-400 leading-relaxed">{fq.description}</p>
+                      <p className="text-xs text-[#CFE2D7]/75 leading-relaxed">{fq.description}</p>
                     </div>
                     {fq.completed && (
                       <span className="min-h-[34px] px-2.5 rounded-lg bg-emerald-950/60 border border-emerald-500/40 text-emerald-300 text-xs font-semibold flex items-center gap-1 shrink-0">
@@ -934,7 +965,7 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
                             setQuestProofs((prev) => ({ ...prev, [fq.id]: e.target.value }))
                           }
                           placeholder={`Что конкретно выполнено / результат (мин. ${MIN_PROOF_LENGTH} симв.)`}
-                          className="flex-1 min-h-[38px] rounded-md bg-[#0f172a] border border-slate-700 px-2.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
+                          className="flex-1 min-h-[38px] rounded-md bg-[#143528] border border-[#5C4018] px-2.5 text-xs text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#C88A3B]"
                         />
                         <button
                           type="button"

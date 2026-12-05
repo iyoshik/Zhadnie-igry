@@ -193,11 +193,11 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
       <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h2 className="font-display text-2xl font-bold text-[#f5d77f] flex items-center gap-2">
-              <Flame className="w-6 h-6 text-[#d4af37] shrink-0" />
+            <h2 className="font-display text-2xl font-bold text-[#E6B566] flex items-center gap-2">
+              <Flame className="w-6 h-6 text-[#C88A3B] shrink-0" />
               <span>Привычки и стрики · Цикл 21 день (3×7)</span>
             </h2>
-            <p className="text-xs text-slate-400 mt-0.5">
+            <p className="text-xs text-[#CFE2D7]/75 mt-0.5">
               Закрепление по 3 недели × 7 ячеек · Бонус за 7/7 дней подряд и сет-бонусы за связки из 3 привычек · Дата: {todayKey}
             </p>
           </div>
@@ -212,29 +212,29 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 font-mono tabular-nums">
-          <div className="rounded-lg bg-[#060a14]/80 border border-slate-800 p-3">
-            <div className="text-[11px] font-sans text-slate-400">В цикле сегодня</div>
-            <div className="text-lg font-bold text-[#f5d77f]">
+          <div className="rounded-lg bg-[#0B2017]/80 border border-[#5C4018] p-3">
+            <div className="text-[11px] font-sans text-[#CFE2D7]/75">В цикле сегодня</div>
+            <div className="text-lg font-bold text-[#E6B566]">
               {activeDoneToday}/{activeHabits.length}
             </div>
           </div>
-          <div className="rounded-lg bg-[#060a14]/80 border border-emerald-500/35 p-3">
-            <div className="text-[11px] font-sans text-slate-400">Держатся стрики (2+д)</div>
+          <div className="rounded-lg bg-[#0B2017]/80 border border-emerald-500/35 p-3">
+            <div className="text-[11px] font-sans text-[#CFE2D7]/75">Держатся стрики (2+д)</div>
             <div className="text-lg font-bold text-emerald-300">{holdingStreaksCount}</div>
           </div>
           <div
-            className={`rounded-lg bg-[#060a14]/80 border p-3 ${
-              slippedCount > 0 ? 'border-amber-500/50' : 'border-slate-800'
+            className={`rounded-lg bg-[#0B2017]/80 border p-3 ${
+              slippedCount > 0 ? 'border-amber-500/50' : 'border-[#5C4018]'
             }`}
           >
-            <div className="text-[11px] font-sans text-slate-400">Просели вчера</div>
-            <div className={`text-lg font-bold ${slippedCount > 0 ? 'text-amber-300' : 'text-slate-300'}`}>
+            <div className="text-[11px] font-sans text-[#CFE2D7]/75">Просели вчера</div>
+            <div className={`text-lg font-bold ${slippedCount > 0 ? 'text-amber-300' : 'text-[#CFE2D7]'}`}>
               {slippedCount}
             </div>
           </div>
-          <div className="rounded-lg bg-[#060a14]/80 border border-sky-500/35 p-3">
-            <div className="text-[11px] font-sans text-slate-400">В поддержке / архиве</div>
-            <div className="text-lg font-bold text-sky-300">{maintenanceOrArchived.length}</div>
+          <div className="rounded-lg bg-[#0B2017]/80 border border-[#C88A3B]/50 p-3">
+            <div className="text-[11px] font-sans text-[#CFE2D7]/75">В поддержке / архиве</div>
+            <div className="text-lg font-bold text-[#E6B566]">{maintenanceOrArchived.length}</div>
           </div>
         </div>
 
@@ -248,9 +248,9 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
         {showCustomForm && (
           <form
             onSubmit={handleSubmitCustomHabit}
-            className="rounded-xl bg-[#060a14]/90 border border-[#d4af37]/45 p-3.5 space-y-3"
+            className="rounded-xl bg-[#0B2017]/90 border border-[#C88A3B]/45 p-3.5 space-y-3"
           >
-            <div className="text-xs font-bold text-[#f5d77f]">
+            <div className="text-xs font-bold text-[#E6B566]">
               Создать свою привычку (цикл 21 день: 3×7)
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -259,12 +259,12 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
                 value={customTitle}
                 onChange={(e) => setCustomTitle(e.target.value)}
                 placeholder="Название (напр.: 20 мин кода без соцсетей)"
-                className="min-h-[38px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
+                className="min-h-[38px] rounded-lg bg-[#143528] border border-[#5C4018] px-3 text-xs text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#C88A3B]"
               />
               <select
                 value={customBranch}
                 onChange={(e) => setCustomBranch(e.target.value as HabitBranch)}
-                className="min-h-[38px] rounded-lg bg-[#0f172a] border border-slate-700 px-2.5 text-xs text-slate-100 focus:outline-none focus:border-[#d4af37]"
+                className="min-h-[38px] rounded-lg bg-[#143528] border border-[#5C4018] px-2.5 text-xs text-[#F4EFE6] focus:outline-none focus:border-[#C88A3B]"
                 aria-label="Ветка целей привычки"
               >
                 {HABIT_BRANCH_LIST.map((br) => (
@@ -279,11 +279,11 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
               value={customDesc}
               onChange={(e) => setCustomDesc(e.target.value)}
               placeholder="Конкретный критерий выполнения за день (опционально)"
-              className="w-full min-h-[36px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
+              className="w-full min-h-[36px] rounded-lg bg-[#143528] border border-[#5C4018] px-3 text-xs text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#C88A3B]"
             />
 
             <div className="space-y-1.5">
-              <div className="text-[11px] text-slate-300">
+              <div className="text-[11px] text-[#CFE2D7]">
                 Прокачиваемые характеристики (выберите 1–3):
               </div>
               <div className="flex flex-wrap gap-1.5">
@@ -296,8 +296,8 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
                       onClick={() => handleToggleCustomStat(sk)}
                       className={`px-2 py-1 rounded-md border text-[11px] font-medium transition-colors ${
                         selected
-                          ? 'bg-[#d4af37]/20 border-[#f5d77f] text-[#f5d77f]'
-                          : 'bg-[#0f172a] border-slate-700 text-slate-400 hover:text-slate-200'
+                          ? 'bg-[#C88A3B]/20 border-[#E6B566] text-[#E6B566]'
+                          : 'bg-[#143528] border-[#5C4018] text-[#CFE2D7]/75 hover:text-[#F4EFE6]'
                       }`}
                     >
                       {STAT_META[sk].label}
@@ -309,7 +309,7 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
 
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs">
-                <span className="text-slate-400">Ресурс:</span>
+                <span className="text-[#CFE2D7]/75">Ресурс:</span>
                 {(
                   [
                     { id: 'none', label: 'Без ресурса' },
@@ -325,7 +325,7 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
                     className={`px-2 py-1 rounded border text-[11px] ${
                       customResource === opt.id
                         ? 'bg-emerald-950/60 border-emerald-400 text-emerald-200'
-                        : 'bg-[#0f172a] border-slate-700 text-slate-400'
+                        : 'bg-[#143528] border-[#5C4018] text-[#CFE2D7]/75'
                     }`}
                   >
                     {opt.label}
@@ -347,17 +347,17 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
       {/* Active Habits 3×7 Grid */}
       <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="font-display text-xl font-bold text-[#f5d77f] flex items-center gap-2">
-            <Target className="w-5 h-5 text-[#d4af37]" />
+          <h3 className="font-display text-xl font-bold text-[#E6B566] flex items-center gap-2">
+            <Target className="w-5 h-5 text-[#C88A3B]" />
             <span>Активные привычки цикла ({activeHabits.length})</span>
           </h3>
-          <span className="text-[11px] text-slate-400">
+          <span className="text-[11px] text-[#CFE2D7]/75">
             7/7 дней подряд = бонус стрика (+40 XP и статы в Хронику)
           </span>
         </div>
 
         {activeHabits.length === 0 ? (
-          <div className="rounded-lg bg-[#060a14]/75 border border-slate-800 p-4 text-xs text-slate-400">
+          <div className="rounded-lg bg-[#0B2017]/75 border border-[#5C4018] p-4 text-xs text-[#CFE2D7]/75">
             Нет активных привычек. Выберите 2–4 базовые привычки из каталога ниже или создайте свою.
           </div>
         ) : (
@@ -377,7 +377,7 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
                         ? 'bg-emerald-950/15 border-emerald-500/45'
                         : m.slipped
                           ? 'bg-amber-950/20 border-amber-500/50'
-                          : 'bg-[#060a14]/85 border-slate-800'
+                          : 'bg-[#0B2017]/85 border-[#5C4018]'
                   }`}
                 >
                   <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5">
@@ -388,14 +388,14 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
                         >
                           {branchMeta.shortLabel}
                         </span>
-                        <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] font-mono text-slate-300 tabular-nums">
+                        <span className="px-1.5 py-0.5 rounded bg-[#0B2017] border border-[#5C4018] text-[10px] font-mono text-[#CFE2D7] tabular-nums">
                           Цикл #{habit.cycleNumber} · {m.totalCycleDays}/21
                         </span>
                         <span
                           className={`px-1.5 py-0.5 rounded border text-[10px] font-mono font-bold tabular-nums ${
                             m.currentWeekFilled >= 7
                               ? 'bg-emerald-950/70 border-emerald-400/60 text-emerald-200'
-                              : 'bg-[#d4af37]/15 border-[#d4af37]/45 text-[#f5d77f]'
+                              : 'bg-[#C88A3B]/15 border-[#C88A3B]/45 text-[#E6B566]'
                           }`}
                         >
                           Нед. {m.currentWeekNumber}: {m.currentWeekFilled}/7 · Стрик {m.currentStreak}д
@@ -408,12 +408,12 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
                         )}
                       </div>
 
-                      <h4 className="text-sm sm:text-base font-bold text-slate-100 leading-snug">
+                      <h4 className="text-sm sm:text-base font-bold text-[#F4EFE6] leading-snug">
                         {habit.title}
                       </h4>
-                      <p className="text-xs text-slate-400 leading-relaxed">{habit.description}</p>
-                      <div className="text-[11px] text-sky-200/90 bg-sky-950/25 border border-sky-500/25 rounded-md px-2.5 py-1.5 leading-snug">
-                        <span className="font-semibold text-sky-300">Почему сейчас: </span>
+                      <p className="text-xs text-[#CFE2D7]/75 leading-relaxed">{habit.description}</p>
+                      <div className="text-[11px] text-[#E6B566]/90 bg-[#143528]/80 border border-[#5C4018] rounded-md px-2.5 py-1.5 leading-snug">
+                        <span className="font-semibold text-[#E6B566]">Почему сейчас: </span>
                         {whyNow}
                       </div>
                     </div>
@@ -466,7 +466,7 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
                         <button
                           type="button"
                           onClick={() => onSetHabitStatus(habit.id, 'maintenance')}
-                          className="min-h-[28px] px-2 rounded border border-slate-700 bg-[#080f20] text-[10px] text-slate-300 hover:text-sky-200 flex items-center gap-1"
+                          className="min-h-[28px] px-2 rounded border border-[#5C4018] bg-[#0E291E] text-[10px] text-[#CFE2D7] hover:text-[#F4EFE6] flex items-center gap-1"
                           title="Перевести в поддержку (сохранит историю)"
                         >
                           <PauseCircle className="w-3 h-3" />
@@ -475,7 +475,7 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
                         <button
                           type="button"
                           onClick={() => onSetHabitStatus(habit.id, 'archived')}
-                          className="min-h-[28px] px-2 rounded border border-slate-700 bg-[#080f20] text-[10px] text-slate-400 hover:text-rose-300 flex items-center gap-1"
+                          className="min-h-[28px] px-2 rounded border border-[#5C4018] bg-[#0E291E] text-[10px] text-[#CFE2D7]/75 hover:text-rose-300 flex items-center gap-1"
                           title="Убрать в архив (история сохранится)"
                         >
                           <Archive className="w-3 h-3" />
@@ -501,19 +501,19 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
                             filledInWeek === 7
                               ? 'bg-emerald-950/35 border-emerald-500/45'
                               : m.currentWeekNumber === weekNum
-                                ? 'bg-[#0c1428]/90 border-[#d4af37]/35'
-                                : 'bg-[#04070f]/80 border-slate-800/80'
+                                ? 'bg-[#0E291E]/90 border-[#C88A3B]/35'
+                                : 'bg-[#081711]/80 border-[#5C4018]'
                           }`}
                         >
                           <div className="flex items-center justify-between text-[10px] font-mono">
-                            <span className="text-slate-300 font-semibold">
+                            <span className="text-[#CFE2D7] font-semibold">
                               Неделя {weekNum} (д. {wIdx * 7 + 1}–{wIdx * 7 + 7})
                             </span>
                             <span
                               className={
                                 filledInWeek === 7
                                   ? 'text-emerald-300 font-bold'
-                                  : 'text-slate-400'
+                                  : 'text-[#CFE2D7]/75'
                               }
                             >
                               {filledInWeek}/7{weekRewardClaimed ? ' ★' : ''}
@@ -532,10 +532,10 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
                                 }
                                 className={`h-6 rounded flex items-center justify-center font-mono text-[10px] font-bold border transition-all ${
                                   cell.filled
-                                    ? 'bg-gradient-to-br from-emerald-500/85 to-teal-400/80 border-emerald-300 text-[#060a14]'
+                                    ? 'bg-gradient-to-br from-emerald-500/85 to-teal-400/80 border-emerald-300 text-[#0B2017]'
                                     : cell.isNextSlot
-                                      ? 'bg-[#d4af37]/15 border-[#f5d77f]/80 text-[#f5d77f]'
-                                      : 'bg-[#080f20] border-slate-800 text-slate-500'
+                                      ? 'bg-[#C88A3B]/15 border-[#E6B566]/80 text-[#E6B566]'
+                                      : 'bg-[#0E291E] border-[#5C4018] text-[#CFE2D7]/60'
                                 }`}
                               >
                                 {cell.filled ? '✓' : cell.dayNumber}
@@ -548,11 +548,11 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
                   </div>
 
                   {/* Stats & Resources Footer */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-400 pt-1 border-t border-slate-800/70">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-[#CFE2D7]/75 pt-1 border-t border-[#5C4018]">
                     <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
-                      <span className="text-slate-300 font-sans">Качает:</span>
+                      <span className="text-[#CFE2D7] font-sans">Качает:</span>
                       {habit.targetStats.map((sk) => (
-                        <span key={sk} className="text-sky-300">
+                        <span key={sk} className="text-[#E6B566]">
                           {STAT_META[sk].short}
                         </span>
                       ))}
@@ -560,15 +560,15 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
                         <span className="text-emerald-300">+{habit.resourceBonus.hp} HP</span>
                       ) : null}
                       {habit.resourceBonus?.mana ? (
-                        <span className="text-sky-300">+{habit.resourceBonus.mana} Mana</span>
+                        <span className="text-[#E6B566]">+{habit.resourceBonus.mana} Mana</span>
                       ) : null}
                       {habit.resourceBonus?.spirit ? (
-                        <span className="text-[#f5d77f]">+{habit.resourceBonus.spirit} Дух</span>
+                        <span className="text-[#E6B566]">+{habit.resourceBonus.spirit} Дух</span>
                       ) : null}
                     </div>
                     <span>
-                      Рекорд стрика: <strong className="text-slate-200">{m.bestStreak}д</strong> · Всего отметок:{' '}
-                      <strong className="text-slate-200">{habit.totalCompletedAllTime}</strong>
+                      Рекорд стрика: <strong className="text-[#F4EFE6]/90">{m.bestStreak}д</strong> · Всего отметок:{' '}
+                      <strong className="text-[#F4EFE6]/90">{habit.totalCompletedAllTime}</strong>
                     </span>
                   </div>
                 </div>
@@ -579,19 +579,19 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
       </div>
 
       {/* Rolling 7-Day Window Quotas (Anti-Sunday-Burst Rhythm Control) */}
-      <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-3 border-sky-500/35">
+      <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-3 border-[#C88A3B]/50">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 className="font-display text-lg sm:text-xl font-bold text-[#f5d77f] flex items-center gap-2">
-              <ShieldCheck className="w-5 h-5 text-sky-300 shrink-0" />
+            <h3 className="font-display text-lg sm:text-xl font-bold text-[#E6B566] flex items-center gap-2">
+              <ShieldCheck className="w-5 h-5 text-[#E6B566] shrink-0" />
               <span>Недельные квоты · Скользящее окно 7 дней</span>
             </h3>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-[#CFE2D7]/75">
               Считаются уникальные календарные дни в окне [сегодня − 6д .. сегодня] — закрыть неделю одним рывком в воскресенье нельзя
             </p>
           </div>
           {rolling7dQuotas[0] && (
-            <span className="px-2 py-0.5 rounded bg-[#060a14] border border-slate-700 font-mono text-[10px] text-slate-300">
+            <span className="px-2 py-0.5 rounded bg-[#0B2017] border border-[#5C4018] font-mono text-[10px] text-[#CFE2D7]">
               Окно: {rolling7dQuotas[0].windowLabel}
             </span>
           )}
@@ -606,28 +606,28 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
                 className={`rounded-lg border p-3 space-y-2 ${
                   q.passed
                     ? 'bg-emerald-950/25 border-emerald-500/45'
-                    : 'bg-[#060a14]/85 border-slate-800'
+                    : 'bg-[#0B2017]/85 border-[#5C4018]'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2 text-xs">
-                  <span className="font-semibold text-slate-100">{q.label}</span>
+                  <span className="font-semibold text-[#F4EFE6]">{q.label}</span>
                   <span
                     className={`font-mono font-bold tabular-nums ${
-                      q.passed ? 'text-emerald-300' : 'text-[#f5d77f]'
+                      q.passed ? 'text-emerald-300' : 'text-[#E6B566]'
                     }`}
                   >
                     {q.activeDays7d}/{q.targetDays7d} дн.
                   </span>
                 </div>
-                <div className="h-2 rounded-sm bg-[#04070f] border border-slate-800 overflow-hidden">
+                <div className="h-2 rounded-sm bg-[#081711] border border-[#5C4018] overflow-hidden">
                   <div
                     className={`h-full transition-all ${
-                      q.passed ? 'bg-emerald-400' : 'bg-[#d4af37]'
+                      q.passed ? 'bg-emerald-400' : 'bg-[#C88A3B]'
                     }`}
                     style={{ width: `${Math.max(4, pct)}%` }}
                   />
                 </div>
-                <div className="text-[10.5px] font-mono text-slate-400 tabular-nums">
+                <div className="text-[10.5px] font-mono text-[#CFE2D7]/75 tabular-nums">
                   Действий за 7д: {q.totalActions7d} · Ритм: {q.passed ? 'выполнен ✓' : 'в процессе'}
                 </div>
                 {q.antiBurstNote && (
@@ -642,23 +642,23 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
       </div>
 
       {/* Synergy Combos (Strict Priority 1.0 / 0.5 / 0 + Rolling 7d + Evidence Tier + Relapse 0% Lock) */}
-      <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-3.5 border-[#d4af37]/40">
+      <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-3.5 border-[#C88A3B]/40">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
-            <h3 className="font-display text-xl font-bold text-[#f5d77f] flex items-center gap-2">
-              <Layers className="w-5 h-5 text-[#d4af37]" />
+            <h3 className="font-display text-xl font-bold text-[#E6B566] flex items-center gap-2">
+              <Layers className="w-5 h-5 text-[#C88A3B]" />
               <span>Синергия комбинаций (приоритет 1.0 / 0.5 / 0 · окно 7д)</span>
             </h3>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-[#CFE2D7]/75">
               Общая привычка отдаёт 100% первому активному сету по приоритету, 50% второму и 0% третьему (без штрафа за количество привычек). Бонус масштабируется от контура и ранга улики (Tier 1 / 2 / 3).
             </p>
           </div>
           {combos[0] && (
             <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
-              <span className="px-2 py-0.5 rounded bg-sky-950/50 border border-sky-500/40 text-sky-200">
+              <span className="px-2 py-0.5 rounded bg-[#143528] border border-[#C88A3B]/55 text-[#E6B566]">
                 {combos[0].evidenceTier.label} ({combos[0].evidenceTier.multiplier.toFixed(2)}×)
               </span>
-              <span className="px-2 py-0.5 rounded bg-[#060a14] border border-slate-700 text-slate-200">
+              <span className="px-2 py-0.5 rounded bg-[#0B2017] border border-[#5C4018] text-[#F4EFE6]/90">
                 Контур {combos[0].contourMultiplier.toFixed(2)}×
               </span>
             </div>
@@ -696,21 +696,21 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
                   item.relapseBlocked
                     ? 'bg-rose-950/15 border-rose-500/40'
                     : item.readyToClaimWeekKey
-                      ? 'bg-[#d4af37]/12 border-[#f5d77f]'
+                      ? 'bg-[#C88A3B]/12 border-[#E6B566]'
                       : item.allActive
-                        ? 'bg-[#060a14]/90 border-emerald-500/40'
-                        : 'bg-[#060a14]/80 border-slate-800'
+                        ? 'bg-[#0B2017]/90 border-emerald-500/40'
+                        : 'bg-[#0B2017]/80 border-[#5C4018]'
                 }`}
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="px-1.5 py-0.5 rounded bg-[#d4af37]/20 border border-[#d4af37]/50 text-[#f5d77f] font-mono text-[10px] font-bold">
+                      <span className="px-1.5 py-0.5 rounded bg-[#C88A3B]/20 border border-[#C88A3B]/50 text-[#E6B566] font-mono text-[10px] font-bold">
                         Приоритет #{idx + 1}
                       </span>
-                      <span className="text-sm font-bold text-[#f5d77f]">{item.combo.name}</span>
+                      <span className="text-sm font-bold text-[#E6B566]">{item.combo.name}</span>
                     </div>
-                    <p className="text-[11px] text-slate-400 leading-snug mt-0.5">
+                    <p className="text-[11px] text-[#CFE2D7]/75 leading-snug mt-0.5">
                       {item.combo.subtitle}
                     </p>
                   </div>
@@ -721,7 +721,7 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
                           type="button"
                           disabled={idx === 0}
                           onClick={() => onReorderComboPriority(item.combo.id, 'up')}
-                          className="w-7 h-7 rounded bg-[#060a14] border border-slate-700 hover:border-[#d4af37] text-slate-300 flex items-center justify-center disabled:opacity-30"
+                          className="w-7 h-7 rounded bg-[#0B2017] border border-[#5C4018] hover:border-[#C88A3B] text-[#CFE2D7] flex items-center justify-center disabled:opacity-30"
                           title="Повысить приоритет сета (перераспределить веса общих привычек 1.0 / 0.5 / 0)"
                           aria-label="Повысить приоритет сета"
                         >
@@ -731,7 +731,7 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
                           type="button"
                           disabled={idx === combos.length - 1}
                           onClick={() => onReorderComboPriority(item.combo.id, 'down')}
-                          className="w-7 h-7 rounded bg-[#060a14] border border-slate-700 hover:border-[#d4af37] text-slate-300 flex items-center justify-center disabled:opacity-30"
+                          className="w-7 h-7 rounded bg-[#0B2017] border border-[#5C4018] hover:border-[#C88A3B] text-[#CFE2D7] flex items-center justify-center disabled:opacity-30"
                           title="Понизить приоритет сета"
                           aria-label="Понизить приоритет сета"
                         >
@@ -743,7 +743,7 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
                       className={`px-2 py-0.5 rounded border text-[10px] font-mono font-bold ${
                         item.allActive
                           ? 'bg-emerald-950/65 border-emerald-400/50 text-emerald-200'
-                          : 'bg-slate-900 border-slate-700 text-slate-300'
+                          : 'bg-[#0B2017] border-[#5C4018] text-[#CFE2D7]'
                       }`}
                     >
                       {item.activeCount}/{item.requiredCount}
@@ -755,11 +755,11 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
                   {item.habitsStatus.map((hs) => (
                     <li
                       key={hs.habitId}
-                      className="flex items-center justify-between gap-1.5 rounded bg-[#0f172a]/75 border border-slate-800/80 px-2 py-1"
+                      className="flex items-center justify-between gap-1.5 rounded bg-[#143528]/75 border border-[#5C4018] px-2 py-1"
                     >
                       <span
                         className={`truncate ${
-                          hs.isActive ? 'text-slate-100' : 'text-slate-500'
+                          hs.isActive ? 'text-[#F4EFE6]' : 'text-[#CFE2D7]/60'
                         }`}
                       >
                         {hs.isActive ? '● ' : '○ '}
@@ -773,7 +773,7 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
                                 ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-200'
                                 : hs.assignedWeight === 0.5
                                   ? 'bg-amber-950/60 border-amber-500/40 text-amber-200'
-                                  : 'bg-slate-900 border-slate-700 text-slate-400'
+                                  : 'bg-[#0B2017] border-[#5C4018] text-[#CFE2D7]/75'
                             }`}
                             title="Вклад этой привычки в данный сет по правилу приоритета 1.0 / 0.5 / 0"
                           >
@@ -785,8 +785,8 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
                             hs.ready7of7
                               ? 'text-emerald-300 font-bold'
                               : hs.isActive
-                                ? 'text-[#f5d77f]'
-                                : 'text-slate-500'
+                                ? 'text-[#E6B566]'
+                                : 'text-[#CFE2D7]/60'
                           }
                         >
                           {hs.isActive ? `${hs.weekFilled}/7д` : 'выкл'}
@@ -796,8 +796,8 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
                   ))}
                 </ul>
 
-                <div className="rounded bg-[#04070f] border border-slate-800 px-2.5 py-2 text-[10.5px] font-mono leading-snug space-y-1">
-                  <div className="flex flex-wrap items-center justify-between gap-1 text-slate-300">
+                <div className="rounded bg-[#081711] border border-[#5C4018] px-2.5 py-2 text-[10.5px] font-mono leading-snug space-y-1">
+                  <div className="flex flex-wrap items-center justify-between gap-1 text-[#CFE2D7]">
                     <span>Вес сета: {Math.round(item.priorityWeightFactor * 100)}%</span>
                     <span className={item.relapseBlocked ? 'text-rose-300 font-bold' : 'text-emerald-300 font-bold'}>
                       {item.relapseBlocked
@@ -805,7 +805,7 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
                         : `Масштаб ×${item.effectiveScaleMultiplier.toFixed(2)} → +${item.effectiveBonusXp} XP`}
                     </span>
                   </div>
-                  <div className="text-[10px] text-slate-400">
+                  <div className="text-[10px] text-[#CFE2D7]/75">
                     База {item.combo.bonusXp} XP × вес {Math.round(item.priorityWeightFactor * 100)}% × контур {item.contourMultiplier.toFixed(2)}× × {item.evidenceTier.label.split('·')[0].trim()} ({item.evidenceTier.multiplier.toFixed(2)}×)
                     {item.synergyRampFactor === 0.5 ? ' × возврат 50%' : ''}
                   </div>
@@ -845,13 +845,13 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
                           onActivateCatalogHabit(tpl);
                         }
                       }}
-                      className="btn-3d-navy w-full min-h-[34px] rounded-lg text-[11px] text-[#f5d77f] flex items-center justify-center gap-1.5"
+                      className="btn-3d-navy w-full min-h-[34px] rounded-lg text-[11px] text-[#E6B566] flex items-center justify-center gap-1.5"
                     >
                       <Sparkles className="w-3.5 h-3.5" />
                       <span>Активировать связку (+{missingTemplates.length})</span>
                     </button>
                   ) : (
-                    <div className="text-[11px] text-slate-400">
+                    <div className="text-[11px] text-[#CFE2D7]/75">
                       Связка собрана — удержи все 3 привычки 7/7 дней в скользящем окне.
                     </div>
                   )}
@@ -866,10 +866,10 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
       <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 className="font-display text-xl font-bold text-[#f5d77f]">
+            <h3 className="font-display text-xl font-bold text-[#E6B566]">
               Каталог привычек по веткам целей
             </h3>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-[#CFE2D7]/75">
               {catalogBranchFilter === 'all'
                 ? 'Выберите 1–4 привычки под главные цели — без перегруза и лишнего шума'
                 : getGoalBranchWhyNow(catalogBranchFilter, state)}
@@ -881,8 +881,8 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
               onClick={() => setCatalogBranchFilter('all')}
               className={`min-h-[32px] px-2.5 rounded-md border text-[11px] font-semibold ${
                 catalogBranchFilter === 'all'
-                  ? 'bg-[#d4af37]/20 border-[#f5d77f] text-[#f5d77f]'
-                  : 'bg-[#060a14] border-slate-800 text-slate-400 hover:text-slate-200'
+                  ? 'bg-[#C88A3B]/20 border-[#E6B566] text-[#E6B566]'
+                  : 'bg-[#0B2017] border-[#5C4018] text-[#CFE2D7]/75 hover:text-[#F4EFE6]'
               }`}
             >
               Все ({HABIT_CATALOG.length})
@@ -894,8 +894,8 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
                 onClick={() => setCatalogBranchFilter(br)}
                 className={`min-h-[32px] px-2.5 rounded-md border text-[11px] font-semibold ${
                   catalogBranchFilter === br
-                    ? 'bg-[#d4af37]/20 border-[#f5d77f] text-[#f5d77f]'
-                    : 'bg-[#060a14] border-slate-800 text-slate-400 hover:text-slate-200'
+                    ? 'bg-[#C88A3B]/20 border-[#E6B566] text-[#E6B566]'
+                    : 'bg-[#0B2017] border-[#5C4018] text-[#CFE2D7]/75 hover:text-[#F4EFE6]'
                 }`}
               >
                 {HABIT_BRANCH_META[br].shortLabel}
@@ -916,7 +916,7 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
                 className={`rounded-lg border p-3 flex flex-col justify-between gap-2 ${
                   isActive
                     ? 'bg-emerald-950/20 border-emerald-500/40'
-                    : 'bg-[#060a14]/80 border-slate-800'
+                    : 'bg-[#0B2017]/80 border-[#5C4018]'
                 }`}
               >
                 <div className="space-y-1">
@@ -926,16 +926,16 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
                     >
                       {branchMeta.shortLabel}
                     </span>
-                    <span className="text-[10px] font-mono text-slate-400">
+                    <span className="text-[10px] font-mono text-[#CFE2D7]/75">
                       {tpl.targetStats.map((s) => STAT_META[s].short).join(' · ')}
                     </span>
                   </div>
-                  <div className="text-xs sm:text-sm font-bold text-slate-100">{tpl.title}</div>
-                  <p className="text-[11px] text-slate-400 leading-snug">{tpl.description}</p>
+                  <div className="text-xs sm:text-sm font-bold text-[#F4EFE6]">{tpl.title}</div>
+                  <p className="text-[11px] text-[#CFE2D7]/75 leading-snug">{tpl.description}</p>
                 </div>
 
                 <div className="flex items-center justify-between gap-2 pt-1">
-                  <span className="text-[10px] text-slate-500">
+                  <span className="text-[10px] text-[#CFE2D7]/60">
                     {existing
                       ? existing.status === 'active'
                         ? `В цикле: ${computeHabitCycleMetrics(existing, todayKey).totalCycleDays}/21`
@@ -951,7 +951,7 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
                     className={`min-h-[32px] px-3 rounded-md text-[11px] font-semibold whitespace-nowrap ${
                       isActive
                         ? 'bg-emerald-950/50 border border-emerald-500/40 text-emerald-300 cursor-default'
-                        : 'btn-3d-navy text-[#f5d77f]'
+                        : 'btn-3d-navy text-[#E6B566]'
                     }`}
                   >
                     {isActive ? '✓ В цикле' : existing ? 'Вернуть в цикл' : '+ В цикл 21д'}
@@ -966,8 +966,8 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
       {/* Maintenance & Archive Section */}
       {maintenanceOrArchived.length > 0 && (
         <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-3">
-          <h3 className="font-display text-lg font-bold text-slate-200 flex items-center gap-2">
-            <Archive className="w-4 h-4 text-slate-400" />
+          <h3 className="font-display text-lg font-bold text-[#F4EFE6]/90 flex items-center gap-2">
+            <Archive className="w-4 h-4 text-[#CFE2D7]/75" />
             <span>Поддержка и архив ({maintenanceOrArchived.length})</span>
           </h3>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -976,11 +976,11 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
               return (
                 <div
                   key={habit.id}
-                  className="rounded-lg bg-[#060a14]/75 border border-slate-800 px-3 py-2.5 flex items-center justify-between gap-2 text-xs"
+                  className="rounded-lg bg-[#0B2017]/75 border border-[#5C4018] px-3 py-2.5 flex items-center justify-between gap-2 text-xs"
                 >
                   <div className="min-w-0">
-                    <div className="font-semibold text-slate-200 truncate">{habit.title}</div>
-                    <div className="text-[10px] font-mono text-slate-400">
+                    <div className="font-semibold text-[#F4EFE6]/90 truncate">{habit.title}</div>
+                    <div className="text-[10px] font-mono text-[#CFE2D7]/75">
                       {habit.status === 'maintenance' ? 'Поддержка' : 'Архив'} · Цикл #{habit.cycleNumber} ({m.totalCycleDays}/21) · Рекорд {m.bestStreak}д
                     </div>
                   </div>
@@ -988,7 +988,7 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
                     <button
                       type="button"
                       onClick={() => onSetHabitStatus(habit.id, 'active')}
-                      className="btn-3d-navy min-h-[30px] px-2.5 rounded text-[11px] text-[#f5d77f]"
+                      className="btn-3d-navy min-h-[30px] px-2.5 rounded text-[11px] text-[#E6B566]"
                     >
                       Активировать
                     </button>

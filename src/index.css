@@ -2,16 +2,42 @@
 
 @theme {
   --font-display: "Cormorant Garamond", Georgia, serif;
+  --font-headline: "Cormorant Garamond", Georgia, serif;
   --font-sans: "Manrope", system-ui, -apple-system, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-mono: "Manrope", system-ui, -apple-system, sans-serif;
+
+  /* Stitch Emerald-Bronze Art Deco Brandbook */
+  --color-background: #081711;
+  --color-on-background: #F4EFE6;
+  --color-surface: #0E291E;
+  --color-on-surface: #F4EFE6;
+  --color-surface-container: #143528;
+  --color-surface-container-high: #1B3F30;
+  --color-surface-variant: #0B2017;
+  --color-on-surface-variant: #CFE2D7;
+
   --color-obsidian: #081711;
   --color-hud: #0E291E;
   --color-hud-container: #143528;
+  --color-hud-high: #1B3F30;
   --color-hud-variant: #0B2017;
+
+  --color-secondary: #C88A3B;
+  --color-on-secondary: #081711;
   --color-gold: #C88A3B;
   --color-gold-light: #E6B566;
+  --color-gold-highlight: #E6B566;
+  --color-outline: #C88A3B;
+  --color-outline-variant: #5C4018;
+  --color-bronze-dark: #663E00;
+  --color-tertiary: #B85A1E;
   --color-terracotta: #B85A1E;
   --color-parchment: #F4EFE6;
+
+  --color-emerald-vital: #34D399;
+  --color-mana-sapphire: #1E88E5;
+  --color-spirit-amber: #FBBF24;
+  --color-danger: #EF4444;
 }
 
 @layer base {
@@ -24,20 +50,29 @@
     -webkit-tap-highlight-color: transparent;
   }
 
+  h1,
+  h2,
+  h3,
+  .font-display,
+  .font-headline {
+    font-family: var(--font-display);
+  }
+
+  .font-mono,
   .tabular-nums {
+    font-family: var(--font-sans);
     font-variant-numeric: tabular-nums;
   }
 }
 
-/* Stitch Emerald-Bronze Art Deco HUD Frame */
+/* Stitch Emerald-Bronze Art Deco Panel */
 .deco-panel {
   position: relative;
-  background: linear-gradient(180deg, rgba(14, 41, 30, 0.92) 0%, rgba(8, 23, 17, 0.96) 100%);
-  border: 1px solid rgba(200, 138, 59, 0.42);
+  background: linear-gradient(180deg, rgba(14, 41, 30, 0.96) 0%, rgba(11, 32, 23, 0.98) 100%);
+  border: 1px solid rgba(200, 138, 59, 0.52);
   box-shadow:
-    inset 0 1px 0 rgba(230, 181, 102, 0.22),
-    0 12px 30px rgba(8, 23, 17, 0.72);
-  backdrop-filter: blur(12px);
+    inset 0 1px 0 rgba(230, 181, 102, 0.24),
+    0 10px 28px rgba(8, 23, 17, 0.72);
 }
 
 .hud-bevel {
@@ -46,17 +81,23 @@
     0 10px 28px rgba(8, 23, 17, 0.78);
 }
 
+.hud-pill-shadow {
+  box-shadow:
+    inset 0 1px 0 rgba(230, 181, 102, 0.22),
+    0 6px 18px rgba(8, 23, 17, 0.72);
+}
+
 .bar-glow-terracotta {
   background: linear-gradient(90deg, #B85A1E 0%, #C88A3B 58%, #E6B566 100%);
-  box-shadow: 0 0 10px rgba(184, 90, 30, 0.55);
+  box-shadow: 0 0 10px rgba(184, 90, 30, 0.5);
 }
 
 .deco-panel::before,
 .deco-panel::after {
   content: "";
   position: absolute;
-  width: 12px;
-  height: 12px;
+  width: 10px;
+  height: 10px;
   pointer-events: none;
   border-color: #C88A3B;
 }
@@ -80,18 +121,18 @@
   background: linear-gradient(90deg, transparent 0%, rgba(200, 138, 59, 0.6) 50%, transparent 100%);
 }
 
-/* Tactile 3D Bronze-Gold & Emerald Buttons */
+/* Tactile Stitch Buttons (Bronze-Gold / Emerald / Terracotta) */
 .btn-3d-gold {
   position: relative;
-  background: linear-gradient(180deg, #E6B566 0%, #C88A3B 55%, #B85A1E 100%);
+  background: linear-gradient(180deg, #E6B566 0%, #C88A3B 62%, #B85A1E 100%);
   color: #081711;
   font-weight: 700;
-  border: 1px solid #f0cb88;
+  border: 1px solid #E6B566;
   box-shadow:
-    0 4px 0 #663E00,
-    0 8px 18px rgba(200, 138, 59, 0.28),
-    inset 0 1px 0 rgba(255, 255, 255, 0.45);
-  transition: transform 90ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 90ms cubic-bezier(0.16, 1, 0.3, 1), filter 120ms ease;
+    0 3px 0 #663E00,
+    0 8px 18px rgba(200, 138, 59, 0.24),
+    inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  transition: transform 110ms cubic-bezier(0.2, 0, 0, 1), box-shadow 110ms cubic-bezier(0.2, 0, 0, 1), filter 120ms ease;
 }
 
 .btn-3d-gold:hover:not(:disabled) {
@@ -99,59 +140,62 @@
 }
 
 .btn-3d-gold:active:not(:disabled) {
-  transform: translateY(3px);
+  transform: translateY(2px);
   box-shadow:
     0 1px 0 #663E00,
-    0 2px 6px rgba(200, 138, 59, 0.22),
-    inset 0 1px 0 rgba(255, 255, 255, 0.3);
+    0 2px 6px rgba(200, 138, 59, 0.2),
+    inset 0 1px 0 rgba(255, 255, 255, 0.24);
 }
 
-.btn-3d-navy {
+.btn-3d-navy,
+.btn-3d-surface {
   position: relative;
-  background: linear-gradient(180deg, #143528 0%, #0E291E 100%);
+  background: linear-gradient(180deg, #1B3F30 0%, #143528 55%, #0E291E 100%);
   color: #F4EFE6;
   font-weight: 600;
-  border: 1px solid rgba(200, 138, 59, 0.45);
+  border: 1px solid rgba(200, 138, 59, 0.48);
   box-shadow:
-    0 4px 0 #050f0b,
+    0 3px 0 #081711,
     0 6px 14px rgba(8, 23, 17, 0.55),
-    inset 0 1px 0 rgba(230, 181, 102, 0.2);
-  transition: transform 90ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 90ms cubic-bezier(0.16, 1, 0.3, 1), border-color 120ms ease;
+    inset 0 1px 0 rgba(230, 181, 102, 0.18);
+  transition: transform 110ms cubic-bezier(0.2, 0, 0, 1), box-shadow 110ms cubic-bezier(0.2, 0, 0, 1), border-color 120ms ease;
 }
 
-.btn-3d-navy:hover:not(:disabled) {
-  border-color: rgba(230, 181, 102, 0.8);
+.btn-3d-navy:hover:not(:disabled),
+.btn-3d-surface:hover:not(:disabled) {
+  border-color: #E6B566;
 }
 
-.btn-3d-navy:active:not(:disabled) {
-  transform: translateY(3px);
+.btn-3d-navy:active:not(:disabled),
+.btn-3d-surface:active:not(:disabled) {
+  transform: translateY(2px);
   box-shadow:
-    0 1px 0 #050f0b,
+    0 1px 0 #081711,
     0 2px 6px rgba(8, 23, 17, 0.45),
-    inset 0 1px 0 rgba(230, 181, 102, 0.14);
+    inset 0 1px 0 rgba(230, 181, 102, 0.12);
 }
 
 .btn-3d-emerald {
   position: relative;
-  background: linear-gradient(180deg, #10b981 0%, #059669 100%);
-  color: #03150e;
+  background: linear-gradient(180deg, #34D399 0%, #10B981 100%);
+  color: #081711;
   font-weight: 700;
-  border: 1px solid #6ee7b7;
+  border: 1px solid #6EE7B7;
   box-shadow:
-    0 4px 0 #065f46,
-    0 8px 16px rgba(16, 185, 129, 0.22),
+    0 3px 0 #065F46,
+    0 8px 16px rgba(52, 211, 153, 0.22),
     inset 0 1px 0 rgba(255, 255, 255, 0.35);
-  transition: transform 90ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 90ms cubic-bezier(0.16, 1, 0.3, 1);
+  transition: transform 110ms cubic-bezier(0.2, 0, 0, 1), box-shadow 110ms cubic-bezier(0.2, 0, 0, 1);
 }
 
 .btn-3d-emerald:active:not(:disabled) {
-  transform: translateY(3px);
+  transform: translateY(2px);
   box-shadow:
-    0 1px 0 #065f46,
-    0 2px 6px rgba(16, 185, 129, 0.2);
+    0 1px 0 #065F46,
+    0 2px 6px rgba(52, 211, 153, 0.18);
 }
 
-/* Holographic Pedestal & Animations */
+/* Stitch Living Motion Keyframes */
 @keyframes floatXp {
   0% {
     opacity: 0;
@@ -168,99 +212,126 @@
 }
 
 .animate-xp-float {
-  animation: floatXp 1.15s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: floatXp 1.15s cubic-bezier(0.2, 0, 0, 1) forwards;
 }
 
-@keyframes holoSpin {
+@keyframes stitchSurfaceEnter {
   from {
-    transform: rotateX(72deg) rotateZ(0deg);
+    opacity: 0;
+    transform: translateY(14px) scale(0.975);
   }
   to {
-    transform: rotateX(72deg) rotateZ(360deg);
+    opacity: 1;
+    transform: translateY(0) scale(1);
   }
 }
 
-.holo-ring-spin {
-  animation: holoSpin 18s linear infinite;
+.stitch-surface-enter {
+  animation: stitchSurfaceEnter 220ms cubic-bezier(0.2, 0, 0, 1) both;
 }
 
-@keyframes goalAuraPulse {
+@keyframes stitchCardBreath {
   0%, 100% {
-    opacity: 0.55;
-    transform: scale(0.98);
+    box-shadow: inset 0 1px 0 rgba(230, 181, 102, 0.28), 0 10px 26px rgba(8, 23, 17, 0.78);
   }
   50% {
-    opacity: 0.9;
-    transform: scale(1.03);
+    box-shadow: inset 0 1px 0 rgba(230, 181, 102, 0.42), 0 12px 30px rgba(200, 138, 59, 0.16);
   }
 }
 
-.goal-aura-glow {
-  animation: goalAuraPulse 3s ease-in-out infinite;
+.hud-card-live {
+  transition:
+    transform 160ms cubic-bezier(0.2, 0, 0, 1),
+    border-color 160ms ease-out,
+    background-color 160ms ease-out,
+    box-shadow 180ms ease-out;
 }
 
-/* Custom Art Deco Range Slider */
+.hud-card-live:hover {
+  border-color: #E6B566;
+  transform: translateY(-1px);
+  box-shadow:
+    inset 0 1px 0 rgba(230, 181, 102, 0.4),
+    0 12px 28px rgba(8, 23, 17, 0.85);
+}
+
+.hud-card-live:active {
+  transform: translateY(1px) scale(0.985);
+}
+
+.stitch-bar-fill {
+  transition: width 360ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* Custom Stitch Bronze Range Slider */
 input[type="range"].deco-slider {
   -webkit-appearance: none;
   appearance: none;
-  background: rgba(15, 23, 42, 0.9);
+  background: #0B2017;
   height: 8px;
-  border-radius: 4px;
-  border: 1px solid rgba(212, 175, 55, 0.35);
+  border-radius: 9999px;
+  border: 1px solid #5C4018;
 }
 
 input[type="range"].deco-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 22px;
-  height: 22px;
-  border-radius: 4px;
-  background: linear-gradient(180deg, #f5d77f 0%, #d4af37 100%);
-  border: 1px solid #fff3c4;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.6);
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  background: linear-gradient(180deg, #E6B566 0%, #C88A3B 100%);
+  border: 1px solid #F4EFE6;
+  box-shadow: 0 2px 6px rgba(8, 23, 17, 0.65);
   cursor: pointer;
 }
 
 input[type="range"].deco-slider::-moz-range-thumb {
-  width: 22px;
-  height: 22px;
-  border-radius: 4px;
-  background: linear-gradient(180deg, #f5d77f 0%, #d4af37 100%);
-  border: 1px solid #fff3c4;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.6);
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  background: linear-gradient(180deg, #E6B566 0%, #C88A3B 100%);
+  border: 1px solid #F4EFE6;
+  box-shadow: 0 2px 6px rgba(8, 23, 17, 0.65);
   cursor: pointer;
 }
 
-/* Subtle custom scrollbar */
+/* Stitch Emerald-Bronze Scrollbar */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
 }
 ::-webkit-scrollbar-track {
   background: #081711;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(200, 138, 59, 0.55);
-  border-radius: 3px;
+  background: #C88A3B;
+  border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(230, 181, 102, 0.8);
+  background: #E6B566;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .holo-ring-spin,
-  .goal-aura-glow,
-  .animate-xp-float {
+  .animate-xp-float,
+  .stitch-surface-enter {
     animation: none !important;
+  }
+  .hud-card-live,
+  .stitch-bar-fill,
+  .btn-3d-gold,
+  .btn-3d-navy,
+  .btn-3d-surface,
+  .btn-3d-emerald {
+    transition: none !important;
+    transform: none !important;
   }
 }
 
-/* YouTube Recording Mode (high contrast, enlarged typography, reduced noise for 16:9 & 9:16 screen capture) */
+/* YouTube Recording Mode */
 .recording-mode .deco-panel {
-  background: #081711;
-  border-color: rgba(230, 181, 102, 0.75);
-  box-shadow: 0 0 0 1px rgba(200, 138, 59, 0.3);
-  backdrop-filter: none;
+  background: #0E291E;
+  border-color: rgba(230, 181, 102, 0.8);
+  box-shadow: 0 0 0 1px rgba(200, 138, 59, 0.35);
 }
 
 .recording-mode .recording-hide {
@@ -268,7 +339,7 @@ input[type="range"].deco-slider::-moz-range-thumb {
 }
 
 .recording-mode .recording-enlarge {
-  font-size: 1.08rem;
+  font-size: 1.06rem;
   line-height: 1.45;
 }
 
@@ -285,9 +356,9 @@ input[type="range"].deco-slider::-moz-range-thumb {
   box-sizing: border-box;
   color: #1f1f1f;
   cursor: pointer;
-  font-family: "Roboto", var(--font-sans), Arial, sans-serif;
+  font-family: "Manrope", Arial, sans-serif;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 600;
   height: 40px;
   letter-spacing: 0.25px;
   outline: none;
@@ -323,7 +394,7 @@ input[type="range"].deco-slider::-moz-range-thumb {
 
 .gsi-material-button .gsi-material-button-contents {
   flex-grow: 1;
-  font-weight: 500;
+  font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
   vertical-align: top;
@@ -359,5 +430,3 @@ input[type="range"].deco-slider::-moz-range-thumb {
   background-color: #303030;
   opacity: 0.08;
 }
-
-

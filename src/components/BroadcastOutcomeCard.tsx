@@ -105,7 +105,7 @@ export const BroadcastOutcomeCard: React.FC<BroadcastOutcomeCardProps> = ({
       ? 'border-rose-500/75 bg-rose-950/35'
       : isRecovery
         ? 'border-emerald-400/70 bg-emerald-950/30'
-        : 'border-[#f5d77f]/75 bg-[#070c19]';
+        : 'border-[#C88A3B] bg-[#0E291E]';
 
   return (
     <section
@@ -115,16 +115,16 @@ export const BroadcastOutcomeCard: React.FC<BroadcastOutcomeCardProps> = ({
       }`}
     >
       {/* Card Header */}
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-800/90">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#5C4018]">
         <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider">
           {isRelapse ? (
             <AlertTriangle className="w-4 h-4 text-rose-400" />
           ) : isRecovery ? (
             <ShieldCheck className="w-4 h-4 text-emerald-400" />
           ) : (
-            <Clapperboard className="w-4 h-4 text-[#f5d77f]" />
+            <Clapperboard className="w-4 h-4 text-[#E6B566]" />
           )}
-          <span className={isRelapse ? 'text-rose-300' : isRecovery ? 'text-emerald-300' : 'text-[#f5d77f]'}>
+          <span className={isRelapse ? 'text-rose-300' : isRecovery ? 'text-emerald-300' : 'text-[#E6B566]'}>
             Для кадра · Итог · {card.timestamp}
           </span>
         </div>
@@ -135,8 +135,8 @@ export const BroadcastOutcomeCard: React.FC<BroadcastOutcomeCardProps> = ({
             onClick={() => setVertical916((v) => !v)}
             className={`min-h-[32px] px-2.5 rounded-md border text-[11px] font-medium flex items-center gap-1 ${
               vertical916
-                ? 'bg-[#d4af37] text-[#060a14] border-[#f5d77f] font-bold'
-                : 'bg-[#060a14] text-slate-300 border-slate-700 hover:border-slate-500'
+                ? 'bg-[#C88A3B] text-[#081711] border-[#E6B566] font-bold'
+                : 'bg-[#0B2017] text-[#CFE2D7] border-[#5C4018] hover:border-[#C88A3B]'
             }`}
             title="Переключить компактный формат 9:16 для Shorts"
           >
@@ -146,7 +146,7 @@ export const BroadcastOutcomeCard: React.FC<BroadcastOutcomeCardProps> = ({
           <button
             type="button"
             onClick={onDismiss}
-            className="min-w-[32px] min-h-[32px] rounded-md bg-[#060a14] border border-slate-700 text-slate-300 hover:text-white flex items-center justify-center"
+            className="min-w-[32px] min-h-[32px] rounded-md bg-[#0B2017] border border-[#5C4018] text-[#CFE2D7] hover:text-[#F4EFE6] hover:border-[#C88A3B] flex items-center justify-center"
             aria-label="Скрыть карточку результата"
           >
             <X className="w-4 h-4" />
@@ -157,17 +157,17 @@ export const BroadcastOutcomeCard: React.FC<BroadcastOutcomeCardProps> = ({
       {/* Main High-Contrast Result Metrics */}
       <div className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="space-y-1.5 min-w-0">
-          <h3 className="font-display text-2xl sm:text-3xl font-bold text-white leading-tight">
+          <h3 className="font-display text-2xl sm:text-3xl font-bold text-[#F4EFE6] leading-tight">
             {card.title}
           </h3>
-          <div className="text-xs sm:text-sm font-mono text-slate-200">{card.factSummary}</div>
-          <div className="rounded-lg bg-[#04070f] border border-slate-800 px-3 py-2 text-xs sm:text-sm text-slate-100 leading-relaxed space-y-1">
+          <div className="text-xs sm:text-sm font-mono text-[#CFE2D7]">{card.factSummary}</div>
+          <div className="rounded-lg bg-[#0B2017] border border-[#5C4018] px-3 py-2 text-xs sm:text-sm text-[#F4EFE6] leading-relaxed space-y-1">
             <div>
-              <span className="text-[#d4af37] font-semibold">Факт: </span>
+              <span className="text-[#E6B566] font-semibold">Факт: </span>
               {card.proofText}
             </div>
             {card.proofTierLabel && (
-              <div className="text-[11px] font-mono text-sky-300">
+              <div className="text-[11px] font-mono text-[#E6B566]">
                 Уровень доказательства: {card.proofTierLabel}
               </div>
             )}
@@ -181,7 +181,7 @@ export const BroadcastOutcomeCard: React.FC<BroadcastOutcomeCardProps> = ({
                   href={link}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-sky-950/60 border border-sky-500/45 text-xs text-sky-200 hover:border-sky-300 hover:text-white transition-colors max-w-full"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#143528] border border-[#C88A3B]/60 text-xs text-[#E6B566] hover:border-[#E6B566] hover:text-[#F4EFE6] transition-colors max-w-full"
                 >
                   <ExternalLink className="w-3.5 h-3.5 shrink-0" />
                   <span className="truncate">Артефакт: {formatArtifactLabel(link)}</span>
@@ -198,14 +198,14 @@ export const BroadcastOutcomeCard: React.FC<BroadcastOutcomeCardProps> = ({
         </div>
 
         {/* Big Broadcast Number */}
-        <div className="shrink-0 rounded-xl bg-[#04070f] border border-[#d4af37]/50 px-4 py-3 text-center font-mono tabular-nums min-w-[148px]">
+        <div className="shrink-0 rounded-xl bg-[#0B2017] border border-[#C88A3B]/60 px-4 py-3 text-center font-mono tabular-nums min-w-[148px]">
           {isRelapse ? (
             <>
               <div className="text-[11px] uppercase text-rose-300 font-sans font-semibold">
                 Статус контура
               </div>
               <div className="text-2xl sm:text-3xl font-extrabold text-rose-400">0.75×</div>
-              <div className="text-[11px] text-slate-300">XP и Хроника целы</div>
+              <div className="text-[11px] text-[#CFE2D7]">XP и Хроника целы</div>
             </>
           ) : isNegativeQuick ? (
             <>
@@ -213,12 +213,12 @@ export const BroadcastOutcomeCard: React.FC<BroadcastOutcomeCardProps> = ({
                 Вредная привычка
               </div>
               <div className="text-2xl sm:text-3xl font-extrabold text-rose-400">0 XP</div>
-              <div className="text-[11px] text-slate-300">Без наград · честный учёт</div>
+              <div className="text-[11px] text-[#CFE2D7]">Без наград · честный учёт</div>
             </>
           ) : (
             <>
-              <div className="text-[11px] uppercase text-slate-400 font-sans">Зачислено</div>
-              <div className="text-3xl sm:text-4xl font-extrabold text-[#f5d77f]">
+              <div className="text-[11px] uppercase text-[#CFE2D7]/80 font-sans">Зачислено</div>
+              <div className="text-3xl sm:text-4xl font-extrabold text-[#E6B566]">
                 +{card.xpDelta} XP
               </div>
               {card.multiplierText && (
@@ -232,7 +232,7 @@ export const BroadcastOutcomeCard: React.FC<BroadcastOutcomeCardProps> = ({
       {(statEntries.length > 0 || resourceParts.length > 0) && (
         <div className="pb-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs sm:text-sm font-mono font-bold tabular-nums">
           {statEntries.map(([k, v]) => (
-            <span key={k} className={v > 0 ? 'text-sky-300' : 'text-rose-300'}>
+            <span key={k} className={v > 0 ? 'text-[#E6B566]' : 'text-rose-300'}>
               {STAT_META[k].short} {v > 0 ? '+' : ''}
               {v.toFixed(2)}
             </span>
@@ -246,14 +246,14 @@ export const BroadcastOutcomeCard: React.FC<BroadcastOutcomeCardProps> = ({
       )}
 
       {card.formulaText && (
-        <div className="pb-3 font-mono text-[11px] text-slate-400 leading-snug break-words">
+        <div className="pb-3 font-mono text-[11px] text-[#CFE2D7]/80 leading-snug break-words">
           {card.formulaText}
         </div>
       )}
 
       {/* Before → After Montage Comparison Strip */}
-      <div className="pt-3 border-t border-slate-800/90 space-y-2">
-        <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+      <div className="pt-3 border-t border-[#5C4018] space-y-2">
+        <div className="text-[11px] font-semibold uppercase tracking-wider text-[#CFE2D7]/80">
           Было (Точка А · 24.11) → Стало сейчас (для монтажа «Усатый.ЖиФ»)
         </div>
         <div
@@ -264,13 +264,13 @@ export const BroadcastOutcomeCard: React.FC<BroadcastOutcomeCardProps> = ({
           {comparisons.map((row) => (
             <div
               key={row.label}
-              className="rounded-lg bg-[#04070f] border border-slate-800 px-2.5 py-2 space-y-0.5"
+              className="rounded-lg bg-[#0B2017] border border-[#5C4018] px-2.5 py-2 space-y-0.5"
             >
-              <div className="text-[10px] font-sans text-slate-400 truncate">{row.label}</div>
+              <div className="text-[10px] font-sans text-[#CFE2D7]/75 truncate">{row.label}</div>
               <div className="flex items-center gap-1 text-xs font-bold">
-                <span className="text-slate-400">{row.before}</span>
-                <ArrowRight className="w-3 h-3 text-[#d4af37] shrink-0" />
-                <span className="text-[#f5d77f] truncate">{row.after}</span>
+                <span className="text-[#CFE2D7]/75">{row.before}</span>
+                <ArrowRight className="w-3 h-3 text-[#C88A3B] shrink-0" />
+                <span className="text-[#E6B566] truncate">{row.after}</span>
               </div>
             </div>
           ))}

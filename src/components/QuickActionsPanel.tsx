@@ -216,15 +216,15 @@ export const QuickActionsPanel: React.FC<QuickActionsPanelProps> = ({
   const isNegative = preview.polarity === 'negative';
 
   return (
-    <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-4 border-[#d4af37]/40">
+    <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-4 border-[#C88A3B]/40">
       {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
-          <h3 className="font-display text-xl font-bold text-[#f5d77f] flex items-center gap-2">
-            <Zap className="w-5 h-5 text-[#d4af37] shrink-0" />
+          <h3 className="font-display text-xl font-bold text-[#E6B566] flex items-center gap-2">
+            <Zap className="w-5 h-5 text-[#C88A3B] shrink-0" />
             <span>Быстрые действия и факты (авто-классификатор)</span>
           </h3>
-          <p className="text-xs text-slate-400 mt-0.5">
+          <p className="text-xs text-[#CFE2D7]/75 mt-0.5">
             {QUICK_ACTION_CATALOG.length} типовых действий + «Своё действие» · автоматический разбор + / −, статов, ресурсов, серий и анти-накрутки
           </p>
         </div>
@@ -233,8 +233,8 @@ export const QuickActionsPanel: React.FC<QuickActionsPanelProps> = ({
           onClick={handleSwitchToCustom}
           className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 border transition-colors ${
             isCustomMode
-              ? 'bg-[#d4af37] text-[#060a14] border-[#f5d77f]'
-              : 'bg-[#060a14]/80 text-[#f5d77f] border-[#d4af37]/45 hover:border-[#f5d77f]'
+              ? 'bg-[#C88A3B] text-[#0B2017] border-[#E6B566]'
+              : 'bg-[#0B2017]/80 text-[#E6B566] border-[#C88A3B]/45 hover:border-[#E6B566]'
           }`}
         >
           <PenLine className="w-3.5 h-3.5" />
@@ -273,10 +273,10 @@ export const QuickActionsPanel: React.FC<QuickActionsPanelProps> = ({
                 active
                   ? isNegTab
                     ? 'bg-rose-600/85 border-rose-400 text-white'
-                    : 'bg-[#d4af37]/20 border-[#f5d77f] text-[#f5d77f]'
+                    : 'bg-[#C88A3B]/20 border-[#E6B566] text-[#E6B566]'
                   : isNegTab
                     ? 'bg-rose-950/30 border-rose-500/35 text-rose-200 hover:border-rose-400/70'
-                    : 'bg-[#060a14]/75 border-slate-800 text-slate-300 hover:border-slate-600'
+                    : 'bg-[#0B2017]/75 border-[#5C4018] text-[#CFE2D7] hover:border-[#C88A3B]'
               }`}
             >
               {tab.label}
@@ -290,13 +290,13 @@ export const QuickActionsPanel: React.FC<QuickActionsPanelProps> = ({
         <div className="space-y-2.5">
           {/* Quick filter input */}
           <div className="relative">
-            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Search className="w-3.5 h-3.5 text-[#CFE2D7]/60 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Найти действие (постель, посуда, сон, английский, курение, видео...)"
-              className="w-full min-h-[38px] rounded-lg bg-[#060a14]/90 border border-slate-700/90 pl-8 pr-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
+              className="w-full min-h-[38px] rounded-lg bg-[#0B2017]/90 border border-[#5C4018] pl-8 pr-3 text-xs text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#C88A3B]"
               aria-label="Поиск по каталогу быстрых действий"
             />
           </div>
@@ -319,16 +319,16 @@ export const QuickActionsPanel: React.FC<QuickActionsPanelProps> = ({
                     isSelected
                       ? isNeg
                         ? 'bg-rose-950/55 border-rose-400 ring-1 ring-rose-400/50'
-                        : 'bg-[#d4af37]/15 border-[#f5d77f] ring-1 ring-[#f5d77f]/40'
+                        : 'bg-[#C88A3B]/15 border-[#E6B566] ring-1 ring-[#E6B566]/40'
                       : isNeg
                         ? 'bg-rose-950/20 border-rose-500/30 hover:border-rose-400/60'
-                        : 'bg-[#060a14]/75 border-slate-800 hover:border-[#d4af37]/50'
+                        : 'bg-[#0B2017]/75 border-[#5C4018] hover:border-[#C88A3B]/50'
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <span
                       className={`text-xs font-semibold leading-snug ${
-                        isNeg ? 'text-rose-200' : 'text-slate-100'
+                        isNeg ? 'text-rose-200' : 'text-[#F4EFE6]'
                       }`}
                     >
                       {isNeg ? '− ' : '+ '}
@@ -344,14 +344,14 @@ export const QuickActionsPanel: React.FC<QuickActionsPanelProps> = ({
                       {isNeg ? '0 XP' : `~${preset.baseXp} XP`}
                     </span>
                   </div>
-                  <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-slate-400">
+                  <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-[#CFE2D7]/75">
                     <span>{preset.shortHint}</span>
                     <span className="font-mono tabular-nums flex items-center gap-1.5">
                       {!isNeg && streakInfo && streakInfo.count >= 2 && (
                         <span className="text-amber-300">🔥{streakInfo.count}д</span>
                       )}
                       {countToday > 0 && (
-                        <span className={isNeg ? 'text-rose-300' : 'text-sky-300'}>
+                        <span className={isNeg ? 'text-rose-300' : 'text-[#E6B566]'}>
                           сегодня ×{countToday}
                         </span>
                       )}
@@ -361,7 +361,7 @@ export const QuickActionsPanel: React.FC<QuickActionsPanelProps> = ({
               );
             })}
             {filteredPresets.length === 0 && (
-              <div className="sm:col-span-2 rounded-lg bg-[#060a14]/70 border border-slate-800 p-3 text-xs text-slate-400 flex flex-wrap items-center justify-between gap-2">
+              <div className="sm:col-span-2 rounded-lg bg-[#0B2017]/70 border border-[#5C4018] p-3 text-xs text-[#CFE2D7]/75 flex flex-wrap items-center justify-between gap-2">
                 <span>В каталоге нет точного совпадения — запишите как «Своё действие».</span>
                 <button
                   type="button"
@@ -379,7 +379,7 @@ export const QuickActionsPanel: React.FC<QuickActionsPanelProps> = ({
         </div>
       ) : (
         <div className="space-y-1.5">
-          <label className="text-xs font-semibold text-[#f5d77f]">
+          <label className="text-xs font-semibold text-[#E6B566]">
             Своё действие / факт (произвольный текст — классификатор разберёт автоматически)
           </label>
           <input
@@ -390,7 +390,7 @@ export const QuickActionsPanel: React.FC<QuickActionsPanelProps> = ({
               setLastLoggedBanner(null);
             }}
             placeholder="Напр.: Помыл посуду и убрал стол / Сделал 20 мин английского / Залип в ленту на 40 мин..."
-            className="w-full min-h-[42px] rounded-lg bg-[#060a14]/95 border border-[#d4af37]/50 px-3 text-xs sm:text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#f5d77f]"
+            className="w-full min-h-[42px] rounded-lg bg-[#0B2017]/95 border border-[#C88A3B]/50 px-3 text-xs sm:text-sm text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#E6B566]"
             aria-label="Своё быстрое действие"
           />
         </div>
@@ -402,7 +402,7 @@ export const QuickActionsPanel: React.FC<QuickActionsPanelProps> = ({
         className={`rounded-xl border p-3.5 space-y-3 ${
           isNegative
             ? 'bg-rose-950/25 border-rose-500/45'
-            : 'bg-[#060a14]/85 border-[#d4af37]/35'
+            : 'bg-[#0B2017]/85 border-[#C88A3B]/35'
         }`}
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -428,10 +428,10 @@ export const QuickActionsPanel: React.FC<QuickActionsPanelProps> = ({
         </div>
 
         {/* Auto-classifier reason + manual override controls */}
-        <div className="rounded-lg bg-[#0f172a]/85 border border-slate-800 p-2.5 space-y-2">
+        <div className="rounded-lg bg-[#143528]/85 border border-[#5C4018] p-2.5 space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
-            <span className="text-slate-300 flex items-center gap-1.5">
-              <Info className="w-3.5 h-3.5 text-[#d4af37] shrink-0" />
+            <span className="text-[#CFE2D7] flex items-center gap-1.5">
+              <Info className="w-3.5 h-3.5 text-[#C88A3B] shrink-0" />
               <span>{preview.classificationReason}</span>
             </span>
             {manualOverride && (
@@ -451,14 +451,14 @@ export const QuickActionsPanel: React.FC<QuickActionsPanelProps> = ({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             {/* Manual Sign Override */}
-            <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-[#060a14] border border-slate-800">
+            <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-[#0B2017] border border-[#5C4018]">
               <button
                 type="button"
                 onClick={() => setOverridePolarity('positive')}
                 className={`min-h-[34px] rounded-md text-[11px] font-semibold transition-colors ${
                   !isNegative
                     ? 'bg-emerald-600/85 text-white'
-                    : 'text-slate-400 hover:text-slate-200'
+                    : 'text-[#CFE2D7]/75 hover:text-[#F4EFE6]'
                 }`}
               >
                 + Полезное
@@ -469,7 +469,7 @@ export const QuickActionsPanel: React.FC<QuickActionsPanelProps> = ({
                 className={`min-h-[34px] rounded-md text-[11px] font-semibold transition-colors ${
                   isNegative
                     ? 'bg-rose-600 text-white'
-                    : 'text-slate-400 hover:text-rose-200'
+                    : 'text-[#CFE2D7]/75 hover:text-rose-200'
                 }`}
               >
                 − Привычка / срыв
@@ -489,7 +489,7 @@ export const QuickActionsPanel: React.FC<QuickActionsPanelProps> = ({
                   setOverridePolarity('positive');
                 }
               }}
-              className="w-full min-h-[36px] rounded-lg bg-[#060a14] border border-slate-700 px-2.5 text-xs text-slate-100 focus:outline-none focus:border-[#d4af37]"
+              className="w-full min-h-[36px] rounded-lg bg-[#0B2017] border border-[#5C4018] px-2.5 text-xs text-[#F4EFE6] focus:outline-none focus:border-[#C88A3B]"
               aria-label="Домен / категория быстрого действия"
             >
               {QUICK_ACTION_DOMAIN_LIST.map((d) => (
@@ -512,13 +512,13 @@ export const QuickActionsPanel: React.FC<QuickActionsPanelProps> = ({
                 ? 'Комментарий / триггер (опционально): почему произошло и сколько времени/денег ушло'
                 : 'Уточнение факта (опционально): сколько минут, что именно сделано или снято'
             }
-            className="w-full min-h-[38px] rounded-lg bg-[#0f172a]/90 border border-slate-700 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
+            className="w-full min-h-[38px] rounded-lg bg-[#143528]/90 border border-[#5C4018] px-3 text-xs text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#C88A3B]"
             aria-label="Уточнение факта к быстрому действию"
           />
           {!isNegative && (
             <div className="space-y-1">
               <div className="relative">
-                <Link2 className="w-3.5 h-3.5 text-sky-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Link2 className="w-3.5 h-3.5 text-[#E6B566] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="url"
                   value={artifactUrlInput}
@@ -527,7 +527,7 @@ export const QuickActionsPanel: React.FC<QuickActionsPanelProps> = ({
                     setArtifactUrlError(null);
                   }}
                   placeholder="Ссылка-артефакт (опционально): https://github.com/... или документ"
-                  className="w-full min-h-[36px] rounded-lg bg-[#0f172a]/80 border border-slate-700/90 pl-8 pr-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
+                  className="w-full min-h-[36px] rounded-lg bg-[#143528]/80 border border-[#5C4018] pl-8 pr-3 text-xs text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#E6B566]"
                   aria-label="Ссылка-артефакт к быстрому действию"
                 />
               </div>
@@ -539,9 +539,9 @@ export const QuickActionsPanel: React.FC<QuickActionsPanelProps> = ({
         </div>
 
         {/* Transparent Causal Preview (No Magic!) */}
-        <div className="rounded-lg bg-[#04070f] border border-slate-800/90 p-3 space-y-2 text-xs">
+        <div className="rounded-lg bg-[#081711] border border-[#5C4018] p-3 space-y-2 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[11px] font-semibold text-slate-300">
+            <span className="text-[11px] font-semibold text-[#CFE2D7]">
               Прозрачный расчёт влияния (единый движок):
             </span>
             <span
@@ -549,7 +549,7 @@ export const QuickActionsPanel: React.FC<QuickActionsPanelProps> = ({
                 isNegative
                   ? 'text-rose-300'
                   : preview.xpDelta > 0
-                    ? 'text-[#f5d77f]'
+                    ? 'text-[#E6B566]'
                     : 'text-amber-300'
               }`}
             >
@@ -563,7 +563,7 @@ export const QuickActionsPanel: React.FC<QuickActionsPanelProps> = ({
             {statEntries.map(([k, val]) => (
               <span
                 key={k}
-                className={val > 0 ? 'text-sky-300 font-semibold' : 'text-rose-300 font-semibold'}
+                className={val > 0 ? 'text-[#E6B566] font-semibold' : 'text-rose-300 font-semibold'}
               >
                 {STAT_META[k].short} {val > 0 ? '+' : ''}
                 {val.toFixed(2)}
@@ -576,10 +576,10 @@ export const QuickActionsPanel: React.FC<QuickActionsPanelProps> = ({
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-300">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#CFE2D7]">
             {!isNegative && (
               <span className="flex items-center gap-1 text-amber-200">
-                <Flame className="w-3.5 h-3.5 text-[#d4af37] shrink-0" />
+                <Flame className="w-3.5 h-3.5 text-[#C88A3B] shrink-0" />
                 <span>
                   Серия действия: {preview.actionStreak} дн.
                   {preview.actionStreakBonusMult > 1
@@ -588,7 +588,7 @@ export const QuickActionsPanel: React.FC<QuickActionsPanelProps> = ({
                 </span>
               </span>
             )}
-            <span className={preview.repeatTodayCount > 1 ? 'text-amber-300' : 'text-slate-400'}>
+            <span className={preview.repeatTodayCount > 1 ? 'text-amber-300' : 'text-[#CFE2D7]/75'}>
               {isNegative
                 ? `Фиксация за сегодня: #${preview.repeatTodayCount}`
                 : preview.repeatTodayCount > 1
@@ -605,14 +605,14 @@ export const QuickActionsPanel: React.FC<QuickActionsPanelProps> = ({
             {preview.buffDebuffLabel}
           </div>
 
-          <div className="font-mono text-[10px] text-slate-400 leading-relaxed pt-1.5 border-t border-slate-800/80 break-words">
+          <div className="font-mono text-[10px] text-[#CFE2D7]/75 leading-relaxed pt-1.5 border-t border-[#5C4018] break-words">
             {preview.causalFormula}
           </div>
         </div>
 
         {/* Submit row */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div className="text-[11px] text-slate-400">
+          <div className="text-[11px] text-[#CFE2D7]/75">
             {!canSubmit
               ? 'Введите название действия (минимум 2 символа).'
               : isNegative
@@ -659,9 +659,9 @@ export const QuickActionsPanel: React.FC<QuickActionsPanelProps> = ({
 
       {/* Recent Quick Actions Log (transparent causal cards) */}
       {recentQuickActions.length > 0 && (
-        <div className="space-y-2 pt-1 border-t border-slate-800/80">
-          <div className="flex items-center justify-between text-[11px] text-slate-400">
-            <span className="font-semibold text-slate-300">
+        <div className="space-y-2 pt-1 border-t border-[#5C4018]">
+          <div className="flex items-center justify-between text-[11px] text-[#CFE2D7]/75">
+            <span className="font-semibold text-[#CFE2D7]">
               Последние быстрые действия ({state.quickActionLog?.length ?? 0})
             </span>
             <span>Полная история сохраняется в Хронике</span>
@@ -680,25 +680,25 @@ export const QuickActionsPanel: React.FC<QuickActionsPanelProps> = ({
                   className={`rounded-lg px-3 py-2 text-xs border space-y-1 ${
                     neg
                       ? 'bg-rose-950/25 border-rose-500/35'
-                      : 'bg-[#060a14]/75 border-slate-800'
+                      : 'bg-[#0B2017]/75 border-[#5C4018]'
                   }`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
-                    <div className="flex items-center gap-1.5 text-slate-400">
+                    <div className="flex items-center gap-1.5 text-[#CFE2D7]/75">
                       <span>{rec.timestamp}</span>
                       <span>·</span>
-                      <span className={neg ? 'text-rose-300 font-sans font-semibold' : 'text-[#f5d77f] font-sans font-semibold'}>
+                      <span className={neg ? 'text-rose-300 font-sans font-semibold' : 'text-[#E6B566] font-sans font-semibold'}>
                         {rec.domainLabel} ({neg ? '−' : '+'})
                       </span>
                     </div>
-                    <span className={neg ? 'text-rose-300 font-bold' : 'text-[#f5d77f] font-bold'}>
+                    <span className={neg ? 'text-rose-300 font-bold' : 'text-[#E6B566] font-bold'}>
                       {neg ? '0 XP' : `+${rec.xpDelta} XP`}
                     </span>
                   </div>
 
-                  <div className="font-semibold text-slate-100">
+                  <div className="font-semibold text-[#F4EFE6]">
                     {rec.title}
-                    {rec.note ? <span className="font-normal text-slate-300"> — {rec.note}</span> : null}
+                    {rec.note ? <span className="font-normal text-[#CFE2D7]"> — {rec.note}</span> : null}
                   </div>
 
                   {rec.artifactUrl && (
@@ -707,7 +707,7 @@ export const QuickActionsPanel: React.FC<QuickActionsPanelProps> = ({
                         href={rec.artifactUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-950/60 border border-sky-500/40 text-[10px] text-sky-200 hover:border-sky-300 hover:text-white transition-colors max-w-full"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#143528] border border-[#C88A3B]/55 text-[10px] text-[#E6B566] hover:border-[#E6B566] hover:text-white transition-colors max-w-full"
                       >
                         <ExternalLink className="w-2.5 h-2.5 shrink-0" />
                         <span className="truncate">{formatArtifactLabel(rec.artifactUrl)}</span>
@@ -717,7 +717,7 @@ export const QuickActionsPanel: React.FC<QuickActionsPanelProps> = ({
 
                   <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 font-mono text-[10px] tabular-nums">
                     {recStats.map((s) => (
-                      <span key={s} className={neg ? 'text-rose-300' : 'text-sky-300'}>
+                      <span key={s} className={neg ? 'text-rose-300' : 'text-[#E6B566]'}>
                         {s}
                       </span>
                     ))}
@@ -726,7 +726,7 @@ export const QuickActionsPanel: React.FC<QuickActionsPanelProps> = ({
                     )}
                   </div>
 
-                  <div className="font-mono text-[10px] text-slate-400 leading-snug break-words">
+                  <div className="font-mono text-[10px] text-[#CFE2D7]/75 leading-snug break-words">
                     {rec.causalFormula}
                   </div>
                 </div>

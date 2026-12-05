@@ -13,10 +13,10 @@ export const XpParticles: React.FC<XpParticlesProps> = ({ particles }) => {
       {particles.map((p) => {
         const toneClasses =
           p.tone === 'emerald'
-            ? 'text-emerald-300 drop-shadow-[0_2px_10px_rgba(16,185,129,0.75)]'
+            ? 'text-[#34D399] drop-shadow-[0_2px_10px_rgba(52,211,153,0.75)]'
             : p.tone === 'sky'
-              ? 'text-sky-300 drop-shadow-[0_2px_10px_rgba(56,189,248,0.75)]'
-              : 'text-[#f5d77f] drop-shadow-[0_2px_12px_rgba(212,175,55,0.85)]';
+              ? 'text-[#F4EFE6] drop-shadow-[0_2px_10px_rgba(230,181,102,0.65)]'
+              : 'text-[#E6B566] drop-shadow-[0_2px_12px_rgba(200,138,59,0.85)]';
 
         return (
           <div
@@ -26,7 +26,7 @@ export const XpParticles: React.FC<XpParticlesProps> = ({ particles }) => {
           >
             <div className="text-base sm:text-lg tracking-tight whitespace-nowrap">{p.text}</div>
             {p.subtext && (
-              <div className="text-[11px] font-sans font-semibold text-slate-100/95 whitespace-nowrap">
+              <div className="text-[11px] font-sans font-semibold text-[#F4EFE6]/95 whitespace-nowrap">
                 {p.subtext}
               </div>
             )}

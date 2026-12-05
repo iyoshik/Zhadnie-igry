@@ -607,11 +607,11 @@ export function computeAvatarEngineTelemetry(state: PlayerState): AvatarEngineTe
       : cascade.contourMode === 'plan_b_blackout'
         ? 'ring-1 ring-amber-400/55'
         : cascade.contourMode === 'sleep_deprived'
-          ? 'ring-1 ring-sky-400/50'
+          ? 'ring-1 ring-[#B85A1E]/70'
           : cascade.isStabilizing
             ? 'ring-1 ring-amber-300/45'
             : levelInfo.gateBlocked
-              ? 'ring-1 ring-[#f5d77f]/50'
+              ? 'ring-1 ring-[#E6B566]/60'
               : '';
 
   const badgeToneClass =
@@ -620,7 +620,7 @@ export function computeAvatarEngineTelemetry(state: PlayerState): AvatarEngineTe
       : cascade.contourMode === 'plan_b_blackout'
         ? 'bg-amber-950/60 border-amber-500/50 text-amber-200'
         : cascade.contourMode === 'sleep_deprived'
-          ? 'bg-sky-950/60 border-sky-500/50 text-sky-200'
+          ? 'bg-[#B85A1E]/25 border-[#B85A1E] text-[#F4EFE6]'
           : cascade.isStabilizing
             ? 'bg-amber-950/45 border-amber-400/45 text-amber-100'
             : 'bg-emerald-950/50 border-emerald-500/45 text-emerald-200';
