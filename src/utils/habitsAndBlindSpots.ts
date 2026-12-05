@@ -11,8 +11,8 @@ import type {
   TabId,
   TaskImportance,
 } from '../types/rpg';
-import { resolveBookStatus } from './engine';
-import { DAILY_PILLARS, getLocalDateKey } from './pillarsCalendar';
+import { evaluateSystemCascade, resolveBookStatus } from './engine';
+import { DAILY_PILLARS, extractEventDateKey, getLocalDateKey } from './pillarsCalendar';
 
 // ---------- Branch Metadata ----------
 
@@ -253,6 +253,16 @@ export const HABIT_SYNERGY_COMBOS: HabitSynergyCombo[] = [
     bonusSummary: '+65 XP · Дисц +0.6 · Стойк +0.6 · Сила +0.4 · +8 HP / +8 Дух',
   },
   {
+    id: 'combo_body_under_pressure',
+    name: 'Тело под давлением',
+    subtitle: 'Утренний блок тела + белок/вода + режим сна строят сухую массу и тонус даже в жёстком графике',
+    habitIds: ['hab_morning_body', 'hab_protein_water', 'hab_sleep_regime'],
+    bonusXp: 70,
+    bonusStats: { strength: 0.7, endurance: 0.5, resilience: 0.5 },
+    bonusResources: { hp: 10, spirit: 6 },
+    bonusSummary: '+70 XP · Сила +0.7 · Вын +0.5 · Стойк +0.5 · +10 HP / +6 Дух',
+  },
+  {
     id: 'combo_builder_on_camera',
     name: 'Строитель в кадре',
     subtitle: 'AI-разработка + текстовые касания + честный кадр «Усатый ЖИФ» работают как одна воронка',
@@ -272,7 +282,30 @@ export const HABIT_SYNERGY_COMBOS: HabitSynergyCombo[] = [
     bonusResources: { mana: 10, spirit: 6 },
     bonusSummary: '+65 XP · Фок +0.6 · Инт +0.5 · Стойк +0.5 · +10 Mana / +6 Дух',
   },
+  {
+    id: 'combo_antifragile_core',
+    name: 'Антихрупкое ядро',
+    subtitle: 'Сон + чистый вечер + 45 мин AI/кода удерживают базовую продуктивность даже при усталости',
+    habitIds: ['hab_sleep_regime', 'hab_clean_evening', 'hab_ai_deep_work'],
+    bonusXp: 75,
+    bonusStats: { discipline: 0.6, focus: 0.6, mastery: 0.5 },
+    bonusResources: { hp: 6, mana: 8, spirit: 6 },
+    bonusSummary: '+75 XP · Дисц +0.6 · Фок +0.6 · Маст +0.5 · +6 HP / +8 Mana / +6 Дух',
+  },
 ];
+
+export function getOrderedSynergyCombos(priorityOrder?: string[]): HabitSynergyCombo[] {
+  if (!Array.isArray(priorityOrder) || priorityOrder.length === 0) {
+    return [...HABIT_SYNERGY_COMBOS];
+  }
+  const rankMap = new Map<string, number>();
+  priorityOrder.forEach((id, idx) => rankMap.set(id, idx));
+  return [...HABIT_SYNERGY_COMBOS].sort((a, b) => {
+    const ra = rankMap.has(a.id) ? rankMap.get(a.id)! : 999;
+    const rb = rankMap.has(b.id) ? rankMap.get(b.id)! : 999;
+    return ra - rb;
+  });
+}
 
 // ---------- Date & Streak Math for 21-Day (3×7) Cycles ----------
 
@@ -421,8 +454,219 @@ export function computeHabitCycleMetrics(
   };
 }
 
+export type EvidenceRankTier = 'tier_1' | 'tier_2' | 'tier_3';
+
+export interface EvidenceTierEvaluation {
+  tier: EvidenceRankTier;
+  label: string;
+  multiplier: number;
+  detail: string;
+}
+
+export interface Rolling7dQuotaItem {
+  id: 'code_ai' | 'workouts_body' | 'outreach_sales';
+  label: string;
+  activeDays7d: number;
+  targetDays7d: number;
+  totalActions7d: number;
+  passed: boolean;
+  windowLabel: string;
+  antiBurstNote?: string;
+}
+
+export function getRolling7DayDateSet(todayKey: string = getLocalDateKey()): Set<string> {
+  const dates = new Set<string>();
+  for (let offset = 0; offset < 7; offset += 1) {
+    dates.add(shiftDateKey(todayKey, -offset));
+  }
+  return dates;
+}
+
+/**
+ * Rolling 7-day window quotas (anti-Sunday-burst):
+ * Counts unique active calendar days within [today-6d .. today] so weekly quotas
+ * reflect true rhythm rather than a single-day burst.
+ */
+export function evaluateRolling7dQuotas(
+  state: PlayerState,
+  todayKey: string = getLocalDateKey()
+): Rolling7dQuotaItem[] {
+  const windowDates = getRolling7DayDateSet(todayKey);
+  const startKey = shiftDateKey(todayKey, -6);
+  const windowLabel = `${startKey.slice(5)} → ${todayKey.slice(5)}`;
+  const reversedIds = new Set<string>();
+  for (const ev of state.eventLog ?? []) {
+    if (ev?.reversesEventId) reversedIds.add(ev.reversesEventId);
+  }
+
+  const codeDays = new Set<string>();
+  let codeActions = 0;
+  const bodyDays = new Set<string>();
+  let bodyActions = 0;
+  const outreachDays = new Set<string>();
+  let outreachActions = 0;
+
+  // Habits check-ins within rolling 7d
+  for (const h of state.habits ?? []) {
+    if (h.status === 'archived') continue;
+    for (const dk of normalizeUniqueSortedDates(h.completedDates)) {
+      if (!windowDates.has(dk)) continue;
+      if (h.id === 'hab_ai_deep_work' || h.id === 'hab_demo_artifact') {
+        codeDays.add(dk);
+        codeActions += 1;
+      } else if (h.id === 'hab_morning_body') {
+        bodyDays.add(dk);
+        bodyActions += 1;
+      } else if (h.id === 'hab_outreach_3') {
+        outreachDays.add(dk);
+        outreachActions += 1;
+      }
+    }
+  }
+
+  // Workouts within rolling 7d
+  for (const ws of state.workoutHistory ?? []) {
+    if (ws?.isoDate && windowDates.has(ws.isoDate)) {
+      bodyDays.add(ws.isoDate);
+      bodyActions += 1;
+    }
+  }
+
+  // Verified non-reversed EventLog entries within rolling 7d
+  for (const ev of state.eventLog ?? []) {
+    if (!ev || ev.isReversal || reversedIds.has(ev.id)) continue;
+    const dk = ev.isoDate || extractEventDateKey(ev);
+    if (!dk || !windowDates.has(dk)) continue;
+    const txt = `${ev.title ?? ''} ${ev.detail ?? ''}`.toLowerCase();
+
+    if (
+      txt.includes('код') ||
+      txt.includes('ai') ||
+      txt.includes('мини-демо') ||
+      txt.includes('вайбкодинг') ||
+      txt.includes('github') ||
+      txt.includes('навык профессии')
+    ) {
+      codeDays.add(dk);
+      codeActions += 1;
+    }
+    if (
+      txt.includes('тренировк') ||
+      txt.includes('ходьба') ||
+      txt.includes('подтяг') ||
+      txt.includes('отжим') ||
+      txt.includes('присед') ||
+      txt.includes('тело')
+    ) {
+      bodyDays.add(dk);
+      bodyActions += 1;
+    }
+    if (
+      ev.type === 'finance' ||
+      txt.includes('касани') ||
+      txt.includes('отклик') ||
+      txt.includes('оффер') ||
+      txt.includes('долг')
+    ) {
+      outreachDays.add(dk);
+      outreachActions += 1;
+    }
+  }
+
+  const makeItem = (
+    id: Rolling7dQuotaItem['id'],
+    label: string,
+    days: Set<string>,
+    actions: number,
+    targetDays7d: number
+  ): Rolling7dQuotaItem => {
+    const activeDays7d = days.size;
+    const passed = activeDays7d >= targetDays7d;
+    const antiBurstNote =
+      !passed && actions >= targetDays7d && activeDays7d < targetDays7d
+        ? `Засчитано ${actions} действий, но только в ${activeDays7d} дн. — нужен ритм по разным дням окна 7д.`
+        : undefined;
+    return {
+      id,
+      label,
+      activeDays7d,
+      targetDays7d,
+      totalActions7d: actions,
+      passed,
+      windowLabel,
+      antiBurstNote,
+    };
+  };
+
+  return [
+    makeItem('code_ai', 'Код / AI-работа', codeDays, codeActions, 5),
+    makeItem('workouts_body', 'Тренировки / Тело', bodyDays, bodyActions, 4),
+    makeItem('outreach_sales', 'Касания / Финансы', outreachDays, outreachActions, 4),
+  ];
+}
+
+export function evaluateEvidenceTier7d(
+  state: PlayerState,
+  todayKey: string = getLocalDateKey()
+): EvidenceTierEvaluation {
+  const windowDates = getRolling7DayDateSet(todayKey);
+  const reversedIds = new Set<string>();
+  for (const ev of state.eventLog ?? []) {
+    if (ev?.reversesEventId) reversedIds.add(ev.reversesEventId);
+  }
+
+  let artifacts7d = 0;
+  for (const art of state.goalArtifacts ?? []) {
+    if (art?.dateKey && windowDates.has(art.dateKey) && art.url?.trim()) {
+      artifacts7d += 1;
+    }
+  }
+
+  let proofEvents7d = 0;
+  for (const ev of state.eventLog ?? []) {
+    if (!ev || ev.isReversal || reversedIds.has(ev.id)) continue;
+    const dk = ev.isoDate || extractEventDateKey(ev);
+    if (!dk || !windowDates.has(dk)) continue;
+    if (
+      ev.artifactUrl?.trim() ||
+      ev.proofTier === 'link_artifact' ||
+      ev.proofTier === 'video_voice_verified' ||
+      ev.proofTier === 'photo_screen'
+    ) {
+      artifacts7d += 1;
+    }
+    if ((ev.xpDelta ?? 0) > 0 && typeof ev.proofText === 'string' && ev.proofText.trim().length >= 12) {
+      proofEvents7d += 1;
+    }
+  }
+
+  if (artifacts7d >= 1) {
+    return {
+      tier: 'tier_3',
+      label: 'Tier 3 · Улика-артефакт (URL)',
+      multiplier: 1.35,
+      detail: `Подтверждено внешних артефактов за 7д: ${artifacts7d} → масштаб ×1.35`,
+    };
+  }
+  if (proofEvents7d >= 2) {
+    return {
+      tier: 'tier_2',
+      label: 'Tier 2 · Факты в Хронике',
+      multiplier: 1.15,
+      detail: `Подтверждённых записей с фактом за 7д: ${proofEvents7d} → масштаб ×1.15`,
+    };
+  }
+  return {
+    tier: 'tier_1',
+    label: 'Tier 1 · Базовые отметки',
+    multiplier: 1.0,
+    detail: 'Только базовые отметки (добавьте URL-артефакт за 7д для Tier 3 ×1.35)',
+  };
+}
+
 export interface EvaluatedSynergyCombo {
   combo: HabitSynergyCombo;
+  priorityIndex: number; // 0-based priority order
   activeCount: number;
   requiredCount: number;
   allActive: boolean;
@@ -431,12 +675,26 @@ export interface EvaluatedSynergyCombo {
     title: string;
     isActive: boolean;
     streak: number;
-    weekFilled: number;
+    weekFilled: number; // rolling 7-day unique days (0..7)
     ready7of7: boolean;
+    assignedWeight: 1 | 0.5 | 0; // priority share: 1.0 / 0.5 / 0
+    sharedSetRank: number; // 1 = primary set for this habit, 2 = secondary, 3+ = zero share
   }[];
+  priorityWeightFactor: number; // average weight of habits in this set (0..1)
+  evidenceTier: EvidenceTierEvaluation;
+  contourMultiplier: number;
+  synergyRampFactor: 0 | 0.5 | 1;
+  effectiveScaleMultiplier: number; // 0 if relapseBlocked
+  effectiveBonusXp: number;
+  effectiveBonusStats: Partial<Record<StatKey, number>>;
+  effectiveBonusResources: ResourceDeltas;
+  relapseBlocked: boolean;
+  blockReason?: string;
   readyToClaimWeekKey: string | null;
   alreadyClaimedCurrentWeek: boolean;
 }
+
+const SHARED_HABIT_WEIGHT_BY_RANK = [1, 0.5, 0] as const;
 
 export function evaluateSynergyCombos(
   state: PlayerState,
@@ -446,23 +704,64 @@ export function evaluateSynergyCombos(
   const habitById = new Map(habits.map((h) => [h.id, h]));
   const templateById = new Map(HABIT_CATALOG.map((t) => [t.id, t]));
   const claims = state.habitComboClaims ?? {};
+  const orderedCombos = getOrderedSynergyCombos(state.habitComboPriorityOrder);
+  const windowDates = getRolling7DayDateSet(todayKey);
 
-  return HABIT_SYNERGY_COMBOS.map((combo) => {
+  const cascade = evaluateSystemCascade(state);
+  const evidenceTier = evaluateEvidenceTier7d(state, todayKey);
+  const contourMultiplier = Number(
+    (
+      cascade.sleepMult *
+      cascade.effectiveMoraleMult *
+      cascade.effectiveStreakMult *
+      cascade.relapseMult
+    ).toFixed(2)
+  );
+
+  // Relapse lock & smooth recovery ramp:
+  // 0% while 3-step Recovery Quest is open -> 50% stabilization (<3 clean days) -> 100% full contour
+  const synergyRampFactor: 0 | 0.5 | 1 = cascade.synergyRampFactor;
+  const relapseBlocked = synergyRampFactor === 0;
+  const blockReason = relapseBlocked
+    ? cascade.synergyBlockReason ??
+      'Бонусы сетов отключены (0%): закройте все 3 шага Квеста возврата.'
+    : undefined;
+
+  // Track how many higher-priority active sets have already claimed each shared habit
+  const habitAllocationCount = new Map<string, number>();
+
+  return orderedCombos.map((combo, priorityIndex) => {
     const habitsStatus = combo.habitIds.map((hid) => {
       const existing = habitById.get(hid);
       const tpl = templateById.get(hid);
       const isActive = Boolean(existing && existing.status === 'active');
+      const sortedDates = existing ? normalizeUniqueSortedDates(existing.completedDates) : [];
+      const rolling7dDays = sortedDates.filter((dk) => windowDates.has(dk)).length;
       const metrics = existing ? computeHabitCycleMetrics(existing, todayKey) : null;
       const streak = metrics?.currentStreak ?? 0;
-      const weekFilled = metrics?.currentWeekFilled ?? 0;
-      const ready7of7 = Boolean(isActive && metrics && (metrics.currentStreak >= 7 || metrics.currentWeekFilled >= 7));
+
+      // Priority weight distribution (1.0 / 0.5 / 0) for active habits across overlapping sets
+      let sharedSetRank = 1;
+      let assignedWeight: 1 | 0.5 | 0 = 1;
+      if (isActive) {
+        const priorAllocations = habitAllocationCount.get(hid) ?? 0;
+        sharedSetRank = priorAllocations + 1;
+        assignedWeight = SHARED_HABIT_WEIGHT_BY_RANK[Math.min(2, priorAllocations)];
+        habitAllocationCount.set(hid, priorAllocations + 1);
+      }
+
+      // Rolling 7-day calendar check prevents Sunday-burst bypassing
+      const ready7of7 = Boolean(isActive && rolling7dDays >= 7);
+
       return {
         habitId: hid,
         title: existing?.title ?? tpl?.title ?? hid,
         isActive,
         streak,
-        weekFilled,
+        weekFilled: rolling7dDays,
         ready7of7,
+        assignedWeight,
+        sharedSetRank,
       };
     });
 
@@ -470,7 +769,49 @@ export function evaluateSynergyCombos(
     const allActive = activeCount === combo.habitIds.length;
     const allReady7 = allActive && habitsStatus.every((h) => h.ready7of7);
 
-    // Cycle week key based on minimum completed 7-day block across the combo
+    const totalWeight = habitsStatus.reduce((sum, h) => sum + (h.isActive ? h.assignedWeight : 1), 0);
+    const priorityWeightFactor = Number((totalWeight / combo.habitIds.length).toFixed(2));
+
+    const rawScale = relapseBlocked
+      ? 0
+      : Number(
+          (
+            contourMultiplier *
+            priorityWeightFactor *
+            evidenceTier.multiplier *
+            synergyRampFactor
+          ).toFixed(2)
+        );
+    const effectiveScaleMultiplier = relapseBlocked ? 0 : Math.min(2.0, Math.max(0, rawScale));
+
+    const effectiveBonusXp =
+      relapseBlocked || priorityWeightFactor <= 0
+        ? 0
+        : Math.max(1, Math.round(combo.bonusXp * effectiveScaleMultiplier));
+
+    const effectiveBonusStats: Partial<Record<StatKey, number>> = {};
+    if (!relapseBlocked && priorityWeightFactor > 0) {
+      for (const [k, v] of Object.entries(combo.bonusStats) as [StatKey, number][]) {
+        if (typeof v === 'number' && v !== 0) {
+          effectiveBonusStats[k] = Number((v * effectiveScaleMultiplier).toFixed(2));
+        }
+      }
+    }
+
+    const effectiveBonusResources: ResourceDeltas = {};
+    if (!relapseBlocked && priorityWeightFactor > 0) {
+      if (combo.bonusResources.hp) {
+        effectiveBonusResources.hp = Math.max(1, Math.round(combo.bonusResources.hp * effectiveScaleMultiplier));
+      }
+      if (combo.bonusResources.mana) {
+        effectiveBonusResources.mana = Math.max(1, Math.round(combo.bonusResources.mana * effectiveScaleMultiplier));
+      }
+      if (combo.bonusResources.spirit) {
+        effectiveBonusResources.spirit = Math.max(1, Math.round(combo.bonusResources.spirit * effectiveScaleMultiplier));
+      }
+    }
+
+    // Rolling 7-day cycle block key (prevents claiming twice for the same 7-day window)
     const minWeekBlock = allReady7
       ? Math.max(
           1,
@@ -489,11 +830,29 @@ export function evaluateSynergyCombos(
 
     return {
       combo,
+      priorityIndex,
       activeCount,
       requiredCount: combo.habitIds.length,
       allActive,
       habitsStatus,
-      readyToClaimWeekKey: allReady7 && weekKey && !alreadyClaimedCurrentWeek ? weekKey : null,
+      priorityWeightFactor,
+      evidenceTier,
+      contourMultiplier,
+      synergyRampFactor,
+      effectiveScaleMultiplier,
+      effectiveBonusXp,
+      effectiveBonusStats,
+      effectiveBonusResources,
+      relapseBlocked,
+      blockReason,
+      readyToClaimWeekKey:
+        !relapseBlocked &&
+        priorityWeightFactor > 0 &&
+        allReady7 &&
+        weekKey &&
+        !alreadyClaimedCurrentWeek
+          ? weekKey
+          : null,
       alreadyClaimedCurrentWeek,
     };
   });

@@ -120,11 +120,13 @@ export const QuickActionsPanel: React.FC<QuickActionsPanelProps> = ({
     () =>
       evaluateQuickActionOutcome(state, {
         title: effectiveTitle || 'Действие',
+        note: factNote.trim() || undefined,
+        artifactUrl: artifactUrlInput.trim() || undefined,
         classification,
         manualOverride,
         todayDateKey: todayKey,
       }),
-    [state, effectiveTitle, classification, manualOverride, todayKey]
+    [state, effectiveTitle, factNote, artifactUrlInput, classification, manualOverride, todayKey]
   );
 
   const canSubmit = effectiveTitle.length >= 2;

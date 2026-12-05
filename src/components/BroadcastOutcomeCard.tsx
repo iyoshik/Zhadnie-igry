@@ -26,7 +26,7 @@ export const BroadcastOutcomeCard: React.FC<BroadcastOutcomeCardProps> = ({
 }) => {
   const [vertical916, setVertical916] = useState(false);
 
-  const levelInfo = getLevelInfo(state.totalXp);
+  const levelInfo = getLevelInfo(state.totalXp, state);
   const remainingDebt = state.finance.debts.reduce((s, d) => s + d.remaining, 0);
 
   // Global Point A → Current Before/After montage metrics
@@ -161,9 +161,16 @@ export const BroadcastOutcomeCard: React.FC<BroadcastOutcomeCardProps> = ({
             {card.title}
           </h3>
           <div className="text-xs sm:text-sm font-mono text-slate-200">{card.factSummary}</div>
-          <div className="rounded-lg bg-[#04070f] border border-slate-800 px-3 py-2 text-xs sm:text-sm text-slate-100 leading-relaxed">
-            <span className="text-[#d4af37] font-semibold">Факт: </span>
-            {card.proofText}
+          <div className="rounded-lg bg-[#04070f] border border-slate-800 px-3 py-2 text-xs sm:text-sm text-slate-100 leading-relaxed space-y-1">
+            <div>
+              <span className="text-[#d4af37] font-semibold">Факт: </span>
+              {card.proofText}
+            </div>
+            {card.proofTierLabel && (
+              <div className="text-[11px] font-mono text-sky-300">
+                Уровень доказательства: {card.proofTierLabel}
+              </div>
+            )}
           </div>
           {(() => {
             const link = card.artifactUrl ?? extractArtifactUrlFromText(card.proofText);

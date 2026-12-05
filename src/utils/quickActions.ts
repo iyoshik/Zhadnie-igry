@@ -1,6 +1,7 @@
 import type {
   ActionCategory,
   PlayerState,
+  ProofTierId,
   QuickActionDomain,
   QuickActionPolarity,
   ResourceDeltas,
@@ -8,7 +9,6 @@ import type {
 } from '../types/rpg';
 import {
   calculateActionScore,
-  getAntiFarmMultiplier,
   getRelapseMultiplier,
   getSleepMultiplier,
   getStreakMultiplier,
@@ -884,19 +884,25 @@ export interface QuickActionEvaluation {
   repeatTodayCount: number;
   antiFarmMultiplier: number;
   effectiveDifficultyC: number;
+  proofTier?: ProofTierId;
+  proofTierLabel?: string;
+  proofTierMult?: number;
+  semanticActionTag?: string;
   causalFormula: string;
   shortEffectSummary: string;
 }
 
 /**
  * Unified causal evaluator for Quick Actions.
- * Uses the exact same engine multipliers (Sleep, Morale, Global Streak, Relapse, Anti-Farm)
- * plus per-action streak and per-action daily anti-farm, and strictly 0 XP for negative habits.
+ * Uses the exact same engine multipliers (Sleep, Morale, Global Streak, Relapse, Cascade,
+ * Proof-of-Action Tier, and EventLog-backed Cross-Screen Anti-Farm) and strictly 0 XP for negative habits.
  */
 export function evaluateQuickActionOutcome(
   state: PlayerState,
   input: {
     title: string;
+    note?: string;
+    artifactUrl?: string;
     classification: QuickActionClassification;
     manualOverride: boolean;
     todayDateKey?: string;
@@ -994,24 +1000,28 @@ export function evaluateQuickActionOutcome(
       ? Number(Math.min(1.15, 1 + (nextActionStreak - 1) * 0.05).toFixed(2))
       : 1.0;
 
-  // Per-action anti-farm using the engine's exact 0.65^(n-1) curve
-  const actionAntiFarmMult = getAntiFarmMultiplier(prevRepeatsToday);
-
-  // Unified engine breakdown (sleep, morale, global streak, category anti-farm, relapse debuff)
+  // Unified engine breakdown (sleep, morale, global streak, cross-screen EventLog anti-farm, cascade, relapse ramp, Proof Tier)
   const engineScore = calculateActionScore(
     state,
     classification.baseXp,
     classification.category,
-    classification.difficultyC
+    classification.difficultyC,
+    {
+      title: input.title.trim(),
+      proofText: input.note?.trim() || input.title.trim(),
+      artifactUrl: input.artifactUrl,
+      extraActionRepeatsToday: prevRepeatsToday,
+    }
   );
 
-  // Combine engine score with per-action anti-farm and habit streak transparently
-  const combinedAntiFarm = Number((engineScore.antiFarmMult * actionAntiFarmMult).toFixed(3));
-  const rawFinalXp = engineScore.finalXp * actionAntiFarmMult * actionStreakBonusMult;
-  const finalXp = prevRepeatsToday >= 4 ? 0 : Math.max(1, Math.round(rawFinalXp));
+  // Combine unified engine score with modest per-action multi-day streak bonus
+  const combinedAntiFarm = engineScore.antiFarmMult;
+  const hardZero = engineScore.hardCappedToZero || prevRepeatsToday >= 4;
+  const rawFinalXp = engineScore.finalXp * actionStreakBonusMult;
+  const finalXp = hardZero ? 0 : Math.max(1, Math.round(rawFinalXp));
 
   // Distribute stat deltas across domain-specific statWeights so e.g. «Застелил постель» genuinely boosts ДИС/ФОК
-  const statPool = finalXp / 45;
+  const statPool = (finalXp / 45) * engineScore.statGrowthMult;
   const statDeltas: Partial<Record<StatKey, number>> = {};
   const weights =
     Object.keys(classification.statWeights).length > 0
@@ -1027,12 +1037,12 @@ export function evaluateQuickActionOutcome(
     }
   }
 
-  // Resources scale down with per-action anti-farm so tapping «Выпил воды» 10 times doesn't farm infinite HP
+  // Resources scale down with cross-screen anti-farm so tapping «Выпил воды» 10 times across screens doesn't farm infinite HP
   const scaleResource = (val?: number): number | undefined => {
     if (typeof val !== 'number' || val === 0) return undefined;
     if (val < 0) return Math.round(val);
-    if (prevRepeatsToday >= 4) return 0;
-    const scaled = Math.round(val * actionAntiFarmMult);
+    if (hardZero) return 0;
+    const scaled = Math.round(val * combinedAntiFarm);
     return scaled > 0 ? scaled : undefined;
   };
 
@@ -1050,17 +1060,14 @@ export function evaluateQuickActionOutcome(
   const resStr = formatResourceDeltasSummary(resourceDeltas);
   const effectParts = [`+${finalXp} XP`, statsStr, resStr].filter(Boolean);
 
-  const antiFarmNote =
-    prevRepeatsToday >= 4
-      ? `Анти-накрутка: лимит повторов за день (#${nextRepeatNumber} → 0 XP)`
-      : `Анти-накрутка: повтор #${nextRepeatNumber} (${actionAntiFarmMult.toFixed(2)}×, кат. ${engineScore.antiFarmMult.toFixed(2)}×)`;
+  const antiFarmNote = engineScore.antiFarmSummary;
 
   const streakNote =
     nextActionStreak >= 2
       ? `Серия действия ${nextActionStreak} дн. (${actionStreakBonusMult.toFixed(2)}×) · Общ. серия ${streakMult.toFixed(2)}×`
       : `Серия действия 1 дн. · Общ. серия ${streakMult.toFixed(2)}×`;
 
-  const causalFormula = `${classification.matchedRule} | База ${classification.baseXp} × C ${classification.difficultyC.toFixed(2)}× × Сон ${sleepMult.toFixed(2)}× × Срыв ${relapseMult.toFixed(2)}× | ${streakNote} | ${antiFarmNote} → ${effectParts.join(' · ')}`;
+  const causalFormula = `${classification.matchedRule} | База ${classification.baseXp} × C ${classification.difficultyC.toFixed(2)}× × Сон ${sleepMult.toFixed(2)}× × Срыв ${relapseMult.toFixed(2)}× × ${engineScore.proofTierLabel} | ${streakNote} | ${antiFarmNote} → ${effectParts.join(' · ')}`;
 
   return {
     title: input.title.trim(),
@@ -1076,14 +1083,18 @@ export function evaluateQuickActionOutcome(
     statDeltas,
     resourceDeltas,
     buffDebuffLabel:
-      prevRepeatsToday >= 4
-        ? 'Анти-накрутка: факт записан в Хронику без дополнительного XP'
+      hardZero
+        ? 'Анти-фарм: факт записан в Хронику без дополнительного XP'
         : classification.buffDebuffLabel,
     actionStreak: nextActionStreak,
     actionStreakBonusMult,
     repeatTodayCount: nextRepeatNumber,
     antiFarmMultiplier: combinedAntiFarm,
     effectiveDifficultyC: classification.difficultyC,
+    proofTier: engineScore.proofTier,
+    proofTierLabel: engineScore.proofTierLabel,
+    proofTierMult: engineScore.proofTierMult,
+    semanticActionTag: engineScore.semanticActionTag,
     causalFormula,
     shortEffectSummary: effectParts.join(' · '),
   };

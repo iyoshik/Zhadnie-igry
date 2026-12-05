@@ -49,11 +49,10 @@ import {
 import type { AvatarMode, AvatarViewMode, PlayerState, StatKey, TabId } from '../types/rpg';
 import {
   computeEffectiveStats,
+  evaluateSystemCascade,
   getLevelInfo,
-  getMoraleMultiplier,
   getRelapseMultiplier,
   getSleepMultiplier,
-  getStreakMultiplier,
   STAT_META,
 } from '../utils/engine';
 import { compressImageFile, sanitizePhotoForStorage } from '../utils/imageCompress';
@@ -772,7 +771,7 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
 
   const handleCopyDailyPlanReport = async () => {
     soundEngine.playClick();
-    const levelNow = getLevelInfo(state.totalXp).level;
+    const levelNow = getLevelInfo(state.totalXp, state).level;
     const reportText = buildDailyPlanReportText({
       dateKey: pillarsDateKey,
       completedMap: completedPillars,
@@ -1111,10 +1110,11 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
     }
   };
 
-  const levelInfo = getLevelInfo(state.totalXp);
+  const levelInfo = getLevelInfo(state.totalXp, state);
+  const systemCascade = evaluateSystemCascade(state);
   const sleepInfo = getSleepMultiplier(state.owner.sleepHours);
-  const moraleMult = getMoraleMultiplier(state.moraleBoostActive);
-  const streakMult = getStreakMultiplier(state.streakDays);
+  const moraleMult = systemCascade.effectiveMoraleMult;
+  const streakMult = systemCascade.effectiveStreakMult;
   const relapseInfo = getRelapseMultiplier(state.relapseControl);
   const effective = computeEffectiveStats(state);
 
@@ -1313,39 +1313,16 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
       : []),
   ];
 
-  const hpDisplay = state.goalPreviewStr75
-    ? 96
-    : Math.min(100, Math.max(25, Math.round(state.resources.hp + (state.owner.sleepHours - 6.0) * 6)));
-  const manaDisplay = state.goalPreviewStr75
-    ? 92
-    : Math.min(
-        100,
-        Math.max(
-          15,
-          Math.round(
-            state.resources.mana +
-              (state.owner.sleepHours - 6.0) * 8 -
-              (relapseInfo.isDebuff ? 12 : 0)
-          )
-        )
-      );
-  const spiritDisplay = state.goalPreviewStr75
-    ? 98
-    : Math.min(
-        100,
-        Math.max(
-          20,
-          (state.moraleBoostActive ? state.resources.spirit : state.resources.spirit - 18) -
-            (relapseInfo.isDebuff ? 12 : 0)
-        )
-      );
+  const hpDisplay = state.goalPreviewStr75 ? 96 : systemCascade.effectiveHp;
+  const manaDisplay = state.goalPreviewStr75 ? 92 : systemCascade.effectiveMana;
+  const spiritDisplay = state.goalPreviewStr75 ? 98 : systemCascade.effectiveSpirit;
 
   const combinedMult =
     (state.lastAutoDifficulty?.c && state.lastAutoDifficulty.c > 0 ? state.lastAutoDifficulty.c : 1.0) *
-    sleepInfo.multiplier *
-    moraleMult *
-    streakMult *
-    relapseInfo.multiplier;
+    systemCascade.sleepMult *
+    systemCascade.effectiveMoraleMult *
+    systemCascade.effectiveStreakMult *
+    systemCascade.relapseMult;
 
   const realityComparisons = [
     {
@@ -2870,10 +2847,44 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
               <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 tabular-nums">
                 <span>Всего XP: {state.totalXp}</span>
                 <span>
-                  До Ур. {levelInfo.level + 1}: −
-                  {Math.max(0, levelInfo.xpForNextLevel - levelInfo.currentLevelXp)} XP
+                  {levelInfo.gateBlocked
+                    ? `Ворота Ур.${levelInfo.level + 1} · запас +${levelInfo.overflowXp} XP`
+                    : `До Ур. ${levelInfo.level + 1}: −${Math.max(0, levelInfo.xpForNextLevel - levelInfo.currentLevelXp)} XP`}
                 </span>
               </div>
+              {levelInfo.nextLevelGate && (
+                <div
+                  className={`mt-1.5 rounded-md border px-2 py-1.5 text-[10px] space-y-1 ${
+                    levelInfo.gateBlocked
+                      ? 'bg-amber-950/45 border-amber-500/55 text-amber-100'
+                      : 'bg-[#04070f]/80 border-slate-800 text-slate-300'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1 font-semibold">
+                    <span className={levelInfo.gateBlocked ? 'text-amber-300' : 'text-[#f5d77f]'}>
+                      {levelInfo.gateBlocked
+                        ? `Ворота Ур. ${levelInfo.level + 1} не пройдены (XP копится)`
+                        : `Ворота Ур. ${levelInfo.level + 1}`}
+                    </span>
+                    <span className="font-mono text-[9.5px] text-slate-400">
+                      {levelInfo.nextLevelGate.requirements.filter((r) => r.passed).length}/
+                      {levelInfo.nextLevelGate.requirements.length}
+                    </span>
+                  </div>
+                  <div className="space-y-0.5">
+                    {levelInfo.nextLevelGate.requirements.map((req) => (
+                      <div key={req.id} className="flex items-center justify-between gap-1.5 leading-tight">
+                        <span className={req.passed ? 'text-emerald-300' : 'text-slate-200'}>
+                          {req.passed ? '✓' : '○'} {req.label}
+                        </span>
+                        <span className="font-mono text-[9.5px] text-slate-400 shrink-0">
+                          {req.currentText} / {req.targetText}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -2973,6 +2984,36 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
             barClass="from-amber-600 via-[#d4af37] to-[#f5d77f]"
             textClass="text-[#f5d77f]"
           />
+
+          <div
+            className={`rounded-lg border px-2.5 py-2 text-[10.5px] space-y-1 ${
+              systemCascade.contourMode === 'relapse_lock'
+                ? 'bg-rose-950/35 border-rose-500/45 text-rose-100'
+                : systemCascade.contourMode === 'plan_b_blackout'
+                  ? 'bg-amber-950/35 border-amber-500/45 text-amber-100'
+                  : systemCascade.contourMode === 'sleep_deprived'
+                    ? 'bg-sky-950/35 border-sky-500/40 text-sky-100'
+                    : 'bg-[#060a14]/75 border-slate-800 text-slate-300'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 font-semibold">
+              <span>Контур: {systemCascade.contourLabel}</span>
+              <span className="font-mono text-[10px]">
+                Сеты: {systemCascade.synergyBonusAllowed ? 'активны' : '0% блок'}
+              </span>
+            </div>
+            <div className="text-[10px] opacity-90 leading-snug">{systemCascade.contourSummary}</div>
+            {systemCascade.activePenalties.slice(0, 2).map((p) => (
+              <div key={p} className="text-[9.5px] text-rose-200/90 leading-snug">
+                • {p}
+              </div>
+            ))}
+            {systemCascade.activeBonuses.slice(0, 2).map((b) => (
+              <div key={b} className="text-[9.5px] text-emerald-200/90 leading-snug">
+                + {b}
+              </div>
+            ))}
+          </div>
 
           <div className="deco-divider my-2" />
 

@@ -4,10 +4,15 @@ import type {
   BookItem,
   BookStatus,
   PlayerState,
+  ProofTierId,
+  RelapseRecord,
+  RelapseRecoveryQuestProgress,
   StatKey,
   StatMap,
   StrengthExerciseType,
 } from '../types/rpg';
+import { computeCrossScreenAntiFarm } from './eventLedger';
+import { evaluateProofEvidence, PROOF_TIER_META } from './proofTiers';
 
 export const BOOK_STATUS_META: Record<
   BookStatus,
@@ -309,11 +314,14 @@ export function getAntiFarmMultiplier(repeatCountToday: number): number {
 export function getRelapseMultiplier(relapseControl?: PlayerState['relapseControl']): {
   multiplier: number;
   isDebuff: boolean;
+  isStabilizing: boolean;
+  synergyRampFactor: 0 | 0.5 | 1;
   label: string;
 } {
-  if (relapseControl?.debuffActive) {
+  const hasUnresolved = Boolean(relapseControl?.history?.some((r) => !r.resolved));
+  if (relapseControl?.debuffActive || hasUnresolved) {
     const mult =
-      typeof relapseControl.penaltyMultiplier === 'number' &&
+      typeof relapseControl?.penaltyMultiplier === 'number' &&
       relapseControl.penaltyMultiplier > 0 &&
       relapseControl.penaltyMultiplier < 1
         ? relapseControl.penaltyMultiplier
@@ -321,12 +329,29 @@ export function getRelapseMultiplier(relapseControl?: PlayerState['relapseContro
     return {
       multiplier: mult,
       isDebuff: true,
-      label: `Дебафф срыва (${mult.toFixed(2)}×) — закройте Квест возврата`,
+      isStabilizing: false,
+      synergyRampFactor: 0,
+      label: `Дебафф срыва (${mult.toFixed(2)}×) — закройте 3-шаговый Квест возврата`,
     };
   }
+
+  const hasPastRelapse = Boolean(relapseControl?.history && relapseControl.history.length > 0);
+  const cleanDays = relapseControl?.cleanDaysStreak ?? 0;
+  if (hasPastRelapse && cleanDays < 3) {
+    return {
+      multiplier: 0.92,
+      isDebuff: false,
+      isStabilizing: true,
+      synergyRampFactor: 0.5,
+      label: `Стабилизация после возврата (0.92× · сеты 50% · до 3 чистых дн.: ${cleanDays}/3)`,
+    };
+  }
+
   return {
     multiplier: 1.0,
     isDebuff: false,
+    isStabilizing: false,
+    synergyRampFactor: 1,
     label: 'Чистый контур (1.00×)',
   };
 }
@@ -442,6 +467,395 @@ export function calculateStrengthAutoC(
   };
 }
 
+export type SystemContourMode =
+  | 'normal'
+  | 'sleep_deprived'
+  | 'relapse_lock'
+  | 'plan_b_blackout';
+
+export interface CategoryCascadeEffect {
+  multiplier: number;
+  reason: string;
+  resourceDelta: { hp: number; mana: number; spirit: number };
+  highStrainRestricted: boolean;
+  restrictionHint?: string;
+}
+
+export interface SystemCascadeState {
+  contourMode: SystemContourMode;
+  contourLabel: string;
+  contourSummary: string;
+  effectiveHp: number;
+  effectiveMana: number;
+  effectiveSpirit: number;
+  sleepMult: number;
+  effectiveMoraleMult: number;
+  effectiveStreakMult: number;
+  relapseMult: number;
+  isStabilizing: boolean;
+  synergyRampFactor: 0 | 0.5 | 1;
+  synergyBonusAllowed: boolean;
+  synergyBlockReason?: string;
+  activePenalties: string[];
+  activeBonuses: string[];
+  getCategoryEffect: (category: ActionCategory, difficultyC?: number) => CategoryCascadeEffect;
+}
+
+/**
+ * Cascading state & resource engine:
+ * Links sleep/deprivation, HP / Mana / Spirit, relapses, and Blackout / Plan B
+ * so contour health dynamically changes action efficiency, morale/streak ceilings,
+ * resource spend/recovery, and set bonus availability.
+ */
+export function evaluateSystemCascade(state: PlayerState): SystemCascadeState {
+  const sleepInfo = getSleepMultiplier(state.owner.sleepHours);
+  const relapseInfo = getRelapseMultiplier(state.relapseControl);
+  const isBlackout = Boolean(state.owner.blackoutMode);
+  const isSleepDeprived = state.owner.sleepHours < 6.5;
+  const isSevereDeprivation = state.owner.sleepHours < 6.0;
+
+  // Cascade sleep & relapse into effective operational resources (no dummy variables)
+  const sleepHpShift = isSleepDeprived ? -10 : state.owner.sleepHours >= 8.0 ? 6 : 0;
+  const sleepManaShift = isSevereDeprivation ? -22 : isSleepDeprived ? -15 : state.owner.sleepHours >= 8.0 ? 5 : 0;
+  const relapseManaShift = relapseInfo.isDebuff ? -18 : 0;
+  const relapseSpiritShift = relapseInfo.isDebuff ? -20 : 0;
+  const blackoutManaShift = isBlackout ? -8 : 0;
+
+  const effectiveHp = Math.min(100, Math.max(5, Math.round(state.resources.hp + sleepHpShift)));
+  const manaCap = isSleepDeprived ? 72 : 100;
+  const effectiveMana = Math.min(
+    manaCap,
+    Math.max(5, Math.round(state.resources.mana + sleepManaShift + relapseManaShift + blackoutManaShift))
+  );
+  const effectiveSpirit = Math.min(
+    100,
+    Math.max(5, Math.round(state.resources.spirit + relapseSpiritShift))
+  );
+
+  // Morale & streak cascade ceilings
+  let effectiveMoraleMult = getMoraleMultiplier(state.moraleBoostActive);
+  if (relapseInfo.isDebuff || effectiveSpirit < 35) {
+    effectiveMoraleMult = 1.0;
+  } else if (isSevereDeprivation && effectiveMoraleMult > 1.05) {
+    effectiveMoraleMult = 1.05;
+  }
+
+  let effectiveStreakMult = getStreakMultiplier(state.streakDays);
+  if (relapseInfo.isDebuff) {
+    effectiveStreakMult = 1.0;
+  } else if (effectiveSpirit < 35) {
+    effectiveStreakMult = Math.min(effectiveStreakMult, 1.15);
+  }
+
+  // Relapse lock & smooth recovery ramp for synergy sets:
+  // 0% while 3-step Recovery Quest is open -> 50% during stabilization (<3 clean days) -> 100% full contour
+  const synergyRampFactor: 0 | 0.5 | 1 = relapseInfo.synergyRampFactor;
+  const synergyBonusAllowed = synergyRampFactor > 0;
+  const synergyBlockReason =
+    synergyRampFactor === 0
+      ? 'Бонусы сетов заблокированы (0%): активен срыв / не закрыты все 3 шага Квеста возврата.'
+      : undefined;
+
+  // Contour mode resolution (priority: relapse_lock > plan_b_blackout > sleep_deprived > normal)
+  const contourMode: SystemContourMode = relapseInfo.isDebuff
+    ? 'relapse_lock'
+    : isBlackout
+      ? 'plan_b_blackout'
+      : isSleepDeprived
+        ? 'sleep_deprived'
+        : 'normal';
+
+  const activePenalties: string[] = [];
+  const activeBonuses: string[] = [];
+
+  if (isSleepDeprived) {
+    activePenalties.push(`Недосып ${state.owner.sleepHours.toFixed(1)} ч → потолок Mana ${manaCap}, HP −10`);
+  } else if (state.owner.sleepHours >= 8.0) {
+    activeBonuses.push('Сон 8+ ч → +6 HP / +5 Mana');
+  }
+  if (relapseInfo.isDebuff) {
+    activePenalties.push(`Срыв (${relapseInfo.multiplier.toFixed(2)}×) → мораль/серия 1.00×, сеты 0%, ворота уровней закрыты`);
+  } else if (relapseInfo.isStabilizing) {
+    activePenalties.push(
+      `Стабилизация после возврата (${relapseInfo.multiplier.toFixed(2)}×) → сеты 50% до 3 чистых дн. (${state.relapseControl.cleanDaysStreak}/3)`
+    );
+  }
+  if (isBlackout) {
+    activeBonuses.push('Блэкаут / План Б → автономные действия (тело, дорога, фокус) ×1.12 и +2 Дух');
+    activePenalties.push('Блэкаут → онлайн/экранные задачи ×0.88 и повышенный расход Mana');
+  }
+  if (effectiveHp < 40) {
+    activePenalties.push(`Низкий HP (${effectiveHp}) → тяжёлые силовые ×0.85, приоритет восстановлению`);
+  } else if (effectiveHp >= 75) {
+    activeBonuses.push(`Тонус HP (${effectiveHp}) → силовые/дорога ×1.05`);
+  }
+  if (effectiveMana < 40) {
+    activePenalties.push(`Низкая Mana (${effectiveMana}) → умственные задачи ×0.85, медитация усилена ×1.10`);
+  } else if (effectiveMana >= 75) {
+    activeBonuses.push(`Ясность Mana (${effectiveMana}) → фокус/код/EN ×1.05`);
+  }
+  if (effectiveSpirit < 35) {
+    activePenalties.push(`Низкий Дух (${effectiveSpirit}) → мораль снята, серия ограничена 1.15×`);
+  } else if (effectiveSpirit >= 80) {
+    activeBonuses.push(`Стойкий Дух (${effectiveSpirit}) → все действия ×1.04`);
+  }
+
+  const contourLabel =
+    contourMode === 'relapse_lock'
+      ? 'Откат срыва (нужен возврат)'
+      : contourMode === 'plan_b_blackout'
+        ? 'Блэкаут · План Б'
+        : contourMode === 'sleep_deprived'
+          ? 'Режим недосыпа'
+          : 'Рабочий контур';
+
+  const contourSummary =
+    contourMode === 'relapse_lock'
+      ? 'Закройте все 3 шага Квеста возврата, чтобы перейти в стабилизацию (0.92× / сеты 50%) и вернуть полный контур.'
+      : relapseInfo.isStabilizing
+        ? `Плавный возврат после срыва: множитель 0.92× и сеты 50%. Удержите 3 чистых дня (${state.relapseControl.cleanDaysStreak}/3) для 1.00× и 100% сетов.`
+        : contourMode === 'plan_b_blackout'
+          ? 'Автономные блоки (тело, дорога 3 км, медитация) усилены ×1.12; экранные задачи ослаблены ×0.88.'
+          : contourMode === 'sleep_deprived'
+            ? `Потолок фокуса снижен до ${manaCap} Mana — лучше короткие шаги и восстановление вместо перегруза.`
+            : 'Все контуры открыты: ресурсы, сон и чистая серия работают в полную силу.';
+
+  const getCategoryEffect = (category: ActionCategory, difficultyC = 1.0): CategoryCascadeEffect => {
+    const isBodyAction = category === 'strength_workout' || category === 'road_3km';
+    const isRecoveryAction = category === 'yoga_stretch' || category === 'meditation_thoughts';
+    const isOnlineScreenAction =
+      category === 'sales_finance' || category === 'youtube' || category === 'english';
+
+    let mult = 1.0;
+    const reasons: string[] = [];
+    let highStrainRestricted = false;
+    let restrictionHint: string | undefined;
+
+    // Resource cascade
+    if (isBodyAction) {
+      if (effectiveHp < 40) {
+        mult *= 0.85;
+        reasons.push(`HP ${effectiveHp} (<40) ×0.85`);
+        if (difficultyC >= 1.5) {
+          highStrainRestricted = true;
+          restrictionHint = `Низкий HP (${effectiveHp}): высокая нагрузка (Авто-C ≥1.5×) режется каскадом; лучше восстановление/растяжка.`;
+        }
+      } else if (effectiveHp >= 75) {
+        mult *= 1.05;
+        reasons.push('HP≥75 ×1.05');
+      }
+    } else if (isOnlineScreenAction) {
+      if (effectiveMana < 40) {
+        mult *= 0.85;
+        reasons.push(`Mana ${effectiveMana} (<40) ×0.85`);
+        if (difficultyC >= 1.5) {
+          highStrainRestricted = true;
+          restrictionHint = `Низкая Mana (${effectiveMana}): глубокие сессии перегружают контур; сначала медитация/сон.`;
+        }
+      } else if (effectiveMana >= 75) {
+        mult *= 1.05;
+        reasons.push('Mana≥75 ×1.05');
+      }
+    } else if (isRecoveryAction) {
+      if ((category === 'yoga_stretch' && effectiveHp < 45) || (category === 'meditation_thoughts' && effectiveMana < 45)) {
+        mult *= 1.1;
+        reasons.push('Приоритет восстановления ×1.10');
+      }
+    }
+
+    if (effectiveSpirit >= 80) {
+      mult *= 1.04;
+      reasons.push('Дух≥80 ×1.04');
+    }
+
+    // Blackout / Plan B cascade
+    if (isBlackout) {
+      if (isBodyAction || isRecoveryAction) {
+        mult *= 1.12;
+        reasons.push('План Б (автоном) ×1.12');
+      } else if (isOnlineScreenAction) {
+        mult *= 0.88;
+        reasons.push('Блэкаут (экран) ×0.88');
+      }
+    }
+
+    // Realistic resource deltas (spend on heavy strain, recover on restorative actions)
+    const heavyStrain = difficultyC >= 1.5;
+    let hpDelta = category === 'yoga_stretch' ? 6 : isBodyAction ? (heavyStrain ? -4 : 1) : 0;
+    let manaDelta =
+      category === 'meditation_thoughts'
+        ? 8
+        : isOnlineScreenAction
+          ? heavyStrain
+            ? isBlackout
+              ? -7
+              : -4
+            : isBlackout
+              ? -3
+              : -1
+          : 1;
+    let spiritDelta = isBlackout && (isBodyAction || isRecoveryAction) ? 4 : 2;
+    if (isRecoveryAction && relapseInfo.isDebuff) {
+      spiritDelta += 2;
+    }
+
+    return {
+      multiplier: Number(mult.toFixed(2)),
+      reason: reasons.length > 0 ? reasons.join(' · ') : 'Базовый контур ×1.00',
+      resourceDelta: { hp: hpDelta, mana: manaDelta, spirit: spiritDelta },
+      highStrainRestricted,
+      restrictionHint,
+    };
+  };
+
+  return {
+    contourMode,
+    contourLabel,
+    contourSummary,
+    effectiveHp,
+    effectiveMana,
+    effectiveSpirit,
+    sleepMult: sleepInfo.multiplier,
+    effectiveMoraleMult,
+    effectiveStreakMult,
+    relapseMult: relapseInfo.multiplier,
+    isStabilizing: relapseInfo.isStabilizing,
+    synergyRampFactor,
+    synergyBonusAllowed,
+    synergyBlockReason,
+    activePenalties,
+    activeBonuses,
+    getCategoryEffect,
+  };
+}
+
+export const DEFAULT_RECOVERY_ANCHOR_DAYS = 2;
+
+export function createInitialRecoveryProgress(
+  targetDays = DEFAULT_RECOVERY_ANCHOR_DAYS
+): RelapseRecoveryQuestProgress {
+  return {
+    step1DigitalSilenceSleep: { completed: false },
+    step2RootCausePhysical: { completed: false },
+    step3AnchorStreak: {
+      targetDays,
+      completedDates: [],
+      proofsByDate: {},
+      completed: false,
+    },
+  };
+}
+
+export function normalizeRelapseRecoveryProgress(
+  record?: RelapseRecord | null
+): RelapseRecoveryQuestProgress {
+  const base = createInitialRecoveryProgress();
+  if (!record) return base;
+  if (record.resolved) {
+    return {
+      step1DigitalSilenceSleep: {
+        completed: true,
+        proofText: record.recoveryProgress?.step1DigitalSilenceSleep?.proofText ?? record.recoveryProof,
+        completedAt: record.recoveryProgress?.step1DigitalSilenceSleep?.completedAt ?? record.resolvedAt,
+        isoDate: record.recoveryProgress?.step1DigitalSilenceSleep?.isoDate ?? record.isoDate,
+      },
+      step2RootCausePhysical: {
+        completed: true,
+        proofText: record.recoveryProgress?.step2RootCausePhysical?.proofText ?? record.recoveryProof,
+        completedAt: record.recoveryProgress?.step2RootCausePhysical?.completedAt ?? record.resolvedAt,
+        isoDate: record.recoveryProgress?.step2RootCausePhysical?.isoDate ?? record.isoDate,
+      },
+      step3AnchorStreak: {
+        targetDays: record.recoveryProgress?.step3AnchorStreak?.targetDays ?? DEFAULT_RECOVERY_ANCHOR_DAYS,
+        completedDates: record.recoveryProgress?.step3AnchorStreak?.completedDates ?? [],
+        proofsByDate: record.recoveryProgress?.step3AnchorStreak?.proofsByDate ?? {},
+        completed: true,
+        completedAt: record.recoveryProgress?.step3AnchorStreak?.completedAt ?? record.resolvedAt,
+      },
+    };
+  }
+  const rp = record.recoveryProgress;
+  if (!rp) return base;
+  const targetDays = Math.max(
+    2,
+    Math.round(Number(rp.step3AnchorStreak?.targetDays) || DEFAULT_RECOVERY_ANCHOR_DAYS)
+  );
+  const completedDates = Array.isArray(rp.step3AnchorStreak?.completedDates)
+    ? Array.from(
+        new Set(
+          rp.step3AnchorStreak.completedDates.filter(
+            (d): d is string => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d)
+          )
+        )
+      ).sort()
+    : [];
+  return {
+    step1DigitalSilenceSleep: {
+      completed: Boolean(rp.step1DigitalSilenceSleep?.completed),
+      proofText: rp.step1DigitalSilenceSleep?.proofText,
+      completedAt: rp.step1DigitalSilenceSleep?.completedAt,
+      isoDate: rp.step1DigitalSilenceSleep?.isoDate,
+    },
+    step2RootCausePhysical: {
+      completed: Boolean(rp.step2RootCausePhysical?.completed),
+      proofText: rp.step2RootCausePhysical?.proofText,
+      completedAt: rp.step2RootCausePhysical?.completedAt,
+      isoDate: rp.step2RootCausePhysical?.isoDate,
+    },
+    step3AnchorStreak: {
+      targetDays,
+      completedDates,
+      proofsByDate:
+        rp.step3AnchorStreak?.proofsByDate && typeof rp.step3AnchorStreak.proofsByDate === 'object'
+          ? { ...rp.step3AnchorStreak.proofsByDate }
+          : {},
+      completed: Boolean(rp.step3AnchorStreak?.completed || completedDates.length >= targetDays),
+      completedAt: rp.step3AnchorStreak?.completedAt,
+    },
+  };
+}
+
+export interface RecoveryQuestSummary {
+  completedSteps: number;
+  totalSteps: 3;
+  currentStep: 1 | 2 | 3;
+  anchorDaysDone: number;
+  anchorDaysTarget: number;
+  isComplete: boolean;
+  progress: RelapseRecoveryQuestProgress;
+}
+
+export function getRecoveryQuestProgressSummary(
+  record?: RelapseRecord | null
+): RecoveryQuestSummary {
+  const progress = normalizeRelapseRecoveryProgress(record);
+  const s1 = progress.step1DigitalSilenceSleep.completed;
+  const s2 = progress.step2RootCausePhysical.completed;
+  const s3 = progress.step3AnchorStreak.completed;
+  const completedSteps = (s1 ? 1 : 0) + (s2 ? 1 : 0) + (s3 ? 1 : 0);
+  const currentStep: 1 | 2 | 3 = !s1 ? 1 : !s2 ? 2 : 3;
+  return {
+    completedSteps,
+    totalSteps: 3,
+    currentStep,
+    anchorDaysDone: progress.step3AnchorStreak.completedDates.length,
+    anchorDaysTarget: progress.step3AnchorStreak.targetDays,
+    isComplete: s1 && s2 && s3,
+    progress,
+  };
+}
+
+export interface ActionScoreContext {
+  title?: string;
+  proofText?: string;
+  artifactUrl?: string;
+  hasPhoto?: boolean;
+  hasTimerOrStructuredLog?: boolean;
+  hasVoiceInput?: boolean;
+  proofTierOverride?: ProofTierId;
+  extraActionRepeatsToday?: number;
+}
+
 export interface ActionScoreBreakdown {
   baseXp: number;
   difficultyC: number;
@@ -449,7 +863,19 @@ export interface ActionScoreBreakdown {
   moraleMult: number;
   streakMult: number;
   antiFarmMult: number;
+  antiFarmSummary: string;
+  semanticActionTag: string;
+  hardCappedToZero: boolean;
   relapseMult: number;
+  cascadeMult: number;
+  proofTier: ProofTierId;
+  proofTierLabel: string;
+  proofTierMult: number;
+  statGrowthMult: number;
+  cascadeReason: string;
+  resourceDelta: { hp: number; mana: number; spirit: number };
+  highStrainRestricted: boolean;
+  restrictionHint?: string;
   totalMultiplier: number;
   finalXp: number;
   formulaText: string;
@@ -460,15 +886,60 @@ export function calculateActionScore(
   state: PlayerState,
   baseXp: number,
   category: ActionCategory,
-  autoDifficultyC?: number
+  autoDifficultyC?: number,
+  context?: ActionScoreContext
 ): ActionScoreBreakdown {
   const difficultyC = typeof autoDifficultyC === 'number' ? autoDifficultyC : state.lastAutoDifficulty?.c ?? 1.0;
-  const sleepMult = getSleepMultiplier(state.owner.sleepHours).multiplier;
-  const moraleMult = getMoraleMultiplier(state.moraleBoostActive);
-  const streakMult = getStreakMultiplier(state.streakDays);
-  const repeats = state.todayCategoryCounts[category] ?? 0;
-  const antiFarmMult = getAntiFarmMultiplier(repeats);
-  const relapseMult = getRelapseMultiplier(state.relapseControl).multiplier;
+  const cascade = evaluateSystemCascade(state);
+  const sleepMult = cascade.sleepMult;
+  const moraleMult = cascade.effectiveMoraleMult;
+  const streakMult = cascade.effectiveStreakMult;
+
+  // Unified EventLog-backed cross-screen anti-farm (category + cross-screen semantic repeats + light task fatigue)
+  const crossAntiFarm = computeCrossScreenAntiFarm(state, {
+    category,
+    title: context?.title ?? '',
+    proofText: context?.proofText,
+    difficultyC,
+    extraActionRepeatsToday: context?.extraActionRepeatsToday,
+  });
+  const antiFarmMult = crossAntiFarm.effectiveAntiFarmMult;
+
+  // Unified Proof-of-Action tier weight
+  const hasExplicitProofContext = Boolean(
+    context?.proofTierOverride ||
+      (context?.proofText && context.proofText.trim().length > 0) ||
+      context?.artifactUrl ||
+      context?.hasPhoto ||
+      context?.hasTimerOrStructuredLog ||
+      context?.hasVoiceInput
+  );
+  const proofEval = context?.proofTierOverride
+    ? {
+        tier: context.proofTierOverride,
+        meta: PROOF_TIER_META[context.proofTierOverride],
+      }
+    : hasExplicitProofContext
+      ? evaluateProofEvidence({
+          proofText: context?.proofText,
+          artifactUrl: context?.artifactUrl,
+          hasPhoto: context?.hasPhoto,
+          hasTimerOrStructuredLog: context?.hasTimerOrStructuredLog,
+          hasVoiceInput: context?.hasVoiceInput,
+        })
+      : {
+          tier: 'log_timer' as ProofTierId,
+          meta: PROOF_TIER_META.log_timer,
+        };
+  const proofTier = proofEval.tier;
+  const proofTierMeta = proofEval.meta;
+  const proofTierMult = proofTierMeta.multiplier;
+  const proofTierLabel = `${proofTierMeta.shortCode} ${proofTierMeta.label} (${proofTierMult.toFixed(2)}×)`;
+
+  const relapseMult = cascade.relapseMult;
+  const catEffect = cascade.getCategoryEffect(category, difficultyC);
+  const cascadeMult = catEffect.multiplier;
+  const statGrowthMult = catEffect.highStrainRestricted ? 0.85 : 1.0;
 
   if (difficultyC <= 0 || baseXp <= 0) {
     return {
@@ -478,7 +949,18 @@ export function calculateActionScore(
       moraleMult,
       streakMult,
       antiFarmMult,
+      antiFarmSummary: crossAntiFarm.summaryText,
+      semanticActionTag: crossAntiFarm.semanticTag,
+      hardCappedToZero: false,
       relapseMult,
+      cascadeMult,
+      proofTier,
+      proofTierLabel,
+      proofTierMult,
+      statGrowthMult: 1.0,
+      cascadeReason: catEffect.reason,
+      resourceDelta: { hp: 0, mana: 0, spirit: 0 },
+      highStrainRestricted: false,
       totalMultiplier: 0,
       finalXp: 0,
       formulaText: `База ${baseXp} × Авто-C 0.0× = 0 XP (нужен ненулевой факт)`,
@@ -486,21 +968,35 @@ export function calculateActionScore(
     };
   }
 
-  const totalMultiplier =
-    difficultyC * sleepMult * moraleMult * streakMult * antiFarmMult * relapseMult;
-  const finalXp = Math.max(1, Math.round(baseXp * totalMultiplier));
+  const totalMultiplier = crossAntiFarm.hardCappedToZero
+    ? 0
+    : difficultyC *
+      sleepMult *
+      moraleMult *
+      streakMult *
+      antiFarmMult *
+      relapseMult *
+      cascadeMult *
+      proofTierMult;
+  const finalXp = crossAntiFarm.hardCappedToZero ? 0 : Math.max(1, Math.round(baseXp * totalMultiplier));
 
-  // Convert XP into tangible 1-100 stat progression
-  const statPool = finalXp / 45;
+  // Convert XP into tangible 1-100 stat progression (cascades with highStrainRestricted stat assimilation)
+  const statPool = finalXp > 0 ? (finalXp / 45) * statGrowthMult : 0;
   const weights = CROSS_INFLUENCE[category].weights;
   const statDeltas: Partial<Record<StatKey, number>> = {};
 
-  for (const [key, weight] of Object.entries(weights) as [StatKey, number][]) {
-    statDeltas[key] = Number((statPool * weight).toFixed(2));
+  if (finalXp > 0) {
+    for (const [key, weight] of Object.entries(weights) as [StatKey, number][]) {
+      statDeltas[key] = Number((statPool * weight).toFixed(2));
+    }
   }
 
-  const formulaText =
-    `База ${baseXp} × Авто-C ${difficultyC.toFixed(1)}× × Сон ${sleepMult.toFixed(2)}× × Мораль ${moraleMult.toFixed(2)}× × Серия ${streakMult.toFixed(2)}× × Повтор ${antiFarmMult.toFixed(2)}× × Срыв ${relapseMult.toFixed(2)}× = +${finalXp} XP`;
+  const cascadeSegment = cascadeMult !== 1 ? ` × Контур ${cascadeMult.toFixed(2)}×` : '';
+  const proofSegment = ` × Улика ${proofTierMeta.shortCode} ${proofTierMult.toFixed(2)}×`;
+  const statNote = statGrowthMult < 1 ? ` (усвоение статов ${statGrowthMult.toFixed(2)}×)` : '';
+  const formulaText = crossAntiFarm.hardCappedToZero
+    ? `${crossAntiFarm.summaryText} → 0 XP (факт сохранён в Хронику без накрутки)`
+    : `База ${baseXp} × Авто-C ${difficultyC.toFixed(1)}× × Сон ${sleepMult.toFixed(2)}× × Мораль ${moraleMult.toFixed(2)}× × Серия ${streakMult.toFixed(2)}× × Анти-фарм ${antiFarmMult.toFixed(2)}× × Срыв ${relapseMult.toFixed(2)}×${cascadeSegment}${proofSegment} = +${finalXp} XP${statNote}`;
 
   return {
     baseXp,
@@ -509,7 +1005,19 @@ export function calculateActionScore(
     moraleMult,
     streakMult,
     antiFarmMult,
+    antiFarmSummary: crossAntiFarm.summaryText,
+    semanticActionTag: crossAntiFarm.semanticTag,
+    hardCappedToZero: crossAntiFarm.hardCappedToZero,
     relapseMult,
+    cascadeMult,
+    proofTier,
+    proofTierLabel,
+    proofTierMult,
+    statGrowthMult,
+    cascadeReason: catEffect.reason,
+    resourceDelta: crossAntiFarm.hardCappedToZero ? { hp: 0, mana: 0, spirit: 0 } : catEffect.resourceDelta,
+    highStrainRestricted: catEffect.highStrainRestricted,
+    restrictionHint: crossAntiFarm.hardCappedToZero ? crossAntiFarm.summaryText : catEffect.restrictionHint,
     totalMultiplier: Number(totalMultiplier.toFixed(2)),
     finalXp,
     formulaText,
@@ -517,27 +1025,370 @@ export function calculateActionScore(
   };
 }
 
-export function getLevelInfo(totalXp: number): {
+/**
+ * Nonlinear Lineage-style XP curve: each level increases the step size non-linearly.
+ * L1->2: 250, L2->3: 405, L3->4: 716, L4->5: 1197, L5->6: 1867, L6->7: 2752...
+ */
+export function getXpRequiredForLevel(level: number): number {
+  const safeLevel = Math.max(1, Math.floor(level));
+  if (safeLevel === 1) return 250;
+  const step = safeLevel - 1;
+  return Math.round(250 * Math.pow(1.38, step) + 60 * step * step);
+}
+
+export interface LevelGateRequirement {
+  id: string;
+  label: string;
+  currentText: string;
+  targetText: string;
+  passed: boolean;
+}
+
+export interface LevelGateEvaluation {
+  targetLevel: number;
+  passed: boolean;
+  requirements: LevelGateRequirement[];
+  missingRequirements: LevelGateRequirement[];
+}
+
+function countVerifiedArtifacts(state: PlayerState): number {
+  const urls = new Set<string>();
+  for (const art of state.goalArtifacts ?? []) {
+    if (art?.url?.trim()) urls.add(art.url.trim());
+  }
+  const reversedIds = new Set<string>();
+  for (const ev of state.eventLog ?? []) {
+    if (ev?.reversesEventId) reversedIds.add(ev.reversesEventId);
+  }
+  for (const ev of state.eventLog ?? []) {
+    if (!ev || ev.isReversal || reversedIds.has(ev.id)) continue;
+    if (ev.artifactUrl?.trim()) urls.add(ev.artifactUrl.trim());
+  }
+  return urls.size;
+}
+
+function countConfirmedProofEvents(state: PlayerState): number {
+  const reversedIds = new Set<string>();
+  for (const ev of state.eventLog ?? []) {
+    if (ev?.reversesEventId) reversedIds.add(ev.reversesEventId);
+  }
+  let count = 0;
+  for (const ev of state.eventLog ?? []) {
+    if (!ev || ev.isReversal || reversedIds.has(ev.id)) continue;
+    if ((ev.xpDelta ?? 0) > 0 && typeof ev.proofText === 'string' && ev.proofText.trim().length >= 8) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function countRolling7dActiveHabitDays(state: PlayerState): number {
+  const now = new Date();
+  const windowDates = new Set<string>();
+  for (let offset = 0; offset < 7; offset += 1) {
+    const dt = new Date(now.getFullYear(), now.getMonth(), now.getDate() - offset);
+    const key = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+    windowDates.add(key);
+  }
+  const activeDates = new Set<string>();
+  for (const h of state.habits ?? []) {
+    if (h.status === 'archived') continue;
+    for (const dk of h.completedDates ?? []) {
+      if (windowDates.has(dk)) activeDates.add(dk);
+    }
+  }
+  const reversedIds = new Set<string>();
+  for (const ev of state.eventLog ?? []) {
+    if (ev?.reversesEventId) reversedIds.add(ev.reversesEventId);
+  }
+  for (const ev of state.eventLog ?? []) {
+    if (!ev || ev.isReversal || reversedIds.has(ev.id)) continue;
+    if ((ev.xpDelta ?? 0) > 0 && ev.isoDate && windowDates.has(ev.isoDate)) {
+      activeDates.add(ev.isoDate);
+    }
+  }
+  return activeDates.size;
+}
+
+/**
+ * Evaluates mandatory real-world Level Gates for advancing to `targetLevel`.
+ * XP alone is insufficient if relapse debuff is active, recovery quest is open,
+ * resource/stat thresholds are below floor, or target quotas/artifacts/debts are unmet.
+ */
+export function evaluateLevelGate(
+  targetLevel: number,
+  state: PlayerState
+): LevelGateEvaluation {
+  const requirements: LevelGateRequirement[] = [];
+  const remainingDebt = state.finance.debts.reduce((s, d) => s + Math.max(0, d.remaining), 0);
+  const startDebtTotal = state.finance.debts.reduce((s, d) => s + Math.max(0, d.total), 0) || 1050;
+  const paidDebt = Math.max(0, startDebtTotal - remainingDebt);
+  const closedDebtsCount = state.finance.debts.filter((d) => d.remaining <= 0).length;
+  const cleanDays = state.relapseControl?.cleanDaysStreak ?? 0;
+  const artifactsCount = countVerifiedArtifacts(state);
+  const proofEventsCount = countConfirmedProofEvents(state);
+  const completedBooksCount = state.books.filter((b) => resolveBookStatus(b) === 'completed').length;
+  const claimedSetsCount = Object.keys(state.habitComboClaims ?? {}).length;
+  const rolling7dActiveDays = countRolling7dActiveHabitDays(state);
+
+  const cascade = evaluateSystemCascade(state);
+  const minEffectiveResource = Math.min(
+    cascade.effectiveHp,
+    cascade.effectiveMana,
+    cascade.effectiveSpirit
+  );
+  const avgStatRating = computeEffectiveStats(state).confirmedAverageRating;
+
+  const activeRelapse = state.relapseControl?.history?.find(
+    (r) => r.id === state.relapseControl.activeRelapseId && !r.resolved
+  );
+  const recoverySummary = activeRelapse ? getRecoveryQuestProgressSummary(activeRelapse) : null;
+
+  // Universal gate 1 (L >= 2): no active relapse penalty & 3-step Recovery Quest closed
+  requirements.push({
+    id: 'no_relapse_debuff',
+    label: 'Нет неснятого срыва (3-шаговый Квест возврата)',
+    currentText: state.relapseControl?.debuffActive
+      ? recoverySummary
+        ? `Дебафф 0.75× · Шаг ${recoverySummary.completedSteps}/3`
+        : 'Активен дебафф 0.75×'
+      : 'Чистый контур',
+    targetText: 'Квест возврата 3/3 закрыт',
+    passed: !state.relapseControl?.debuffActive,
+  });
+
+  // Universal gate 2 (L >= 2): resource contour floor + stat rating floor
+  const reqResourceFloor = targetLevel >= 4 ? 50 : 40;
+  const reqStatRating = Math.min(72, 34 + (targetLevel - 1) * 4);
+  requirements.push({
+    id: `l${targetLevel}_contour_resources`,
+    label: 'Контур ресурсов (HP / Mana / Дух) и рейтинг статов',
+    currentText: `Мин. ресурс ${minEffectiveResource} · Рейтинг ${avgStatRating}`,
+    targetText: `Ресурсы ≥ ${reqResourceFloor} · Статы ≥ ${reqStatRating}`,
+    passed: minEffectiveResource >= reqResourceFloor && avgStatRating >= reqStatRating,
+  });
+
+  if (targetLevel === 2) {
+    const streakOrClean = Math.max(cleanDays, state.streakDays);
+    requirements.push({
+      id: 'l2_clean_or_streak',
+      label: 'Чистая серия или ритм дней',
+      currentText: `${streakOrClean} дн.`,
+      targetText: '≥ 2 дн.',
+      passed: streakOrClean >= 2,
+    });
+    requirements.push({
+      id: 'l2_proof_events',
+      label: 'Подтверждённые факты в Хронике',
+      currentText: `${proofEventsCount}`,
+      targetText: '≥ 3 фактов',
+      passed: proofEventsCount >= 3,
+    });
+  } else if (targetLevel === 3) {
+    requirements.push({
+      id: 'l3_clean_days',
+      label: 'Серия чистых дней',
+      currentText: `${cleanDays} дн.`,
+      targetText: '≥ 3 дн.',
+      passed: cleanDays >= 3,
+    });
+    requirements.push({
+      id: 'l3_rhythm_or_set',
+      label: 'Ритм окна 7д или закрытый сет привычек',
+      currentText: `Окно 7д: ${rolling7dActiveDays} дн. · Сетов: ${claimedSetsCount}`,
+      targetText: '≥ 4 дн/7д или ≥ 1 сет',
+      passed: rolling7dActiveDays >= 4 || claimedSetsCount >= 1,
+    });
+    requirements.push({
+      id: 'l3_artifacts',
+      label: 'Подтверждённые артефакты (URL)',
+      currentText: `${artifactsCount}`,
+      targetText: '≥ 1 артефакт',
+      passed: artifactsCount >= 1,
+    });
+    requirements.push({
+      id: 'l3_debt_progress',
+      label: 'Первый урон долгам / Боссу',
+      currentText: `Погашено ${paidDebt} грн (закрыто ${closedDebtsCount})`,
+      targetText: '≥ 200 грн или 1 долг',
+      passed: paidDebt >= 200 || closedDebtsCount >= 1 || remainingDebt === 0,
+    });
+  } else if (targetLevel === 4) {
+    requirements.push({
+      id: 'l4_clean_days',
+      label: 'Серия чистых дней',
+      currentText: `${cleanDays} дн.`,
+      targetText: '≥ 5 дн.',
+      passed: cleanDays >= 5,
+    });
+    requirements.push({
+      id: 'l4_rhythm_or_set',
+      label: 'Целевые сеты или плотный ритм 7д',
+      currentText: `Окно 7д: ${rolling7dActiveDays} дн. · Сетов: ${claimedSetsCount}`,
+      targetText: '≥ 5 дн/7д или ≥ 1 сет',
+      passed: rolling7dActiveDays >= 5 || claimedSetsCount >= 1,
+    });
+    requirements.push({
+      id: 'l4_artifacts',
+      label: 'Подтверждённые артефакты (URL)',
+      currentText: `${artifactsCount}`,
+      targetText: '≥ 3 артефакта',
+      passed: artifactsCount >= 3,
+    });
+    requirements.push({
+      id: 'l4_debt_half',
+      label: 'Босс «Чистый ноль» (≥600 грн погашено)',
+      currentText: `Остаток ${remainingDebt} грн`,
+      targetText: 'Остаток ≤ 450 грн',
+      passed: remainingDebt <= 450,
+    });
+  } else if (targetLevel === 5) {
+    requirements.push({
+      id: 'l5_clean_days',
+      label: 'Серия чистых дней',
+      currentText: `${cleanDays} дн.`,
+      targetText: '≥ 7 дн.',
+      passed: cleanDays >= 7,
+    });
+    requirements.push({
+      id: 'l5_set_closed',
+      label: 'Закрытые сеты привычек (окно 7д)',
+      currentText: `Сетов: ${claimedSetsCount} · Окно 7д: ${rolling7dActiveDays} дн.`,
+      targetText: '≥ 1 закрытый сет или 6/7д',
+      passed: claimedSetsCount >= 1 || rolling7dActiveDays >= 6,
+    });
+    requirements.push({
+      id: 'l5_boss_zero',
+      label: 'Босс «Чистый ноль» побеждён',
+      currentText: remainingDebt === 0 ? 'Долги 0 грн' : `Остаток ${remainingDebt} грн`,
+      targetText: '0 грн долгов',
+      passed: remainingDebt === 0,
+    });
+    requirements.push({
+      id: 'l5_artifacts',
+      label: 'Подтверждённые артефакты (URL)',
+      currentText: `${artifactsCount}`,
+      targetText: '≥ 5 артефактов',
+      passed: artifactsCount >= 5,
+    });
+  } else if (targetLevel >= 6) {
+    const reqClean = Math.min(21, 7 + (targetLevel - 5) * 2);
+    const reqArtifacts = 5 + (targetLevel - 5) * 2;
+    const reqIncome = (targetLevel - 5) * 150;
+    const reqBooks = targetLevel - 4;
+    const reqSets = Math.max(1, targetLevel - 4);
+    requirements.push({
+      id: `l${targetLevel}_clean_days`,
+      label: 'Серия чистых дней',
+      currentText: `${cleanDays} дн.`,
+      targetText: `≥ ${reqClean} дн.`,
+      passed: cleanDays >= reqClean,
+    });
+    requirements.push({
+      id: `l${targetLevel}_sets`,
+      label: 'Закрытые сеты привычек',
+      currentText: `${claimedSetsCount}`,
+      targetText: `≥ ${reqSets} сет.`,
+      passed: claimedSetsCount >= reqSets,
+    });
+    requirements.push({
+      id: `l${targetLevel}_boss_zero`,
+      label: 'Нулевой долг удержан',
+      currentText: `${remainingDebt} грн`,
+      targetText: '0 грн',
+      passed: remainingDebt === 0,
+    });
+    requirements.push({
+      id: `l${targetLevel}_artifacts`,
+      label: 'Подтверждённые артефакты (URL)',
+      currentText: `${artifactsCount}`,
+      targetText: `≥ ${reqArtifacts}`,
+      passed: artifactsCount >= reqArtifacts,
+    });
+    requirements.push({
+      id: `l${targetLevel}_income_or_books`,
+      label: 'Доход AI или полностью прочитанные книги',
+      currentText: `$${state.finance.monthlyIncomeUsd}/мес · книг ${completedBooksCount}`,
+      targetText: `≥ $${reqIncome} или ≥ ${reqBooks} книг`,
+      passed: state.finance.monthlyIncomeUsd >= reqIncome || completedBooksCount >= reqBooks,
+    });
+  }
+
+  const missingRequirements = requirements.filter((r) => !r.passed);
+  return {
+    targetLevel,
+    passed: missingRequirements.length === 0,
+    requirements,
+    missingRequirements,
+  };
+}
+
+export function canLevelUp(
+  state: PlayerState,
+  targetLevel?: number
+): LevelGateEvaluation {
+  const info = getLevelInfo(state.totalXp, state);
+  const nextTarget = targetLevel ?? info.level + 1;
+  return evaluateLevelGate(nextTarget, state);
+}
+
+export interface LevelInfoResult {
   level: number;
+  xpOnlyLevel: number;
   currentLevelXp: number;
   xpForNextLevel: number;
   progressPct: number;
-} {
+  gateBlocked: boolean;
+  overflowXp: number;
+  nextLevelGate: LevelGateEvaluation | null;
+}
+
+export function getLevelInfo(totalXp: number, state?: PlayerState): LevelInfoResult {
+  const safeXp = Math.max(0, Math.round(totalXp));
+
+  // Raw XP-only level on the nonlinear Lineage curve
+  let xpOnlyLevel = 1;
+  let xpRem = safeXp;
+  while (xpRem >= getXpRequiredForLevel(xpOnlyLevel)) {
+    xpRem -= getXpRequiredForLevel(xpOnlyLevel);
+    xpOnlyLevel += 1;
+  }
+
   let level = 1;
-  let remaining = totalXp;
-  let required = 250;
+  let remaining = safeXp;
+  let required = getXpRequiredForLevel(level);
+  let gateBlocked = false;
+  let nextLevelGate: LevelGateEvaluation | null = null;
 
   while (remaining >= required) {
+    if (state) {
+      const gate = evaluateLevelGate(level + 1, state);
+      if (!gate.passed) {
+        gateBlocked = true;
+        nextLevelGate = gate;
+        break;
+      }
+    }
     remaining -= required;
     level += 1;
-    required = Math.round(250 + (level - 1) * 90);
+    required = getXpRequiredForLevel(level);
   }
+
+  if (!nextLevelGate && state) {
+    nextLevelGate = evaluateLevelGate(level + 1, state);
+  }
+
+  const overflowXp = gateBlocked ? Math.max(0, Math.round(remaining - required)) : 0;
 
   return {
     level,
+    xpOnlyLevel,
     currentLevelXp: Math.round(remaining),
     xpForNextLevel: required,
     progressPct: Math.min(100, Math.round((remaining / required) * 100)),
+    gateBlocked,
+    overflowXp,
+    nextLevelGate,
   };
 }
 

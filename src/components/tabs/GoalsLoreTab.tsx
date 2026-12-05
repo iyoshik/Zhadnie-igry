@@ -1,11 +1,11 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
   CheckCircle2,
   Clapperboard,
   Compass,
-  Download,
+  Database,
   Edit3,
   ExternalLink,
   History,
@@ -16,25 +16,25 @@ import {
   ShieldCheck,
   Target,
   Trash2,
-  Upload,
   UserCheck,
   Youtube,
 } from 'lucide-react';
 import type { EventLogEntry, PersonalBeacon, PersonalProfile, PlayerState, StatKey } from '../../types/rpg';
 import { MIN_PROOF_LENGTH, STAT_META, validateProofText } from '../../utils/engine';
 import { buildYoutubeProducerIdeas } from '../../utils/advisors';
+import { computeEventLedgerSummary } from '../../utils/eventLedger';
+import { PROOF_TIER_META } from '../../utils/proofTiers';
 import {
   extractArtifactUrlFromText,
   formatArtifactLabel,
   normalizeArtifactUrl,
 } from '../../utils/adaptiveSteps';
-import { GoogleDrivePanel } from '../GoogleDrivePanel';
 import type { DriveAutoSyncInfo } from '../StartupDriveSyncBanner';
 
 interface GoalsLoreTabProps {
   state: PlayerState;
   driveAutoSyncInfo: DriveAutoSyncInfo;
-  onConfirmSessionAutoSync: (enabled: boolean) => void;
+  onOpenDataSettings: () => void;
   onUpdatePersonalProfile: (profile: PersonalProfile) => void;
   onUpdateYoutube: (
     subsDelta: number,
@@ -44,15 +44,16 @@ interface GoalsLoreTabProps {
   ) => void;
   onAddGoalArtifact?: (payload: { url: string; title: string; goalRef?: string }) => void;
   onRemoveGoalArtifact?: (artifactId: string) => void;
-  onExportBackup: () => void;
-  onImportBackup: (
-    jsonText: string,
-    options?: { fromDrive?: boolean; fallbackTimestamp?: string; mergeWithLocal?: boolean }
-  ) => { ok: boolean; mergedState?: PlayerState; error?: string };
-  onResetToPointA: () => void;
 }
 
-type ChronicleFilter = 'all' | 'pillars' | 'quick_actions' | 'quests' | 'relapse_recovery' | 'other';
+type ChronicleFilter =
+  | 'all'
+  | 'pillars'
+  | 'quick_actions'
+  | 'quests'
+  | 'relapse_recovery'
+  | 'adjustments'
+  | 'other';
 
 const EVENT_TYPE_META: Record<EventLogEntry['type'], { label: string; toneClass: string }> = {
   quest: { label: 'Квест / Действие', toneClass: 'text-[#f5d77f]' },
@@ -65,26 +66,21 @@ const EVENT_TYPE_META: Record<EventLogEntry['type'], { label: string; toneClass:
   thought: { label: 'Мысль / Фокус', toneClass: 'text-cyan-300' },
   relapse: { label: 'Срыв / Отвлечение', toneClass: 'text-rose-300' },
   recovery: { label: 'Возврат / Чистый день', toneClass: 'text-emerald-300' },
+  adjustment: { label: 'Корректировка / Откат', toneClass: 'text-amber-300' },
   system: { label: 'Система', toneClass: 'text-slate-400' },
 };
 
 export const GoalsLoreTab: React.FC<GoalsLoreTabProps> = ({
   state,
   driveAutoSyncInfo,
-  onConfirmSessionAutoSync,
+  onOpenDataSettings,
   onUpdatePersonalProfile,
   onUpdateYoutube,
   onAddGoalArtifact,
   onRemoveGoalArtifact,
-  onExportBackup,
-  onImportBackup,
-  onResetToPointA,
 }) => {
-  const importInputRef = useRef<HTMLInputElement | null>(null);
-  const [backupMessage, setBackupMessage] = useState<{ kind: 'ok' | 'err'; text: string } | null>(
-    null
-  );
-  const [confirmReset, setConfirmReset] = useState(false);
+  const [visibleEventsLimit, setVisibleEventsLimit] = useState(50);
+  const ledgerSummary = useMemo(() => computeEventLedgerSummary(state), [state]);
 
   // YouTube Proof-of-Action form (empty by default)
   const [ytSubsInput, setYtSubsInput] = useState('');
@@ -201,22 +197,6 @@ export const GoalsLoreTab: React.FC<GoalsLoreTabProps> = ({
     setNewBeaconDetail('');
   };
 
-  const handleFileImport = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    e.target.value = '';
-    const reader = new FileReader();
-    reader.onload = () => {
-      const res = onImportBackup(String(reader.result || ''));
-      if (res.ok) {
-        setBackupMessage({ kind: 'ok', text: 'JSON-бэкап успешно импортирован и применён.' });
-      } else {
-        setBackupMessage({ kind: 'err', text: res.error || 'Неверный формат файла бэкапа.' });
-      }
-    };
-    reader.readAsText(file);
-  };
-
   const filteredEvents = state.eventLog.filter((ev) => {
     if (chronicleFilter === 'all') return true;
     if (chronicleFilter === 'pillars') return ev.type === 'pillar_completion';
@@ -224,6 +204,9 @@ export const GoalsLoreTab: React.FC<GoalsLoreTabProps> = ({
     if (chronicleFilter === 'quests') return ev.type === 'quest' || ev.type === 'thought';
     if (chronicleFilter === 'relapse_recovery') {
       return ev.type === 'relapse' || ev.type === 'recovery';
+    }
+    if (chronicleFilter === 'adjustments') {
+      return ev.type === 'adjustment' || Boolean(ev.isReversal);
     }
     return ev.type === 'finance' || ev.type === 'stat' || ev.type === 'item' || ev.type === 'food' || ev.type === 'system';
   });
@@ -920,278 +903,260 @@ export const GoalsLoreTab: React.FC<GoalsLoreTabProps> = ({
         )}
       </div>
 
-      {/* Google Drive Cloud Backup & Files Integration */}
-      <GoogleDrivePanel
-        state={state}
-        autoSyncInfo={driveAutoSyncInfo}
-        onConfirmSessionAutoSync={onConfirmSessionAutoSync}
-        onImportBackup={onImportBackup}
-      />
+      {/* Compact Unified Data, Backup & Sync Launcher (no duplicate Drive/JSON controls) */}
+      <div className="deco-panel rounded-xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3 border-[#d4af37]/35">
+        <div className="space-y-1 min-w-0 flex-1">
+          <div className="font-display text-lg font-bold text-[#f5d77f] flex items-center gap-2">
+            <Database className="w-4 h-4 text-[#d4af37] shrink-0" />
+            <span>Данные, бэкапы и Google Drive</span>
+          </div>
+          <p className="text-xs text-slate-400 leading-relaxed">
+            Все настройки хранения, Google Drive, восстановление снимков, экспорт/импорт JSON и сброс сведены в одно окно · Сохранено:{' '}
+            <span className="font-mono text-slate-200">
+              {new Date(state.lastSavedAt).toLocaleTimeString('ru-RU')}
+            </span>{' '}
+            ·{' '}
+            <span className="font-mono text-emerald-300">
+              {driveAutoSyncInfo.confirmedInSession && driveAutoSyncInfo.initialSyncComplete
+                ? 'Drive автосинхр. ВКЛ'
+                : 'Локально (IndexedDB)'}
+            </span>
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onOpenDataSettings}
+          className="btn-3d-gold min-h-[40px] px-4 rounded-lg text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+        >
+          <Database className="w-3.5 h-3.5" />
+          <span>Открыть центр данных</span>
+        </button>
+      </div>
 
-      {/* Backup & Rich Event Chronicle */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        {/* LocalStorage & JSON Export/Import */}
-        <div className="lg:col-span-5 deco-panel rounded-xl p-4 sm:p-5 space-y-3.5">
+      {/* Full Uncapped Unified Event Chronicle (Single Source of Truth) */}
+      <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="font-display text-xl font-bold text-[#f5d77f] flex items-center gap-2">
-              <Save className="w-5 h-5 text-[#d4af37]" />
-              Автосохранение и JSON-бэкап
+              <History className="w-5 h-5 text-[#d4af37]" />
+              Единый журнал событий (Хроника)
             </h3>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Состояние сохраняется в IndexedDB браузера автоматически (без лимита 5 МБ, с автосинхронизацией Google Drive и совместимостью со старыми JSON-бэкапами). Последнее сохранение:{' '}
-              <span className="font-mono text-slate-300">
-                {new Date(state.lastSavedAt).toLocaleTimeString('ru-RU')}
-              </span>
+            <p className="text-[11px] font-mono text-slate-400 tabular-nums mt-0.5">
+              Всего записей: {ledgerSummary.totalEvents} (без лимита 250) · Факты: {ledgerSummary.rewardEventsCount} · Корректировки/откаты: {ledgerSummary.reversalEventsCount} · Активных дней: {ledgerSummary.activeDaysCount}
             </p>
           </div>
 
-          <div className="grid grid-cols-2 gap-2.5">
-            <button
-              type="button"
-              onClick={() => {
-                onExportBackup();
-                setBackupMessage({ kind: 'ok', text: 'Файл JSON-бэкапа сохранён на устройство.' });
-              }}
-              className="btn-3d-gold min-h-[44px] rounded-lg px-3 text-xs flex items-center justify-center gap-1.5 whitespace-nowrap"
-            >
-              <Download className="w-4 h-4" />
-              <span>Экспорт JSON</span>
-            </button>
-
-            <input
-              ref={importInputRef}
-              type="file"
-              accept="application/json,.json"
-              onChange={handleFileImport}
-              className="hidden"
-            />
-            <button
-              type="button"
-              onClick={() => importInputRef.current?.click()}
-              className="btn-3d-navy min-h-[44px] rounded-lg px-3 text-xs text-[#f5d77f] flex items-center justify-center gap-1.5 whitespace-nowrap"
-            >
-              <Upload className="w-4 h-4" />
-              <span>Импорт JSON</span>
-            </button>
-          </div>
-
-          {backupMessage && (
-            <div
-              className={`rounded-lg px-3 py-2 text-xs border ${
-                backupMessage.kind === 'ok'
-                  ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-200'
-                  : 'bg-rose-950/50 border-rose-500/40 text-rose-200'
-              }`}
-            >
-              {backupMessage.text}
-            </div>
-          )}
-
-          <div className="pt-2 border-t border-slate-800">
-            {!confirmReset ? (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { id: 'all', label: 'Все' },
+                { id: 'pillars', label: '4 Столпа' },
+                { id: 'quick_actions', label: 'Быстрые факты' },
+                { id: 'quests', label: 'Квесты' },
+                { id: 'relapse_recovery', label: 'Срывы / Возврат' },
+                { id: 'adjustments', label: 'Корректировки' },
+                { id: 'other', label: 'Финансы и прочее' },
+              ] as { id: ChronicleFilter; label: string }[]
+            ).map((tab) => (
               <button
+                key={tab.id}
                 type="button"
-                onClick={() => setConfirmReset(true)}
-                className="text-xs text-slate-400 hover:text-rose-300 flex items-center gap-1.5"
+                onClick={() => {
+                  setChronicleFilter(tab.id);
+                  setVisibleEventsLimit(50);
+                }}
+                className={`min-h-[32px] px-2.5 rounded-md text-[11px] font-medium border transition-colors ${
+                  chronicleFilter === tab.id
+                    ? 'bg-[#d4af37]/20 border-[#d4af37] text-[#f5d77f]'
+                    : 'bg-[#060a14]/70 border-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
               >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>Сбросить прогресс к Точке А ({state.owner.startDate})</span>
+                {tab.label}
               </button>
-            ) : (
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs text-rose-300">Точно сбросить все данные?</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onResetToPointA();
-                    setConfirmReset(false);
-                    setBackupMessage({ kind: 'ok', text: 'Прогресс сброшен к стартовой Точке А.' });
-                  }}
-                  className="min-h-[36px] px-3 rounded bg-rose-700 text-white text-xs font-semibold"
-                >
-                  Да, сбросить
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmReset(false)}
-                  className="min-h-[36px] px-3 rounded bg-slate-800 text-slate-200 text-xs"
-                >
-                  Отмена
-                </button>
-              </div>
-            )}
+            ))}
           </div>
         </div>
 
-        {/* Rich Event Chronicle with Filter, Proof, Formula & Relapse/Recovery Status */}
-        <div className="lg:col-span-7 deco-panel rounded-xl p-4 sm:p-5 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="font-display text-xl font-bold text-[#f5d77f] flex items-center gap-2">
-              <History className="w-5 h-5 text-[#d4af37]" />
-              Лента событий (Хроника)
-            </h3>
-
-            <div className="flex flex-wrap items-center gap-1.5">
-              {(
-                [
-                  { id: 'all', label: 'Все' },
-                  { id: 'pillars', label: '4 Столпа' },
-                  { id: 'quick_actions', label: 'Быстрые факты' },
-                  { id: 'quests', label: 'Квесты' },
-                  { id: 'relapse_recovery', label: 'Срывы / Возврат' },
-                  { id: 'other', label: 'Финансы и прочее' },
-                ] as { id: ChronicleFilter; label: string }[]
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setChronicleFilter(tab.id)}
-                  className={`min-h-[32px] px-2.5 rounded-md text-[11px] font-medium border transition-colors ${
-                    chronicleFilter === tab.id
-                      ? 'bg-[#d4af37]/20 border-[#d4af37] text-[#f5d77f]'
-                      : 'bg-[#060a14]/70 border-slate-800 text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
+        <div className="space-y-2.5 max-h-[520px] overflow-y-auto pr-1">
+          {filteredEvents.length === 0 ? (
+            <div className="rounded-lg bg-[#060a14]/60 border border-slate-800 p-4 text-center text-xs text-slate-400">
+              В выбранной категории пока нет записей.
             </div>
-          </div>
-
-          <div className="space-y-2.5 max-h-[420px] overflow-y-auto pr-1">
-            {filteredEvents.length === 0 ? (
-              <div className="rounded-lg bg-[#060a14]/60 border border-slate-800 p-4 text-center text-xs text-slate-400">
-                В выбранной категории пока нет записей.
-              </div>
-            ) : (
-              filteredEvents.slice(0, 40).map((ev) => {
-                const meta = EVENT_TYPE_META[ev.type] ?? EVENT_TYPE_META.system;
-                const statEntries = ev.statDeltas
-                  ? (Object.entries(ev.statDeltas) as [StatKey, number][]).filter(
-                      ([, v]) => typeof v === 'number' && v !== 0
-                    )
-                  : [];
-                const resParts: { text: string; positive: boolean }[] = [];
-                if (ev.resourceDeltas) {
-                  if (typeof ev.resourceDeltas.hp === 'number' && ev.resourceDeltas.hp !== 0) {
-                    resParts.push({
-                      text: `HP ${ev.resourceDeltas.hp > 0 ? '+' : ''}${ev.resourceDeltas.hp}`,
-                      positive: ev.resourceDeltas.hp > 0,
-                    });
-                  }
-                  if (typeof ev.resourceDeltas.mana === 'number' && ev.resourceDeltas.mana !== 0) {
-                    resParts.push({
-                      text: `Mana ${ev.resourceDeltas.mana > 0 ? '+' : ''}${ev.resourceDeltas.mana}`,
-                      positive: ev.resourceDeltas.mana > 0,
-                    });
-                  }
-                  if (typeof ev.resourceDeltas.spirit === 'number' && ev.resourceDeltas.spirit !== 0) {
-                    resParts.push({
-                      text: `Дух ${ev.resourceDeltas.spirit > 0 ? '+' : ''}${ev.resourceDeltas.spirit}`,
-                      positive: ev.resourceDeltas.spirit > 0,
-                    });
-                  }
+          ) : (
+            filteredEvents.slice(0, visibleEventsLimit).map((ev) => {
+              const meta = EVENT_TYPE_META[ev.type] ?? EVENT_TYPE_META.system;
+              const statEntries = ev.statDeltas
+                ? (Object.entries(ev.statDeltas) as [StatKey, number][]).filter(
+                    ([, v]) => typeof v === 'number' && v !== 0
+                  )
+                : [];
+              const resParts: { text: string; positive: boolean }[] = [];
+              if (ev.resourceDeltas) {
+                if (typeof ev.resourceDeltas.hp === 'number' && ev.resourceDeltas.hp !== 0) {
+                  resParts.push({
+                    text: `HP ${ev.resourceDeltas.hp > 0 ? '+' : ''}${ev.resourceDeltas.hp}`,
+                    positive: ev.resourceDeltas.hp > 0,
+                  });
                 }
-                const isNegativeEvent =
-                  ev.type === 'relapse' ||
-                  statEntries.some(([, v]) => v < 0) ||
-                  resParts.some((r) => !r.positive);
+                if (typeof ev.resourceDeltas.mana === 'number' && ev.resourceDeltas.mana !== 0) {
+                  resParts.push({
+                    text: `Mana ${ev.resourceDeltas.mana > 0 ? '+' : ''}${ev.resourceDeltas.mana}`,
+                    positive: ev.resourceDeltas.mana > 0,
+                  });
+                }
+                if (typeof ev.resourceDeltas.spirit === 'number' && ev.resourceDeltas.spirit !== 0) {
+                  resParts.push({
+                    text: `Дух ${ev.resourceDeltas.spirit > 0 ? '+' : ''}${ev.resourceDeltas.spirit}`,
+                    positive: ev.resourceDeltas.spirit > 0,
+                  });
+                }
+              }
+              const isReversalEvent = Boolean(ev.isReversal) || ev.type === 'adjustment';
+              const isNegativeEvent =
+                ev.type === 'relapse' ||
+                isReversalEvent ||
+                (typeof ev.xpDelta === 'number' && ev.xpDelta < 0) ||
+                statEntries.some(([, v]) => v < 0) ||
+                resParts.some((r) => !r.positive);
 
-                return (
-                  <div
-                    key={ev.id}
-                    className={`rounded-lg px-3 py-2.5 text-xs space-y-1.5 border ${
-                      isNegativeEvent
+              return (
+                <div
+                  key={ev.id}
+                  className={`rounded-lg px-3 py-2.5 text-xs space-y-1.5 border ${
+                    isReversalEvent
+                      ? 'bg-amber-950/30 border-amber-500/40'
+                      : isNegativeEvent
                         ? 'bg-rose-950/35 border-rose-500/40'
                         : ev.type === 'recovery'
                           ? 'bg-emerald-950/30 border-emerald-500/35'
                           : ev.type === 'pillar_completion'
                             ? 'bg-[#d4af37]/10 border-[#d4af37]/40'
                             : 'bg-[#060a14]/75 border-slate-800/90'
-                    }`}
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
-                      <div className="flex items-center gap-2 text-slate-400">
-                        <span>{ev.timestamp}</span>
-                        <span>·</span>
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+                    <div className="flex flex-wrap items-center gap-2 text-slate-400">
+                      <span>{ev.timestamp}</span>
+                      <span>·</span>
+                      <span
+                        className={`font-sans font-semibold flex items-center gap-1 ${
+                          isReversalEvent
+                            ? 'text-amber-300'
+                            : isNegativeEvent
+                              ? 'text-rose-300'
+                              : meta.toneClass
+                        }`}
+                      >
+                        {isReversalEvent && <RotateCcw className="w-3 h-3" />}
+                        {!isReversalEvent && (ev.type === 'relapse' || isNegativeEvent) && (
+                          <AlertTriangle className="w-3 h-3" />
+                        )}
+                        {ev.type === 'recovery' && <ShieldCheck className="w-3 h-3" />}
+                        {ev.type === 'pillar_completion' && !isReversalEvent && (
+                          <CheckCircle2 className="w-3 h-3" />
+                        )}
+                        <span>{ev.classificationLabel ?? meta.label}</span>
+                      </span>
+                      {ev.proofTier && PROOF_TIER_META[ev.proofTier] && (
                         <span
-                          className={`font-sans font-semibold flex items-center gap-1 ${
-                            isNegativeEvent ? 'text-rose-300' : meta.toneClass
-                          }`}
+                          className={`px-1.5 py-[1px] rounded border text-[9.5px] font-mono ${PROOF_TIER_META[ev.proofTier].badgeClass}`}
                         >
-                          {(ev.type === 'relapse' || isNegativeEvent) && (
-                            <AlertTriangle className="w-3 h-3" />
-                          )}
-                          {ev.type === 'recovery' && <ShieldCheck className="w-3 h-3" />}
-                          {ev.type === 'pillar_completion' && <CheckCircle2 className="w-3 h-3" />}
-                          <span>{ev.classificationLabel ?? meta.label}</span>
+                          {PROOF_TIER_META[ev.proofTier].shortCode} ·{' '}
+                          {PROOF_TIER_META[ev.proofTier].multiplier.toFixed(2)}×
                         </span>
-                      </div>
-                      {typeof ev.xpDelta === 'number' && ev.xpDelta > 0 ? (
-                        <span className="text-[#f5d77f] font-bold">+{ev.xpDelta} XP</span>
-                      ) : ev.type === 'quick_action' && ev.xpDelta === 0 ? (
-                        <span className="text-rose-300 font-bold">0 XP</span>
-                      ) : null}
+                      )}
+                      <span className="text-[10px] text-slate-500">#{ev.id.slice(-8)}</span>
                     </div>
-
-                    <div className="font-semibold text-slate-100">{ev.title}</div>
-                    <div className="text-slate-300 leading-relaxed">{ev.detail}</div>
-
-                    {ev.proofText && (
-                      <div className="rounded bg-[#0f172a]/85 border border-slate-800 px-2.5 py-1.5 text-[11px] text-slate-200 leading-relaxed">
-                        <span className="text-[#d4af37] font-semibold">Факт: </span>
-                        {ev.proofText}
-                      </div>
-                    )}
-
-                    {(() => {
-                      const resolvedUrl =
-                        ev.artifactUrl ?? extractArtifactUrlFromText(ev.proofText ?? ev.detail);
-                      if (!resolvedUrl) return null;
-                      return (
-                        <div>
-                          <a
-                            href={resolvedUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-950/60 border border-sky-500/40 text-[10px] text-sky-200 hover:border-sky-300 hover:text-white transition-colors max-w-full"
-                          >
-                            <ExternalLink className="w-3 h-3 shrink-0" />
-                            <span className="truncate">
-                              {ev.artifactLabel ?? formatArtifactLabel(resolvedUrl)}
-                            </span>
-                          </a>
-                        </div>
-                      );
-                    })()}
-
-                    {ev.formula && (
-                      <div className="font-mono text-[10px] text-slate-400 leading-snug break-words">
-                        {ev.formula}
-                      </div>
-                    )}
-
-                    {(statEntries.length > 0 || resParts.length > 0) && (
-                      <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 font-mono text-[11px] tabular-nums">
-                        {statEntries.map(([k, v]) => (
-                          <span key={k} className={v > 0 ? 'text-sky-300' : 'text-rose-300'}>
-                            {STAT_META[k].short} {v > 0 ? '+' : ''}
-                            {v.toFixed(2)}
-                          </span>
-                        ))}
-                        {resParts.map((r) => (
-                          <span key={r.text} className={r.positive ? 'text-emerald-300' : 'text-rose-200'}>
-                            {r.text}
-                          </span>
-                        ))}
-                      </div>
-                    )}
+                    {typeof ev.xpDelta === 'number' && ev.xpDelta > 0 ? (
+                      <span className="text-[#f5d77f] font-bold">+{ev.xpDelta} XP</span>
+                    ) : typeof ev.xpDelta === 'number' && ev.xpDelta < 0 ? (
+                      <span className="text-amber-300 font-bold">{ev.xpDelta} XP</span>
+                    ) : ev.type === 'quick_action' && ev.xpDelta === 0 ? (
+                      <span className="text-rose-300 font-bold">0 XP</span>
+                    ) : null}
                   </div>
-                );
-              })
-            )}
-          </div>
+
+                  <div className="font-semibold text-slate-100">{ev.title}</div>
+                  <div className="text-slate-300 leading-relaxed">{ev.detail}</div>
+
+                  {ev.proofText && (
+                    <div className="rounded bg-[#0f172a]/85 border border-slate-800 px-2.5 py-1.5 text-[11px] text-slate-200 leading-relaxed">
+                      <span className="text-[#d4af37] font-semibold">Факт: </span>
+                      {ev.proofText}
+                    </div>
+                  )}
+
+                  {(() => {
+                    const resolvedUrl =
+                      ev.artifactUrl ?? extractArtifactUrlFromText(ev.proofText ?? ev.detail);
+                    if (!resolvedUrl) return null;
+                    return (
+                      <div>
+                        <a
+                          href={resolvedUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-950/60 border border-sky-500/40 text-[10px] text-sky-200 hover:border-sky-300 hover:text-white transition-colors max-w-full"
+                        >
+                          <ExternalLink className="w-3 h-3 shrink-0" />
+                          <span className="truncate">
+                            {ev.artifactLabel ?? formatArtifactLabel(resolvedUrl)}
+                          </span>
+                        </a>
+                      </div>
+                    );
+                  })()}
+
+                  {ev.formula && (
+                    <div className="font-mono text-[10px] text-slate-400 leading-snug break-words">
+                      {ev.formula}
+                    </div>
+                  )}
+
+                  {(statEntries.length > 0 || resParts.length > 0) && (
+                    <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 font-mono text-[11px] tabular-nums">
+                      {statEntries.map(([k, v]) => (
+                        <span key={k} className={v > 0 ? 'text-sky-300' : 'text-rose-300'}>
+                          {STAT_META[k].short} {v > 0 ? '+' : ''}
+                          {v.toFixed(2)}
+                        </span>
+                      ))}
+                      {resParts.map((r) => (
+                        <span key={r.text} className={r.positive ? 'text-emerald-300' : 'text-rose-200'}>
+                          {r.text}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
         </div>
+
+        {filteredEvents.length > visibleEventsLimit && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80 text-xs">
+            <span className="text-slate-400 font-mono tabular-nums">
+              Показано {Math.min(visibleEventsLimit, filteredEvents.length)} из {filteredEvents.length}
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setVisibleEventsLimit((v) => v + 50)}
+                className="btn-3d-navy min-h-[34px] px-3 rounded-lg text-xs text-[#f5d77f]"
+              >
+                Показать ещё 50
+              </button>
+              <button
+                type="button"
+                onClick={() => setVisibleEventsLimit(filteredEvents.length)}
+                className="btn-3d-navy min-h-[34px] px-3 rounded-lg text-xs text-slate-300"
+              >
+                Показать все ({filteredEvents.length})
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

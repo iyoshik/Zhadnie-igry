@@ -793,6 +793,13 @@ function mergeEventLogs(localList: EventLogEntry[], cloudList: EventLogEntry[]):
         result[existingIdx] = {
           ...existing,
           isoDate: existing.isoDate || ev.isoDate,
+          recordedAt: existing.recordedAt || ev.recordedAt,
+          actionKey: existing.actionKey || ev.actionKey,
+          semanticActionTag: existing.semanticActionTag || ev.semanticActionTag,
+          proofTier: existing.proofTier || ev.proofTier,
+          proofTierMultiplier: existing.proofTierMultiplier ?? ev.proofTierMultiplier,
+          reversesEventId: existing.reversesEventId || ev.reversesEventId,
+          isReversal: Boolean(existing.isReversal || ev.isReversal),
           detail: existing.detail?.trim() ? existing.detail : ev.detail,
           proofText: existing.proofText?.trim() ? existing.proofText : ev.proofText,
           artifactUrl: existing.artifactUrl?.trim() ? existing.artifactUrl : ev.artifactUrl,
@@ -809,7 +816,7 @@ function mergeEventLogs(localList: EventLogEntry[], cloudList: EventLogEntry[]):
     seenNoIdSignatures.add(sigKey);
     result.push(ev);
   }
-  return result.slice(0, 250);
+  return result;
 }
 
 function mergeBooks(localBooks: BookItem[], cloudBooks: BookItem[], localIsNewer: boolean): BookItem[] {
@@ -984,12 +991,48 @@ export function deepMergePlayerStates(
   const cmp = compareLocalVsDriveTimestamps(localState.lastSavedAt, undefined, cloudState.lastSavedAt);
   const localLooksFresh = isLikelyFreshStarterState(localState);
   const cloudLooksFresh = isLikelyFreshStarterState(cloudState);
+  const localXp = typeof localState.totalXp === 'number' ? localState.totalXp : 0;
+  const cloudXp = typeof cloudState.totalXp === 'number' ? cloudState.totalXp : 0;
+  const countActivityRecords = (st: PlayerState): number => {
+    const events = Array.isArray(st.eventLog) ? st.eventLog.length : 0;
+    const foods = Array.isArray(st.foodLog) ? st.foodLog.length : 0;
+    const quicks = Array.isArray(st.quickActionLog) ? st.quickActionLog.length : 0;
+    const habitCheckins = Array.isArray(st.habits)
+      ? st.habits.reduce((sum, h) => sum + (Array.isArray(h.completedDates) ? h.completedDates.length : 0), 0)
+      : 0;
+    return events + foods + quicks + habitCheckins;
+  };
+  const localActivityCount = countActivityRecords(localState);
+  const cloudActivityCount = countActivityRecords(cloudState);
+  const localActiveDate = typeof localState.lastActiveDate === 'string' ? localState.lastActiveDate : '';
+  const cloudActiveDate = typeof cloudState.lastActiveDate === 'string' ? cloudState.lastActiveDate : '';
+  const localClearlyRicher =
+    localXp > cloudXp + 50 ||
+    (localActivityCount > cloudActivityCount + 2 && localXp >= cloudXp) ||
+    (Boolean(localActiveDate) &&
+      Boolean(cloudActiveDate) &&
+      localActiveDate > cloudActiveDate &&
+      localXp >= cloudXp &&
+      localActivityCount >= cloudActivityCount);
+  const cloudClearlyRicher =
+    cloudXp > localXp + 50 ||
+    (cloudActivityCount > localActivityCount + 2 && cloudXp >= localXp) ||
+    (Boolean(localActiveDate) &&
+      Boolean(cloudActiveDate) &&
+      cloudActiveDate > localActiveDate &&
+      cloudXp >= localXp &&
+      cloudActivityCount >= localActivityCount);
+
   const localIsNewer =
     localLooksFresh && !cloudLooksFresh
       ? false
       : !localLooksFresh && cloudLooksFresh
         ? true
-        : cmp.relation !== 'drive_newer';
+        : localClearlyRicher && !cloudClearlyRicher
+          ? true
+          : cloudClearlyRicher && !localClearlyRicher
+            ? false
+            : cmp.relation !== 'drive_newer';
   const primary = localIsNewer ? localState : cloudState;
   const secondary = localIsNewer ? cloudState : localState;
 
@@ -1452,6 +1495,10 @@ export function deepMergePlayerStates(
     habits: mergedHabits.length > 0 ? mergedHabits : undefined,
     habitComboClaims:
       Object.keys(mergedHabitComboClaims).length > 0 ? mergedHabitComboClaims : undefined,
+    habitComboPriorityOrder: preferNonEmptyArray(
+      primary.habitComboPriorityOrder,
+      secondary.habitComboPriorityOrder
+    ),
     taskImportanceById:
       Object.keys(mergedTaskImportanceById).length > 0 ? mergedTaskImportanceById : undefined,
     deferredItems: mergedDeferredItems.length > 0 ? mergedDeferredItems : undefined,
@@ -1482,12 +1529,71 @@ export function deepMergePlayerStates(
         localState.relapseControl?.totalRelapsesCount ?? 0,
         cloudState.relapseControl?.totalRelapsesCount ?? 0
       ),
-      history: mergeById(
-        primary.relapseControl?.history ?? [],
-        secondary.relapseControl?.history ?? []
-      ).slice(0, 50),
+      history: (() => {
+        const merged = mergeById(
+          primary.relapseControl?.history ?? [],
+          secondary.relapseControl?.history ?? []
+        );
+        const secById = new Map(
+          (secondary.relapseControl?.history ?? []).map((r) => [r.id, r])
+        );
+        return merged
+          .map((item) => {
+            const other = secById.get(item.id);
+            if (!other) return item;
+            const aDates = item.recoveryProgress?.step3AnchorStreak?.completedDates ?? [];
+            const bDates = other.recoveryProgress?.step3AnchorStreak?.completedDates ?? [];
+            const unionDates = Array.from(new Set([...aDates, ...bDates])).sort();
+            const mergedProgress =
+              item.recoveryProgress || other.recoveryProgress
+                ? {
+                    step1DigitalSilenceSleep: item.recoveryProgress?.step1DigitalSilenceSleep?.completed
+                      ? item.recoveryProgress.step1DigitalSilenceSleep
+                      : (other.recoveryProgress?.step1DigitalSilenceSleep ?? { completed: false }),
+                    step2RootCausePhysical: item.recoveryProgress?.step2RootCausePhysical?.completed
+                      ? item.recoveryProgress.step2RootCausePhysical
+                      : (other.recoveryProgress?.step2RootCausePhysical ?? { completed: false }),
+                    step3AnchorStreak: {
+                      targetDays: Math.max(
+                        item.recoveryProgress?.step3AnchorStreak?.targetDays ?? 2,
+                        other.recoveryProgress?.step3AnchorStreak?.targetDays ?? 2
+                      ),
+                      completedDates: unionDates,
+                      proofsByDate: {
+                        ...(other.recoveryProgress?.step3AnchorStreak?.proofsByDate ?? {}),
+                        ...(item.recoveryProgress?.step3AnchorStreak?.proofsByDate ?? {}),
+                      },
+                      completed: Boolean(
+                        item.recoveryProgress?.step3AnchorStreak?.completed ||
+                          other.recoveryProgress?.step3AnchorStreak?.completed
+                      ),
+                      completedAt:
+                        item.recoveryProgress?.step3AnchorStreak?.completedAt ??
+                        other.recoveryProgress?.step3AnchorStreak?.completedAt,
+                    },
+                  }
+                : undefined;
+            return {
+              ...item,
+              resolved: Boolean(item.resolved || other.resolved),
+              resolvedAt: item.resolvedAt ?? other.resolvedAt,
+              recoveryProof: item.recoveryProof ?? other.recoveryProof,
+              ...(mergedProgress ? { recoveryProgress: mergedProgress } : {}),
+            };
+          })
+          .slice(0, 50);
+      })(),
     },
-    lastSavedAt: new Date().toISOString(),
+    lastSavedAt: (() => {
+      const localMs = parseIsoMs(localState.lastSavedAt);
+      const cloudMs = parseIsoMs(cloudState.lastSavedAt);
+      if (localMs !== null && cloudMs !== null) {
+        return localMs >= cloudMs ? localState.lastSavedAt! : cloudState.lastSavedAt!;
+      }
+      if (localMs !== null) return localState.lastSavedAt!;
+      if (cloudMs !== null) return cloudState.lastSavedAt!;
+      return new Date().toISOString();
+    })(),
   };
 }
 

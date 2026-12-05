@@ -95,6 +95,27 @@ function getDeliverySourceLabel(source: ResolvedDeliverySource): string {
   }
 }
 
+const ANIMATION_LABELS: Record<string, string> = {
+  idle: 'Idle · Стойка',
+  walk: 'Walk · Шаг',
+  run: 'Run · Бег',
+};
+
+function formatAnimationLabel(name: string): string {
+  return ANIMATION_LABELS[name.trim().toLowerCase()] ?? name;
+}
+
+function sortAnimationClips(clips: string[]): string[] {
+  const rank = (name: string) => {
+    const low = name.trim().toLowerCase();
+    if (low === 'idle') return 0;
+    if (low === 'walk') return 1;
+    if (low === 'run') return 2;
+    return 10;
+  };
+  return [...clips].sort((a, b) => rank(a) - rank(b));
+}
+
 export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
   state,
   onUpdateAvatar3DSettings,
@@ -122,6 +143,7 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
     () => (settings.sourceType === 'asset' ? 'asset_path' : 'idb_cache')
   );
   const [resetCameraSignal, setResetCameraSignal] = useState<number>(0);
+  const [selectedAnimation, setSelectedAnimation] = useState<string>('Idle');
 
   const [loadStatus, setLoadStatus] = useState<Avatar3DLoadStatus>({
     phase: 'idle',
@@ -134,6 +156,8 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
     boneCount: 0,
     unweightedSkinnedConverted: 0,
     hasAnimations: false,
+    availableAnimations: [],
+    activeAnimation: null,
   });
 
   // Google Drive .glb picker states
@@ -453,7 +477,25 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
 
   const handleStatusChange = useCallback((status: Avatar3DLoadStatus) => {
     setLoadStatus(status);
+    if (status.phase === 'loaded' && status.activeAnimation) {
+      setSelectedAnimation((prev) =>
+        status.availableAnimations.includes(prev) ? prev : status.activeAnimation!
+      );
+    }
   }, []);
+
+  const orderedAnimations = useMemo(
+    () => sortAnimationClips(loadStatus.availableAnimations),
+    [loadStatus.availableAnimations]
+  );
+
+  const currentActiveAnimation = useMemo(() => {
+    if (orderedAnimations.length === 0) return null;
+    const found = orderedAnimations.find(
+      (c) => c.toLowerCase() === selectedAnimation.toLowerCase()
+    );
+    return found ?? loadStatus.activeAnimation ?? orderedAnimations[0];
+  }, [orderedAnimations, selectedAnimation, loadStatus.activeAnimation]);
 
   const detectedSet = useMemo(
     () => new Set(loadStatus.detectedMorphKeys),
@@ -685,6 +727,7 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
               autoRotate={settings.autoRotate}
               rotationSpeed={settings.rotationSpeed}
               resetCameraSignal={resetCameraSignal}
+              activeAnimation={currentActiveAnimation}
               onStatusChange={handleStatusChange}
             />
 
@@ -712,56 +755,92 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
             </div>
           </div>
 
-          {/* Viewport rotation & camera toolbar */}
-          <div className="rounded-lg bg-[#060a14]/90 border border-slate-800 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() =>
-                  onUpdateAvatar3DSettings({ autoRotate: !settings.autoRotate })
-                }
-                className={`min-h-[30px] px-2.5 rounded-md text-[11px] font-semibold flex items-center gap-1 border transition-colors ${
-                  settings.autoRotate
-                    ? 'bg-[#d4af37]/20 border-[#f5d77f]/65 text-[#f5d77f]'
-                    : 'bg-[#080f20] border-slate-700 text-slate-300'
-                }`}
-              >
-                {settings.autoRotate ? (
-                  <Pause className="w-3 h-3" />
-                ) : (
-                  <Play className="w-3 h-3" />
-                )}
-                <span>{settings.autoRotate ? 'Вращение вкл' : 'Пауза'}</span>
-              </button>
+          {/* Viewport rotation, camera & animation switcher toolbar */}
+          <div className="rounded-lg bg-[#060a14]/90 border border-slate-800 px-3 py-2 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateAvatar3DSettings({ autoRotate: !settings.autoRotate })
+                  }
+                  className={`min-h-[30px] px-2.5 rounded-md text-[11px] font-semibold flex items-center gap-1 border transition-colors ${
+                    settings.autoRotate
+                      ? 'bg-[#d4af37]/20 border-[#f5d77f]/65 text-[#f5d77f]'
+                      : 'bg-[#080f20] border-slate-700 text-slate-300'
+                  }`}
+                >
+                  {settings.autoRotate ? (
+                    <Pause className="w-3 h-3" />
+                  ) : (
+                    <Play className="w-3 h-3" />
+                  )}
+                  <span>{settings.autoRotate ? 'Вращение вкл' : 'Пауза'}</span>
+                </button>
 
-              <button
-                type="button"
-                onClick={() => setResetCameraSignal((n) => n + 1)}
-                className="min-h-[30px] px-2 rounded-md bg-[#080f20] border border-slate-700 text-[11px] text-slate-300 hover:text-[#f5d77f] flex items-center gap-1"
-                title="Сбросить ракурс камеры"
-              >
-                <RotateCcw className="w-3 h-3" />
-                <span>Ракурс</span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => setResetCameraSignal((n) => n + 1)}
+                  className="min-h-[30px] px-2 rounded-md bg-[#080f20] border border-slate-700 text-[11px] text-slate-300 hover:text-[#f5d77f] flex items-center gap-1"
+                  title="Сбросить ракурс камеры"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Ракурс</span>
+                </button>
+              </div>
+
+              <label className="flex items-center gap-2 text-[11px] text-slate-400">
+                <span>Скорость</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={2}
+                  step={0.05}
+                  value={settings.rotationSpeed}
+                  onChange={(e) =>
+                    onUpdateAvatar3DSettings({ rotationSpeed: Number(e.target.value) })
+                  }
+                  className="w-20 accent-[#d4af37]"
+                />
+                <span className="font-mono text-slate-200 w-7 text-right tabular-nums">
+                  {settings.rotationSpeed.toFixed(1)}×
+                </span>
+              </label>
             </div>
 
-            <label className="flex items-center gap-2 text-[11px] text-slate-400">
-              <span>Скорость</span>
-              <input
-                type="range"
-                min={0}
-                max={2}
-                step={0.05}
-                value={settings.rotationSpeed}
-                onChange={(e) =>
-                  onUpdateAvatar3DSettings({ rotationSpeed: Number(e.target.value) })
-                }
-                className="w-20 accent-[#d4af37]"
-              />
-              <span className="font-mono text-slate-200 w-7 text-right tabular-nums">
-                {settings.rotationSpeed.toFixed(1)}×
-              </span>
-            </label>
+            {loadStatus.phase === 'loaded' && orderedAnimations.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80">
+                <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
+                  <Activity className="w-3.5 h-3.5 text-[#d4af37] shrink-0" />
+                  <span>Анимация:</span>
+                  <span className="font-mono text-[#f5d77f] font-semibold">
+                    {currentActiveAnimation ?? '—'}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1">
+                  {orderedAnimations.map((clipName) => {
+                    const isActive =
+                      currentActiveAnimation !== null &&
+                      clipName.toLowerCase() === currentActiveAnimation.toLowerCase();
+                    return (
+                      <button
+                        key={clipName}
+                        type="button"
+                        onClick={() => setSelectedAnimation(clipName)}
+                        aria-pressed={isActive}
+                        className={`min-h-[28px] px-2.5 rounded-md text-[11px] font-semibold border transition-colors ${
+                          isActive
+                            ? 'bg-[#d4af37]/25 border-[#f5d77f]/75 text-[#fff1b8] shadow-[0_0_10px_rgba(212,175,55,0.18)]'
+                            : 'bg-[#080f20] border-slate-700/90 text-slate-300 hover:border-[#d4af37]/50 hover:text-[#f5d77f]'
+                        }`}
+                      >
+                        {formatAnimationLabel(clipName)}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Structured Model Info, Source, Rig & Shape Keys Diagnostics */}
@@ -820,7 +899,9 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
                     ) : (
                       ' · без скелета'
                     )}
-                    {loadStatus.hasAnimations ? ' · анимация активна' : ''}
+                    {loadStatus.hasAnimations
+                      ? ` · анимация: ${currentActiveAnimation ?? 'активна'} (${orderedAnimations.length})`
+                      : ''}
                   </span>
                   {loadStatus.unweightedSkinnedConverted > 0 && (
                     <span className="text-[10px] font-mono text-amber-300">

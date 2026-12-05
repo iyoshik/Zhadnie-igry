@@ -8,7 +8,6 @@ import {
   Download,
   FileEdit,
   Loader2,
-  RefreshCw,
   Search,
   Send,
   Sparkles,
@@ -35,8 +34,6 @@ interface AiHqTabProps {
     text: string;
   }) => void;
   onRemoveFavorite?: (favoriteId: string) => void;
-  onRestoreLatestData?: () => Promise<{ ok: boolean; message: string }>;
-  isRestoringData?: boolean;
 }
 
 interface AdvisorRoleConfig {
@@ -109,7 +106,7 @@ interface AdvisorResult {
  */
 function buildReadOnlyDaySummary(state: Readonly<PlayerState>): string {
   const todayKey = getLocalDateKey();
-  const levelInfo = getLevelInfo(state.totalXp);
+  const levelInfo = getLevelInfo(state.totalXp, state);
   const lines: string[] = [
     `Дата: ${todayKey} · Серия дней: ${state.streakDays} · Ур. ${levelInfo.level} (${state.totalXp} XP)`,
   ];
@@ -219,8 +216,6 @@ export const AiHqTab: React.FC<AiHqTabProps> = ({
   state,
   onSaveFavorite,
   onRemoveFavorite,
-  onRestoreLatestData,
-  isRestoringData = false,
 }) => {
   const [selectedRole, setSelectedRole] = useState<AiAdvisorRole>('scenarist');
   const [inputText, setInputText] = useState('');
@@ -459,20 +454,6 @@ export const AiHqTab: React.FC<AiHqTabProps> = ({
               Запросы уходят только по клику · XP и статы не меняются · Избранное автосохраняется с датой и временем
             </p>
           </div>
-          {onRestoreLatestData && (
-            <button
-              type="button"
-              disabled={isRestoringData}
-              onClick={() => void onRestoreLatestData()}
-              className="btn-3d-navy min-h-[34px] px-2.5 rounded-md text-xs text-emerald-200 hover:text-emerald-100 flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50"
-              title="Восстановить избранное и данные из IndexedDB / Google Диска"
-            >
-              <RefreshCw
-                className={`w-3.5 h-3.5 text-emerald-300 ${isRestoringData ? 'animate-spin' : ''}`}
-              />
-              <span>{isRestoringData ? 'Восстанавливаем...' : 'Восстановить данные'}</span>
-            </button>
-          )}
         </div>
 
         {/* 4 Role Switchers */}

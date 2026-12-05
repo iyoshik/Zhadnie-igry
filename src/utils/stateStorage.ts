@@ -20,12 +20,16 @@ const IDB_STORE = 'kv';
 const IDB_PLAYER_STATE_KEY = 'player_state';
 const IDB_LATEST_GOOD_BACKUP_KEY = 'player_state_latest_good';
 const IDB_BACKUP_STATE_KEY = 'player_state_prev_backup';
+const IDB_DAILY_BACKUP_PREFIX = 'player_state_daily_';
+const IDB_MAX_DAILY_BACKUPS = 7;
+const IDB_DAILY_REFRESH_EVERY_N_WRITES = 10;
 const IDB_SCHEMA_META_KEY = 'schema_meta';
 const IDB_RECOVERY_RAW_KEY = 'recovery_raw';
 const IDB_AVATAR_GLB_BLOB_KEY = 'avatar_3d_glb_blob_v1';
 
 const EMERGENCY_MIRROR_KEY = 'greedy_games_rpg_os_emergency_mirror_v1';
-const EMERGENCY_MIRROR_MAX_CHARS = 450_000;
+const EMERGENCY_MIRROR_MAX_CHARS = 1_200_000;
+const DEV_LAST_GOOD_STATE_KEY = 'dev_last_good_state';
 
 const LEGACY_FOOD_LOG_MIRROR_KEY = 'rpg_os_food_log_v1';
 const LEGACY_RECOVERY_KEY = `${STORAGE_KEY}_recovery`;
@@ -35,8 +39,87 @@ let cachedDbPromise: Promise<IDBDatabase | null> | null = null;
 let memoryFallbackState: PlayerState | null = null;
 let lastBackupSchemaVersion: number | null = null;
 let activeWritePromise: Promise<StateWriteResult> | null = null;
-let queuedWriteTask: { state: PlayerState; allowStarterReset: boolean } | null = null;
+let queuedWriteTask: {
+  state: PlayerState;
+  allowStarterReset: boolean;
+  bypassHydrationLock: boolean;
+} | null = null;
 let queuedWaiters: Array<(res: StateWriteResult) => void> = [];
+
+let hydrationComplete = false;
+let deferredPreHydrationState: PlayerState | null = null;
+let persistentStorageGranted: boolean | null = null;
+let lastDailyBackupDateKey: string | null = null;
+let successfulWritesSinceDailyBackup = 0;
+
+function getLocalTodayKeyForBackup(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function isDevRuntime(): boolean {
+  try {
+    return Boolean(import.meta.env?.DEV);
+  } catch {
+    return false;
+  }
+}
+
+export function isHydrationComplete(): boolean {
+  return hydrationComplete;
+}
+
+export function resetHydrationLockForBoot(): void {
+  hydrationComplete = false;
+  deferredPreHydrationState = null;
+}
+
+export function markHydrationComplete(options?: { flushDeferred?: boolean }): void {
+  hydrationComplete = true;
+  const pending = deferredPreHydrationState;
+  deferredPreHydrationState = null;
+  if (options?.flushDeferred && pending && !isLikelyEmptyDefaultState(pending)) {
+    void writePlayerStateToIdb(pending);
+  }
+}
+
+export function getPersistentStorageCachedStatus(): 'granted' | 'denied' | 'unknown' {
+  if (persistentStorageGranted === true) return 'granted';
+  if (persistentStorageGranted === false) return 'denied';
+  return 'unknown';
+}
+
+export async function requestPersistentStorage(): Promise<'granted' | 'denied' | 'unsupported'> {
+  if (persistentStorageGranted === true) {
+    return 'granted';
+  }
+  if (
+    typeof navigator === 'undefined' ||
+    !navigator.storage ||
+    typeof navigator.storage.persist !== 'function'
+  ) {
+    return 'unsupported';
+  }
+  try {
+    const already =
+      typeof navigator.storage.persisted === 'function'
+        ? await navigator.storage.persisted()
+        : false;
+    if (already) {
+      persistentStorageGranted = true;
+      return 'granted';
+    }
+    const granted = await navigator.storage.persist();
+    persistentStorageGranted = granted;
+    console.info('[Storage] Persistent storage:', granted ? 'granted' : 'denied');
+    return granted ? 'granted' : 'denied';
+  } catch {
+    return 'denied';
+  }
+}
 
 function isIndexedDbSupported(): boolean {
   return typeof window !== 'undefined' && typeof window.indexedDB !== 'undefined';
@@ -75,6 +158,7 @@ function openAppDatabase(): Promise<IDBDatabase | null> {
         resolve(null);
       };
       req.onblocked = () => {
+        cachedDbPromise = null;
         resolve(null);
       };
     } catch {
@@ -90,11 +174,18 @@ export interface StateWriteResult {
   ok: boolean;
   backend: 'indexeddb' | 'memory';
   blockedStarterOverwrite?: boolean;
+  blockedByHydrationLock?: boolean;
   error?: string;
 }
 
 export interface LocalRecoverySnapshot {
-  source: 'idb_primary' | 'idb_latest_good' | 'idb_prev_backup' | 'emergency_mirror';
+  source:
+    | 'idb_primary'
+    | 'idb_latest_good'
+    | 'idb_prev_backup'
+    | 'idb_daily_backup'
+    | 'emergency_mirror'
+    | 'dev_last_good';
   label: string;
   state: PlayerState;
 }
@@ -155,16 +246,56 @@ function buildCompactEmergencyMirror(state: PlayerState): PlayerState {
   };
 }
 
+function serializeCompactMirrorJson(state: PlayerState): string | null {
+  const compact = buildCompactEmergencyMirror(state);
+  const fullJson = JSON.stringify(compact);
+  if (fullJson.length <= EMERGENCY_MIRROR_MAX_CHARS) {
+    return fullJson;
+  }
+  const trimmed: PlayerState = {
+    ...compact,
+    eventLog: Array.isArray(compact.eventLog) ? compact.eventLog.slice(0, 80) : [],
+    aiHqFavorites: Array.isArray(compact.aiHqFavorites) ? compact.aiHqFavorites.slice(0, 20) : undefined,
+    quickActionLog: Array.isArray(compact.quickActionLog) ? compact.quickActionLog.slice(0, 50) : [],
+  };
+  const trimmedJson = JSON.stringify(trimmed);
+  return trimmedJson.length <= EMERGENCY_MIRROR_MAX_CHARS ? trimmedJson : null;
+}
+
 function writeEmergencyMirrorSafely(state: PlayerState): void {
   if (typeof localStorage === 'undefined') return;
   try {
-    const compact = buildCompactEmergencyMirror(state);
-    const json = JSON.stringify(compact);
-    if (json.length <= EMERGENCY_MIRROR_MAX_CHARS) {
+    const json = serializeCompactMirrorJson(state);
+    if (json) {
       localStorage.setItem(EMERGENCY_MIRROR_KEY, json);
     }
   } catch {
     // Emergency mirror is strictly best-effort; never interrupt IndexedDB saves
+  }
+}
+
+export function writeDevLastGoodState(state: PlayerState): boolean {
+  if (!isDevRuntime() || typeof localStorage === 'undefined') return false;
+  if (isLikelyEmptyDefaultState(state)) return false;
+  try {
+    const json = serializeCompactMirrorJson(state);
+    if (!json) return false;
+    localStorage.setItem(DEV_LAST_GOOD_STATE_KEY, json);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function readDevLastGoodState(): PlayerState | null {
+  if (!isDevRuntime() || typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(DEV_LAST_GOOD_STATE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    return isValidPlayerStateObject(parsed) ? parsed : null;
+  } catch {
+    return null;
   }
 }
 
@@ -193,14 +324,58 @@ function readKeyFromDb(db: IDBDatabase, key: string): Promise<unknown> {
   });
 }
 
+function listDailyBackupKeysFromDb(db: IDBDatabase): Promise<string[]> {
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const store = tx.objectStore(IDB_STORE);
+      const req = store.getAllKeys();
+      req.onsuccess = () => {
+        const keys = Array.isArray(req.result)
+          ? req.result
+              .filter(
+                (k): k is string =>
+                  typeof k === 'string' &&
+                  k.startsWith(IDB_DAILY_BACKUP_PREFIX) &&
+                  /^\d{4}-\d{2}-\d{2}$/.test(k.slice(IDB_DAILY_BACKUP_PREFIX.length))
+              )
+              .sort()
+              .reverse()
+          : [];
+        resolve(keys);
+      };
+      req.onerror = () => resolve([]);
+    } catch {
+      resolve([]);
+    }
+  });
+}
+
+function pruneOldDailyBackups(db: IDBDatabase): void {
+  void listDailyBackupKeysFromDb(db).then((keys) => {
+    if (keys.length <= IDB_MAX_DAILY_BACKUPS) return;
+    const staleKeys = keys.slice(IDB_MAX_DAILY_BACKUPS);
+    try {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      const store = tx.objectStore(IDB_STORE);
+      for (const staleKey of staleKeys) {
+        store.delete(staleKey);
+      }
+    } catch {
+      // Non-critical housekeeping
+    }
+  });
+}
+
 export async function readAllLocalRecoverySnapshots(): Promise<LocalRecoverySnapshot[]> {
   const snapshots: LocalRecoverySnapshot[] = [];
   const db = await openAppDatabase();
   if (db) {
-    const [primary, latestGood, prevBackup] = await Promise.all([
+    const [primary, latestGood, prevBackup, dailyKeys] = await Promise.all([
       readKeyFromDb(db, IDB_PLAYER_STATE_KEY),
       readKeyFromDb(db, IDB_LATEST_GOOD_BACKUP_KEY),
       readKeyFromDb(db, IDB_BACKUP_STATE_KEY),
+      listDailyBackupKeysFromDb(db),
     ]);
     if (isValidPlayerStateObject(primary)) {
       snapshots.push({ source: 'idb_primary', label: 'IndexedDB (основная база)', state: primary });
@@ -219,6 +394,20 @@ export async function readAllLocalRecoverySnapshots(): Promise<LocalRecoverySnap
         state: prevBackup,
       });
     }
+    const recentDailyKeys = dailyKeys.slice(0, 2);
+    if (recentDailyKeys.length > 0) {
+      const dailyValues = await Promise.all(recentDailyKeys.map((k) => readKeyFromDb(db, k)));
+      dailyValues.forEach((val, idx) => {
+        if (isValidPlayerStateObject(val)) {
+          const dk = recentDailyKeys[idx].slice(IDB_DAILY_BACKUP_PREFIX.length);
+          snapshots.push({
+            source: 'idb_daily_backup',
+            label: `IndexedDB (дневной бэкап ${dk})`,
+            state: val,
+          });
+        }
+      });
+    }
   }
 
   const mirror = readEmergencyMirrorSnapshot();
@@ -227,6 +416,15 @@ export async function readAllLocalRecoverySnapshots(): Promise<LocalRecoverySnap
       source: 'emergency_mirror',
       label: 'Аварийное текстовое зеркало',
       state: mirror,
+    });
+  }
+
+  const devGood = readDevLastGoodState();
+  if (devGood) {
+    snapshots.push({
+      source: 'dev_last_good',
+      label: 'Dev-бэкап (localStorage)',
+      state: devGood,
     });
   }
 
@@ -252,11 +450,19 @@ async function performSingleIdbWrite(
   allowStarterReset = false
 ): Promise<StateWriteResult> {
   memoryFallbackState = state;
+  const nextIsEmptyStarter = isLikelyEmptyDefaultState(state);
+
+  // Write compact synchronous localStorage mirrors immediately so abrupt tab reload/close
+  // can never lose data even if the async IndexedDB transaction is interrupted.
+  if (!nextIsEmptyStarter || allowStarterReset) {
+    writeEmergencyMirrorSafely(state);
+    if (!nextIsEmptyStarter) {
+      writeDevLastGoodState(state);
+    }
+  }
+
   const db = await openAppDatabase();
   if (!db) {
-    if (allowStarterReset || !isLikelyEmptyDefaultState(state)) {
-      writeEmergencyMirrorSafely(state);
-    }
     return {
       ok: true,
       backend: 'memory',
@@ -266,44 +472,76 @@ async function performSingleIdbWrite(
   }
 
   const nextVersion = typeof state.version === 'number' ? state.version : 1;
-  const nextIsEmptyStarter = isLikelyEmptyDefaultState(state);
-
-  // Guard: NEVER overwrite existing non-empty IndexedDB data with an empty default starter state
-  // unless user explicitly confirmed a full reset.
-  const existing = await readKeyFromDb(db, IDB_PLAYER_STATE_KEY);
-  const existingValid = isValidPlayerStateObject(existing) ? existing : null;
-  if (!allowStarterReset && nextIsEmptyStarter && existingValid && !isLikelyEmptyDefaultState(existingValid)) {
-    return {
-      ok: false,
-      backend: 'indexeddb',
-      blockedStarterOverwrite: true,
-      error: 'Защита данных: пустое стартовое состояние не перезаписало существующий прогресс в IndexedDB.',
-    };
-  }
-
-  const shouldRotateBackup =
-    existingValid !== null &&
-    (lastBackupSchemaVersion === null || lastBackupSchemaVersion !== nextVersion);
+  const todayKey = getLocalTodayKeyForBackup();
+  const shouldWriteDailyBackup =
+    !nextIsEmptyStarter &&
+    (lastDailyBackupDateKey !== todayKey ||
+      successfulWritesSinceDailyBackup >= IDB_DAILY_REFRESH_EVERY_N_WRITES);
 
   return new Promise<StateWriteResult>((resolve) => {
+    let blockedStarter = false;
     try {
       const tx = db.transaction(IDB_STORE, 'readwrite');
       const store = tx.objectStore(IDB_STORE);
-      if (shouldRotateBackup && existingValid) {
-        store.put(existingValid, IDB_BACKUP_STATE_KEY);
-      }
-      store.put(state, IDB_PLAYER_STATE_KEY);
-      if (!nextIsEmptyStarter || allowStarterReset) {
-        store.put(state, IDB_LATEST_GOOD_BACKUP_KEY);
-      }
-      store.put(
-        { schemaVersion: nextVersion, updatedAt: new Date().toISOString() },
-        IDB_SCHEMA_META_KEY
-      );
-      tx.oncomplete = () => {
-        lastBackupSchemaVersion = nextVersion;
+      const getReq = store.get(IDB_PLAYER_STATE_KEY);
+
+      getReq.onsuccess = () => {
+        const existing = getReq.result;
+        const existingValid = isValidPlayerStateObject(existing) ? existing : null;
+
+        // Atomic Guard: NEVER overwrite existing non-empty IndexedDB data with an empty default starter state
+        // unless user explicitly confirmed a full reset.
+        if (
+          !allowStarterReset &&
+          nextIsEmptyStarter &&
+          existingValid &&
+          !isLikelyEmptyDefaultState(existingValid)
+        ) {
+          blockedStarter = true;
+          return;
+        }
+
+        const shouldRotateBackup =
+          existingValid !== null &&
+          (lastBackupSchemaVersion === null || lastBackupSchemaVersion !== nextVersion);
+
+        if (shouldRotateBackup && existingValid) {
+          store.put(existingValid, IDB_BACKUP_STATE_KEY);
+        }
+        store.put(state, IDB_PLAYER_STATE_KEY);
         if (!nextIsEmptyStarter || allowStarterReset) {
-          writeEmergencyMirrorSafely(state);
+          store.put(state, IDB_LATEST_GOOD_BACKUP_KEY);
+        }
+        if (shouldWriteDailyBackup) {
+          store.put(state, `${IDB_DAILY_BACKUP_PREFIX}${todayKey}`);
+        }
+        store.put(
+          { schemaVersion: nextVersion, updatedAt: new Date().toISOString() },
+          IDB_SCHEMA_META_KEY
+        );
+      };
+
+      tx.oncomplete = () => {
+        if (blockedStarter) {
+          resolve({
+            ok: false,
+            backend: 'indexeddb',
+            blockedStarterOverwrite: true,
+            error:
+              'Защита данных: пустое стартовое состояние не перезаписало существующий прогресс в IndexedDB.',
+          });
+          return;
+        }
+        lastBackupSchemaVersion = nextVersion;
+        if (shouldWriteDailyBackup) {
+          const isNewDay = lastDailyBackupDateKey !== todayKey;
+          lastDailyBackupDateKey = todayKey;
+          successfulWritesSinceDailyBackup = 0;
+          if (isNewDay) {
+            pruneOldDailyBackups(db);
+          }
+        } else if (!nextIsEmptyStarter) {
+          successfulWritesSinceDailyBackup += 1;
         }
         resolve({ ok: true, backend: 'indexeddb' });
       };
@@ -311,7 +549,8 @@ async function performSingleIdbWrite(
         resolve({
           ok: false,
           backend: 'memory',
-          error: 'Не удалось записать состояние в IndexedDB — прогресс сохранён в памяти текущей вкладки.',
+          error:
+            'Не удалось записать состояние в IndexedDB — прогресс сохранён в памяти текущей вкладки.',
         });
       tx.onabort = () =>
         resolve({
@@ -330,19 +569,34 @@ async function performSingleIdbWrite(
 }
 
 /**
- * Serialized latest-wins IndexedDB write queue:
- * guarantees concurrent React updates can never race or let an older snapshot overwrite a newer one.
+ * Serialized latest-wins IndexedDB write queue with Hydration Lock:
+ * blocks any premature write before hydration completes and guarantees concurrent
+ * React updates can never race or let an older snapshot overwrite a newer one.
  */
 export function writePlayerStateToIdb(
   state: PlayerState,
-  options?: { allowStarterReset?: boolean }
+  options?: { allowStarterReset?: boolean; bypassHydrationLock?: boolean }
 ): Promise<StateWriteResult> {
   const allowStarterReset = Boolean(options?.allowStarterReset);
+  const bypassHydrationLock = Boolean(options?.bypassHydrationLock);
+
+  if (!hydrationComplete && !bypassHydrationLock && !allowStarterReset) {
+    if (!isLikelyEmptyDefaultState(state)) {
+      deferredPreHydrationState = state;
+      memoryFallbackState = state;
+    }
+    return Promise.resolve({
+      ok: false,
+      backend: 'memory',
+      blockedByHydrationLock: true,
+    });
+  }
+
   memoryFallbackState = state;
 
   if (!activeWritePromise) {
     activeWritePromise = (async () => {
-      let currentTarget = { state, allowStarterReset };
+      let currentTarget = { state, allowStarterReset, bypassHydrationLock };
       let lastResult: StateWriteResult = { ok: true, backend: 'indexeddb' };
       while (true) {
         lastResult = await performSingleIdbWrite(
@@ -367,20 +621,22 @@ export function writePlayerStateToIdb(
     return activeWritePromise;
   }
 
-  queuedWriteTask = { state, allowStarterReset };
+  queuedWriteTask = { state, allowStarterReset, bypassHydrationLock };
   return new Promise<StateWriteResult>((resolve) => {
     queuedWaiters.push(resolve);
   });
 }
 
 /**
- * Best-effort immediate write kick on pagehide / visibilitychange(hidden).
+ * Best-effort immediate write kick on beforeunload / pagehide / visibilitychange(hidden).
  */
 export function flushPendingIdbWrite(latestState?: PlayerState): void {
+  if (!hydrationComplete) return;
   const target = latestState ?? queuedWriteTask?.state ?? memoryFallbackState;
   if (!target) return;
   if (!isLikelyEmptyDefaultState(target)) {
     writeEmergencyMirrorSafely(target);
+    writeDevLastGoodState(target);
   }
   void writePlayerStateToIdb(target);
 }

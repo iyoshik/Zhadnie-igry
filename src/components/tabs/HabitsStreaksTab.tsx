@@ -2,11 +2,14 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
+  ArrowDown,
+  ArrowUp,
   Award,
   Check,
   CheckCircle2,
   Flame,
   Layers,
+  Lock,
   PauseCircle,
   Plus,
   RotateCcw,
@@ -26,6 +29,7 @@ import { STAT_META } from '../../utils/engine';
 import { getLocalDateKey } from '../../utils/pillarsCalendar';
 import {
   computeHabitCycleMetrics,
+  evaluateRolling7dQuotas,
   evaluateSynergyCombos,
   getGoalBranchWhyNow,
   getHabitWhyNow,
@@ -52,6 +56,7 @@ interface HabitsStreaksTabProps {
   onSetHabitStatus: (habitId: string, status: HabitStatus) => void;
   onStartNextHabitCycle: (habitId: string) => void;
   onClaimSynergyCombo: (comboId: string, weekKey: string, coords: { x: number; y: number }) => void;
+  onReorderComboPriority?: (comboId: string, direction: 'up' | 'down') => void;
 }
 
 const BRANCH_DEFAULT_CATEGORY: Record<HabitBranch, ActionCategory> = {
@@ -81,6 +86,7 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
   onSetHabitStatus,
   onStartNextHabitCycle,
   onClaimSynergyCombo,
+  onReorderComboPriority,
 }) => {
   const todayKey = getLocalDateKey();
   const [catalogBranchFilter, setCatalogBranchFilter] = useState<'all' | HabitBranch>('all');
@@ -107,6 +113,11 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
     }
     return map;
   }, [habits, todayKey]);
+
+  const rolling7dQuotas = useMemo(
+    () => evaluateRolling7dQuotas(state, todayKey),
+    [state, todayKey]
+  );
 
   const activeDoneToday = activeHabits.filter((h) => habitMetricsMap.get(h.id)?.completedToday).length;
   const holdingStreaksCount = activeHabits.filter(
@@ -567,20 +578,109 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
         )}
       </div>
 
-      {/* Synergy Combos (Set Bonuses) */}
-      <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-3.5 border-[#d4af37]/40">
-        <div>
-          <h3 className="font-display text-xl font-bold text-[#f5d77f] flex items-center gap-2">
-            <Layers className="w-5 h-5 text-[#d4af37]" />
-            <span>Синергия комбинаций (сет-бонусы 7/7)</span>
-          </h3>
-          <p className="text-xs text-slate-400">
-            Совместимые привычки усиливают друг друга: закройте неделю 7/7 по всем привычкам связки и заберите прозрачный сет-бонус в Хронику
-          </p>
+      {/* Rolling 7-Day Window Quotas (Anti-Sunday-Burst Rhythm Control) */}
+      <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-3 border-sky-500/35">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="font-display text-lg sm:text-xl font-bold text-[#f5d77f] flex items-center gap-2">
+              <ShieldCheck className="w-5 h-5 text-sky-300 shrink-0" />
+              <span>Недельные квоты · Скользящее окно 7 дней</span>
+            </h3>
+            <p className="text-xs text-slate-400">
+              Считаются уникальные календарные дни в окне [сегодня − 6д .. сегодня] — закрыть неделю одним рывком в воскресенье нельзя
+            </p>
+          </div>
+          {rolling7dQuotas[0] && (
+            <span className="px-2 py-0.5 rounded bg-[#060a14] border border-slate-700 font-mono text-[10px] text-slate-300">
+              Окно: {rolling7dQuotas[0].windowLabel}
+            </span>
+          )}
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          {combos.map((item) => {
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+          {rolling7dQuotas.map((q) => {
+            const pct = Math.min(100, Math.round((q.activeDays7d / q.targetDays7d) * 100));
+            return (
+              <div
+                key={q.id}
+                className={`rounded-lg border p-3 space-y-2 ${
+                  q.passed
+                    ? 'bg-emerald-950/25 border-emerald-500/45'
+                    : 'bg-[#060a14]/85 border-slate-800'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold text-slate-100">{q.label}</span>
+                  <span
+                    className={`font-mono font-bold tabular-nums ${
+                      q.passed ? 'text-emerald-300' : 'text-[#f5d77f]'
+                    }`}
+                  >
+                    {q.activeDays7d}/{q.targetDays7d} дн.
+                  </span>
+                </div>
+                <div className="h-2 rounded-sm bg-[#04070f] border border-slate-800 overflow-hidden">
+                  <div
+                    className={`h-full transition-all ${
+                      q.passed ? 'bg-emerald-400' : 'bg-[#d4af37]'
+                    }`}
+                    style={{ width: `${Math.max(4, pct)}%` }}
+                  />
+                </div>
+                <div className="text-[10.5px] font-mono text-slate-400 tabular-nums">
+                  Действий за 7д: {q.totalActions7d} · Ритм: {q.passed ? 'выполнен ✓' : 'в процессе'}
+                </div>
+                {q.antiBurstNote && (
+                  <div className="text-[10.5px] text-amber-300 leading-snug">
+                    {q.antiBurstNote}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Synergy Combos (Strict Priority 1.0 / 0.5 / 0 + Rolling 7d + Evidence Tier + Relapse 0% Lock) */}
+      <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-3.5 border-[#d4af37]/40">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h3 className="font-display text-xl font-bold text-[#f5d77f] flex items-center gap-2">
+              <Layers className="w-5 h-5 text-[#d4af37]" />
+              <span>Синергия комбинаций (приоритет 1.0 / 0.5 / 0 · окно 7д)</span>
+            </h3>
+            <p className="text-xs text-slate-400">
+              Общая привычка отдаёт 100% первому активному сету по приоритету, 50% второму и 0% третьему (без штрафа за количество привычек). Бонус масштабируется от контура и ранга улики (Tier 1 / 2 / 3).
+            </p>
+          </div>
+          {combos[0] && (
+            <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
+              <span className="px-2 py-0.5 rounded bg-sky-950/50 border border-sky-500/40 text-sky-200">
+                {combos[0].evidenceTier.label} ({combos[0].evidenceTier.multiplier.toFixed(2)}×)
+              </span>
+              <span className="px-2 py-0.5 rounded bg-[#060a14] border border-slate-700 text-slate-200">
+                Контур {combos[0].contourMultiplier.toFixed(2)}×
+              </span>
+            </div>
+          )}
+        </div>
+
+        {combos[0]?.relapseBlocked ? (
+          <div className="rounded-lg bg-rose-950/45 border border-rose-500/50 px-3 py-2.5 text-xs text-rose-200 flex items-center gap-2">
+            <Lock className="w-4 h-4 text-rose-300 shrink-0" />
+            <span>{combos[0].blockReason}</span>
+          </div>
+        ) : combos[0]?.synergyRampFactor === 0.5 ? (
+          <div className="rounded-lg bg-amber-950/40 border border-amber-500/45 px-3 py-2.5 text-xs text-amber-200 flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-amber-300 shrink-0" />
+            <span>
+              Плавный возврат после Квеста возврата: бонусы сетов открыты на 50% (0.50×). Удержите 3 чистых дня подряд ({state.relapseControl.cleanDaysStreak}/3) для полного возврата 100%.
+            </span>
+          </div>
+        ) : null}
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {combos.map((item, idx) => {
             const missingTemplates = item.combo.habitIds
               .filter((hid) => {
                 const existing = habitById.get(hid);
@@ -593,29 +693,62 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
               <div
                 key={item.combo.id}
                 className={`rounded-xl border p-3.5 flex flex-col gap-2.5 ${
-                  item.readyToClaimWeekKey
-                    ? 'bg-[#d4af37]/12 border-[#f5d77f]'
-                    : item.allActive
-                      ? 'bg-[#060a14]/90 border-emerald-500/40'
-                      : 'bg-[#060a14]/80 border-slate-800'
+                  item.relapseBlocked
+                    ? 'bg-rose-950/15 border-rose-500/40'
+                    : item.readyToClaimWeekKey
+                      ? 'bg-[#d4af37]/12 border-[#f5d77f]'
+                      : item.allActive
+                        ? 'bg-[#060a14]/90 border-emerald-500/40'
+                        : 'bg-[#060a14]/80 border-slate-800'
                 }`}
               >
                 <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="text-sm font-bold text-[#f5d77f]">{item.combo.name}</div>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="px-1.5 py-0.5 rounded bg-[#d4af37]/20 border border-[#d4af37]/50 text-[#f5d77f] font-mono text-[10px] font-bold">
+                        Приоритет #{idx + 1}
+                      </span>
+                      <span className="text-sm font-bold text-[#f5d77f]">{item.combo.name}</span>
+                    </div>
                     <p className="text-[11px] text-slate-400 leading-snug mt-0.5">
                       {item.combo.subtitle}
                     </p>
                   </div>
-                  <span
-                    className={`px-2 py-0.5 rounded border text-[10px] font-mono font-bold shrink-0 ${
-                      item.allActive
-                        ? 'bg-emerald-950/65 border-emerald-400/50 text-emerald-200'
-                        : 'bg-slate-900 border-slate-700 text-slate-300'
-                    }`}
-                  >
-                    {item.activeCount}/{item.requiredCount}
-                  </span>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {onReorderComboPriority && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => onReorderComboPriority(item.combo.id, 'up')}
+                          className="w-7 h-7 rounded bg-[#060a14] border border-slate-700 hover:border-[#d4af37] text-slate-300 flex items-center justify-center disabled:opacity-30"
+                          title="Повысить приоритет сета (перераспределить веса общих привычек 1.0 / 0.5 / 0)"
+                          aria-label="Повысить приоритет сета"
+                        >
+                          <ArrowUp className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === combos.length - 1}
+                          onClick={() => onReorderComboPriority(item.combo.id, 'down')}
+                          className="w-7 h-7 rounded bg-[#060a14] border border-slate-700 hover:border-[#d4af37] text-slate-300 flex items-center justify-center disabled:opacity-30"
+                          title="Понизить приоритет сета"
+                          aria-label="Понизить приоритет сета"
+                        >
+                          <ArrowDown className="w-3.5 h-3.5" />
+                        </button>
+                      </>
+                    )}
+                    <span
+                      className={`px-2 py-0.5 rounded border text-[10px] font-mono font-bold ${
+                        item.allActive
+                          ? 'bg-emerald-950/65 border-emerald-400/50 text-emerald-200'
+                          : 'bg-slate-900 border-slate-700 text-slate-300'
+                      }`}
+                    >
+                      {item.activeCount}/{item.requiredCount}
+                    </span>
+                  </div>
                 </div>
 
                 <ul className="space-y-1 text-[11px]">
@@ -632,27 +765,59 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
                         {hs.isActive ? '● ' : '○ '}
                         {hs.title}
                       </span>
-                      <span
-                        className={`font-mono text-[10px] shrink-0 ${
-                          hs.ready7of7
-                            ? 'text-emerald-300 font-bold'
-                            : hs.isActive
-                              ? 'text-[#f5d77f]'
-                              : 'text-slate-500'
-                        }`}
-                      >
-                        {hs.isActive ? `${hs.weekFilled}/7` : 'выкл'}
-                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0 font-mono text-[10px]">
+                        {hs.isActive && (
+                          <span
+                            className={`px-1.5 py-[1px] rounded border ${
+                              hs.assignedWeight === 1
+                                ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-200'
+                                : hs.assignedWeight === 0.5
+                                  ? 'bg-amber-950/60 border-amber-500/40 text-amber-200'
+                                  : 'bg-slate-900 border-slate-700 text-slate-400'
+                            }`}
+                            title="Вклад этой привычки в данный сет по правилу приоритета 1.0 / 0.5 / 0"
+                          >
+                            {Math.round(hs.assignedWeight * 100)}%
+                          </span>
+                        )}
+                        <span
+                          className={
+                            hs.ready7of7
+                              ? 'text-emerald-300 font-bold'
+                              : hs.isActive
+                                ? 'text-[#f5d77f]'
+                                : 'text-slate-500'
+                          }
+                        >
+                          {hs.isActive ? `${hs.weekFilled}/7д` : 'выкл'}
+                        </span>
+                      </div>
                     </li>
                   ))}
                 </ul>
 
-                <div className="rounded bg-[#04070f] border border-slate-800 px-2.5 py-1.5 text-[10.5px] font-mono text-emerald-200 leading-snug">
-                  Бонус 7/7: {item.combo.bonusSummary}
+                <div className="rounded bg-[#04070f] border border-slate-800 px-2.5 py-2 text-[10.5px] font-mono leading-snug space-y-1">
+                  <div className="flex flex-wrap items-center justify-between gap-1 text-slate-300">
+                    <span>Вес сета: {Math.round(item.priorityWeightFactor * 100)}%</span>
+                    <span className={item.relapseBlocked ? 'text-rose-300 font-bold' : 'text-emerald-300 font-bold'}>
+                      {item.relapseBlocked
+                        ? 'Срыв: 0% (0 XP)'
+                        : `Масштаб ×${item.effectiveScaleMultiplier.toFixed(2)} → +${item.effectiveBonusXp} XP`}
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-slate-400">
+                    База {item.combo.bonusXp} XP × вес {Math.round(item.priorityWeightFactor * 100)}% × контур {item.contourMultiplier.toFixed(2)}× × {item.evidenceTier.label.split('·')[0].trim()} ({item.evidenceTier.multiplier.toFixed(2)}×)
+                    {item.synergyRampFactor === 0.5 ? ' × возврат 50%' : ''}
+                  </div>
                 </div>
 
                 <div className="mt-auto pt-1">
-                  {item.readyToClaimWeekKey ? (
+                  {item.relapseBlocked ? (
+                    <div className="text-[11px] text-rose-300 font-semibold flex items-center gap-1.5">
+                      <Lock className="w-3.5 h-3.5 shrink-0" />
+                      <span>Заблокировано (0%) до закрытия Квеста возврата и восстановления</span>
+                    </div>
+                  ) : item.readyToClaimWeekKey ? (
                     <button
                       type="button"
                       onClick={(e) => {
@@ -665,12 +830,12 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
                       className="btn-3d-gold w-full min-h-[36px] rounded-lg text-xs font-bold flex items-center justify-center gap-1.5"
                     >
                       <Award className="w-4 h-4" />
-                      <span>Забрать сет-бонус (+{item.combo.bonusXp} XP)</span>
+                      <span>Забрать сет-бонус (+{item.effectiveBonusXp} XP)</span>
                     </button>
                   ) : item.alreadyClaimedCurrentWeek ? (
                     <div className="text-[11px] text-emerald-300 font-semibold flex items-center gap-1">
                       <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>Сет-бонус недели уже засчитан</span>
+                      <span>Сет-бонус этого 7-дневного окна уже засчитан</span>
                     </div>
                   ) : missingTemplates.length > 0 ? (
                     <button
@@ -687,7 +852,7 @@ export const HabitsStreaksTab: React.FC<HabitsStreaksTabProps> = ({
                     </button>
                   ) : (
                     <div className="text-[11px] text-slate-400">
-                      Связка собрана — доведи все 3 привычки до 7/7.
+                      Связка собрана — удержи все 3 привычки 7/7 дней в скользящем окне.
                     </div>
                   )}
                 </div>

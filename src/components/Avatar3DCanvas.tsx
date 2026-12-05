@@ -16,6 +16,8 @@ export interface Avatar3DLoadStatus {
   boneCount: number;
   unweightedSkinnedConverted: number;
   hasAnimations: boolean;
+  availableAnimations: string[];
+  activeAnimation: string | null;
 }
 
 interface Avatar3DCanvasProps {
@@ -28,6 +30,7 @@ interface Avatar3DCanvasProps {
   autoRotate: boolean;
   rotationSpeed: number;
   resetCameraSignal?: number;
+  activeAnimation?: string | null;
   onStatusChange?: (status: Avatar3DLoadStatus) => void;
 }
 
@@ -457,6 +460,7 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
   autoRotate,
   rotationSpeed,
   resetCameraSignal = 0,
+  activeAnimation = null,
   onStatusChange,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -471,6 +475,9 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
   const rotationSpeedRef = useRef<number>(rotationSpeed);
   rotationSpeedRef.current = rotationSpeed;
 
+  const requestedAnimationRef = useRef<string | null>(activeAnimation);
+  requestedAnimationRef.current = activeAnimation;
+
   const onStatusChangeRef = useRef(onStatusChange);
   onStatusChangeRef.current = onStatusChange;
 
@@ -482,6 +489,9 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
   const boundMorphsRef = useRef<BoundMorphTarget[]>([]);
   const currentMorphsRef = useRef<Avatar3DMorphValues>({ ...morphValues });
   const mixerRef = useRef<THREE.AnimationMixer | null>(null);
+  const clipsRef = useRef<THREE.AnimationClip[]>([]);
+  const activeActionRef = useRef<THREE.AnimationAction | null>(null);
+  const activeAnimationNameRef = useRef<string | null>(null);
 
   // Initialize lightweight Three.js scene once while mounted
   useEffect(() => {
@@ -510,6 +520,8 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
         boneCount: 0,
         unweightedSkinnedConverted: 0,
         hasAnimations: false,
+        availableAnimations: [],
+        activeAnimation: null,
       });
       return;
     }
@@ -680,6 +692,9 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
           activeModelGroupRef.current = null;
           boundMorphsRef.current = [];
           mixerRef.current = null;
+          clipsRef.current = [];
+          activeActionRef.current = null;
+          activeAnimationNameRef.current = null;
           if (fb) fb.root.visible = true;
           onStatusChangeRef.current?.({
             phase: 'fallback',
@@ -694,6 +709,8 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
             boneCount: 0,
             unweightedSkinnedConverted: 0,
             hasAnimations: false,
+            availableAnimations: [],
+            activeAnimation: null,
           });
         }
       }
@@ -723,6 +740,9 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
 
       boundMorphsRef.current = [];
       mixerRef.current = null;
+      clipsRef.current = [];
+      activeActionRef.current = null;
+      activeAnimationNameRef.current = null;
       sceneRef.current = null;
       cameraRef.current = null;
       controlsRef.current = null;
@@ -752,6 +772,42 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
     }
   }, [resetCameraSignal]);
 
+  // Smoothly switch embedded GLB animation clip without reloading the model
+  useEffect(() => {
+    const mixer = mixerRef.current;
+    const clips = clipsRef.current;
+    if (!mixer || clips.length === 0) return;
+
+    const targetName = activeAnimation?.trim() || null;
+    const matched =
+      (targetName
+        ? clips.find((c) => c.name === targetName) ??
+          clips.find((c) => c.name.toLowerCase() === targetName.toLowerCase())
+        : undefined) ??
+      clips.find((c) => /idle/i.test(c.name)) ??
+      clips[0];
+
+    if (!matched || matched.name === activeAnimationNameRef.current) return;
+
+    try {
+      const nextAction = mixer.clipAction(matched);
+      nextAction.enabled = true;
+      nextAction.setEffectiveTimeScale(1);
+      nextAction.setEffectiveWeight(1);
+      nextAction.reset().play();
+
+      const prevAction = activeActionRef.current;
+      if (prevAction && prevAction !== nextAction) {
+        prevAction.crossFadeTo(nextAction, 0.25, false);
+      }
+
+      activeActionRef.current = nextAction;
+      activeAnimationNameRef.current = matched.name;
+    } catch {
+      // Ignore animation switch edge cases
+    }
+  }, [activeAnimation]);
+
   // Load or swap GLB model whenever modelBuffer or modelUrl changes
   useEffect(() => {
     const scene = sceneRef.current;
@@ -769,6 +825,8 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
         boneCount: 0,
         unweightedSkinnedConverted: 0,
         hasAnimations: false,
+        availableAnimations: [],
+        activeAnimation: null,
       });
       return;
     }
@@ -784,6 +842,9 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
       }
       boundMorphsRef.current = [];
       mixerRef.current = null;
+      clipsRef.current = [];
+      activeActionRef.current = null;
+      activeAnimationNameRef.current = null;
     };
 
     const showFallback = (message: string) => {
@@ -802,6 +863,8 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
         boneCount: 0,
         unweightedSkinnedConverted: 0,
         hasAnimations: false,
+        availableAnimations: [],
+        activeAnimation: null,
       });
     };
 
@@ -867,25 +930,44 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
         }
       });
 
-      // Play subtle idle animation if the GLB ships with embedded clips (only when valid rig exists)
+      // Play requested or default Idle animation if the GLB ships with embedded clips (only when valid rig exists)
       let hasAnimations = false;
+      let availableAnimations: string[] = [];
+      let activeAnimName: string | null = null;
       if (
         Array.isArray(gltf.animations) &&
         gltf.animations.length > 0 &&
         sanitizeReport.unweightedSkinnedConverted === 0
       ) {
         hasAnimations = true;
+        availableAnimations = gltf.animations.map((clip) => clip.name);
         try {
           const mixer = new THREE.AnimationMixer(root);
-          const idleClip =
-            gltf.animations.find((clip) => /idle/i.test(clip.name)) ?? gltf.animations[0];
-          if (idleClip) {
-            mixer.clipAction(idleClip).play();
+          const req = requestedAnimationRef.current?.trim() || null;
+          const initialClip =
+            (req
+              ? gltf.animations.find((clip) => clip.name === req) ??
+                gltf.animations.find((clip) => clip.name.toLowerCase() === req.toLowerCase())
+              : undefined) ??
+            gltf.animations.find((clip) => /idle/i.test(clip.name)) ??
+            gltf.animations[0];
+          if (initialClip) {
+            const action = mixer.clipAction(initialClip);
+            action.play();
             mixerRef.current = mixer;
+            clipsRef.current = gltf.animations;
+            activeActionRef.current = action;
+            activeAnimationNameRef.current = initialClip.name;
+            activeAnimName = initialClip.name;
           }
         } catch {
           mixerRef.current = null;
+          clipsRef.current = [];
+          activeActionRef.current = null;
+          activeAnimationNameRef.current = null;
           hasAnimations = false;
+          availableAnimations = [];
+          activeAnimName = null;
         }
       }
 
@@ -928,6 +1010,8 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
         boneCount: sanitizeReport.boneCount,
         unweightedSkinnedConverted: sanitizeReport.unweightedSkinnedConverted,
         hasAnimations,
+        availableAnimations,
+        activeAnimation: activeAnimName,
       });
     };
 
@@ -945,6 +1029,8 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
         boneCount: 0,
         unweightedSkinnedConverted: 0,
         hasAnimations: false,
+        availableAnimations: [],
+        activeAnimation: null,
       });
 
       try {

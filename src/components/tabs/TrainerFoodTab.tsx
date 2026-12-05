@@ -52,6 +52,7 @@ import {
   validateProofText,
 } from '../../utils/engine';
 import { analyzeNutritionDay, buildCoachRecommendation } from '../../utils/advisors';
+import { evaluateProofEvidence } from '../../utils/proofTiers';
 import { compressImageFile, sanitizePhotoForStorage } from '../../utils/imageCompress';
 import { getLocalDateKey, resolveFoodEntryDateKey } from '../../utils/pillarsCalendar';
 import {
@@ -123,8 +124,6 @@ interface TrainerFoodTabProps {
   onPlayScanSound: () => void;
   onPlayErrorSound: () => void;
   onConfirmMediaPermission?: (kind: 'camera' | 'mic') => void;
-  onRestoreLatestData?: () => Promise<{ ok: boolean; message: string }>;
-  isRestoringData?: boolean;
   driveAutoSyncActive?: boolean;
 }
 
@@ -255,8 +254,6 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
   onPlayScanSound,
   onPlayErrorSound,
   onConfirmMediaPermission,
-  onRestoreLatestData,
-  isRestoringData = false,
   driveAutoSyncActive = false,
 }) => {
   const [isScanningFood, setIsScanningFood] = useState(false);
@@ -532,7 +529,16 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
   );
 
   const weightNoteCheck = validateProofText(weightNote);
-  const benchmarkProofCheck = validateProofText(benchmarkProof);
+  const benchmarkProofEval = evaluateProofEvidence({
+    proofText: benchmarkProof,
+    minRequiredTier: 'log_timer',
+    minLength: MIN_PROOF_LENGTH,
+  });
+  const benchmarkProofCheck = {
+    valid: benchmarkProofEval.meetsRequirement,
+    trimmed: benchmarkProof.trim(),
+    reason: benchmarkProofEval.rejectionReason,
+  };
 
   const benchmarkLabels: Record<BenchmarkField, string> = {
     pullups: 'Подтягивания (чистые)',
@@ -2331,18 +2337,6 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
               </span>
             </div>
             <div className="flex items-center gap-2.5">
-              {onRestoreLatestData && (
-                <button
-                  type="button"
-                  disabled={isRestoringData}
-                  onClick={() => void onRestoreLatestData()}
-                  className="text-[11px] text-emerald-300 hover:text-emerald-200 inline-flex items-center gap-1 disabled:opacity-50"
-                  title="Подтянуть последний снимок питания и сна из IndexedDB / Google Диска"
-                >
-                  <RefreshCw className={`w-3 h-3 ${isRestoringData ? 'animate-spin' : ''}`} />
-                  <span>Восстановить данные</span>
-                </button>
-              )}
               {dayFoodLog.length > 0 && (
                 <button
                   type="button"

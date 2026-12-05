@@ -49,12 +49,11 @@ import {
   calculateStrengthAutoC,
   calculateWalkingAutoC,
   CROSS_INFLUENCE,
-  getAntiFarmMultiplier,
+  evaluateSystemCascade,
   getExerciseBaseline,
-  getMoraleMultiplier,
+  getRecoveryQuestProgressSummary,
   getRelapseMultiplier,
   getSleepMultiplier,
-  getStreakMultiplier,
   MIN_PROOF_LENGTH,
   STAT_META,
   validateProofText,
@@ -64,6 +63,7 @@ import {
   buildYoutubeProducerIdeas,
   detectRecommendedMoodState,
 } from '../../utils/advisors';
+import { evaluateProofEvidence } from '../../utils/proofTiers';
 import {
   DAILY_PILLARS,
   DEFAULT_MAIN_STEP_TEXT,
@@ -104,14 +104,18 @@ interface DaySeasonTabProps {
   onAddCustomQuest: (title: string, category: ActionCategory, baseXp: number) => void;
   onAddThought: (mood: MoodState, text: string, coords: { x: number; y: number }) => void;
   onToggleBlackoutMode: () => void;
-  onAdvanceDay: () => void;
+  onAdvanceDay: () => { ok: boolean; message: string };
   onLogRelapse: (payload: {
     category: RelapseCategory;
     whatHappened: string;
     whatLost: string;
     recoveryQuest: string;
   }) => void;
-  onResolveRecoveryQuest: (recoveryProof: string, coords: { x: number; y: number }) => void;
+  onAdvanceRecoveryQuestStep: (
+    step: 1 | 2 | 3,
+    proofText: string,
+    coords: { x: number; y: number }
+  ) => { ok: boolean; message?: string };
   onLogCleanDay: (cleanDayProof: string, coords: { x: number; y: number }) => void;
   onCloseDayEveningReview?: (payload: {
     movedForward: string;
@@ -124,8 +128,6 @@ interface DaySeasonTabProps {
   onSetTaskImportance?: (taskId: string, importance: TaskImportance) => void;
   onDeferBlindSpotItem?: (payload: { targetId: string; title: string; reason: string }) => void;
   onConfirmMediaPermission?: (kind: 'camera' | 'mic') => void;
-  onRestoreLatestData?: () => Promise<{ ok: boolean; message: string }>;
-  isRestoringData?: boolean;
 }
 
 const MOOD_OPTIONS: { id: MoodState; label: string; effect: string }[] = [
@@ -181,7 +183,7 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
   onToggleBlackoutMode,
   onAdvanceDay,
   onLogRelapse,
-  onResolveRecoveryQuest,
+  onAdvanceRecoveryQuestStep,
   onLogCleanDay,
   onCloseDayEveningReview,
   onSelectTab,
@@ -189,14 +191,19 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
   onSetTaskImportance,
   onDeferBlindSpotItem,
   onConfirmMediaPermission,
-  onRestoreLatestData,
-  isRestoringData = false,
 }) => {
   const [showCustomForm, setShowCustomForm] = useState(false);
   const [customTitle, setCustomTitle] = useState('');
   const [customCategory, setCustomCategory] = useState<ActionCategory>('strength_workout');
   const [customBaseXp, setCustomBaseXp] = useState(45);
   const [icsExportedFile, setIcsExportedFile] = useState<string | null>(null);
+  const [recoveryStepNotice, setRecoveryStepNotice] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
+  const [dayAdvanceNotice, setDayAdvanceNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [taskHubTab, setTaskHubTab] = useState<'quests' | 'habits' | 'blind_spots' | 'quick_facts'>('quests');
+  const [stateReflectTab, setStateReflectTab] = useState<'mind_thought' | 'meditation' | 'evening'>('mind_thought');
   const [deferringTargetId, setDeferringTargetId] = useState<string | null>(null);
   const [deferReasonDraft, setDeferReasonDraft] = useState('');
   const [expandedMicroSpotId, setExpandedMicroSpotId] = useState<string | null>(null);
@@ -371,9 +378,10 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
             ? 'Лёгкая пауза (2с)'
             : 'Плавный выдох (6с)';
 
+  const systemCascade = evaluateSystemCascade(state);
   const sleepInfo = getSleepMultiplier(state.owner.sleepHours);
-  const moraleMult = getMoraleMultiplier(state.moraleBoostActive);
-  const streakMult = getStreakMultiplier(state.streakDays);
+  const moraleMult = systemCascade.effectiveMoraleMult;
+  const streakMult = systemCascade.effectiveStreakMult;
   const relapseInfo = getRelapseMultiplier(state.relapseControl);
 
   const activeRelapse = state.relapseControl.history.find(
@@ -570,8 +578,17 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
         ? `Поле «Квест возврата»: ${relapseQuestCheck.reason}`
         : null;
 
-  // Recovery / Clean Day validation
-  const recoveryProofCheck = validateProofText(recoveryProofInput, MIN_PROOF_LENGTH);
+  // Recovery / Clean Day validation (3-step Recovery Quest requires T2+ concrete fact)
+  const recoveryProofEval = evaluateProofEvidence({
+    proofText: recoveryProofInput,
+    minRequiredTier: 'log_timer',
+    minLength: MIN_PROOF_LENGTH,
+  });
+  const recoveryProofCheck = {
+    valid: recoveryProofEval.meetsRequirement,
+    trimmed: recoveryProofInput.trim(),
+    reason: recoveryProofEval.rejectionReason,
+  };
   const cleanDayProofCheck = validateProofText(cleanDayProofInput, MIN_PROOF_LENGTH);
 
   const handleCreateCustom = (e: React.FormEvent) => {
@@ -804,18 +821,6 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {onRestoreLatestData && (
-              <button
-                type="button"
-                disabled={isRestoringData}
-                onClick={() => void onRestoreLatestData()}
-                className="btn-3d-navy rounded-lg px-3 min-h-[40px] text-xs text-emerald-200 hover:text-emerald-100 flex items-center gap-1.5 disabled:opacity-50"
-                title="Восстановить последний актуальный снимок данных из IndexedDB / Google Диска"
-              >
-                <RotateCcw className={`w-3.5 h-3.5 text-emerald-300 ${isRestoringData ? 'animate-spin' : ''}`} />
-                <span>{isRestoringData ? 'Восстанавливаем...' : 'Восстановить данные'}</span>
-              </button>
-            )}
             <button
               type="button"
               onClick={handleSyncPillarsCalendar}
@@ -834,21 +839,44 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
               ) : (
                 <>
                   <CalendarPlus className="w-3.5 h-3.5 shrink-0" />
-                  <span>Синхронизация</span>
+                  <span>Календарь .ics</span>
                 </>
               )}
             </button>
             <button
               type="button"
-              onClick={onAdvanceDay}
-              className="btn-3d-navy rounded-lg px-3 min-h-[40px] text-xs text-slate-200 flex items-center gap-1.5"
-              title="Сбросить дневную анти-накрутку и ходьбу DEC-8, перейти к новому дню"
+              onClick={() => {
+                const res = onAdvanceDay();
+                setDayAdvanceNotice({ ok: res.ok, text: res.message });
+              }}
+              className={`btn-3d-navy rounded-lg px-3 min-h-[40px] text-xs flex items-center gap-1.5 ${
+                todayLocalKey > state.lastActiveDate
+                  ? 'text-[#f5d77f] border-[#d4af37]/60'
+                  : 'text-slate-300'
+              }`}
+              title="Календарный переход на новый день (открывается после 00:00, без обхода анти-фарма)"
             >
               <RotateCcw className="w-3.5 h-3.5 text-[#d4af37]" />
-              <span>Новый день (+1 серия)</span>
+              <span>
+                {todayLocalKey > state.lastActiveDate
+                  ? 'Открыть новый день'
+                  : `День ${todayLocalKey}`}
+              </span>
             </button>
           </div>
         </div>
+
+        {dayAdvanceNotice && (
+          <div
+            className={`rounded-lg px-3 py-2 text-[11px] leading-relaxed border ${
+              dayAdvanceNotice.ok
+                ? 'bg-emerald-950/45 border-emerald-500/45 text-emerald-200'
+                : 'bg-amber-950/45 border-amber-500/45 text-amber-200'
+            }`}
+          >
+            {dayAdvanceNotice.text}
+          </div>
+        )}
 
         {icsExportedFile && (
           <div className="rounded-lg bg-emerald-950/45 border border-emerald-500/45 px-3 py-2 text-[11px] text-emerald-200 leading-relaxed">
@@ -856,269 +884,7 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
           </div>
         )}
 
-        {/* Compact Active Cycle Habits Strip (Current 7-Day Week + Streak) */}
-        <div className="rounded-lg bg-[#060a14]/85 border border-[#d4af37]/30 p-3 space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-xs font-semibold text-[#f5d77f] flex items-center gap-1.5">
-              <Flame className="w-4 h-4 text-[#d4af37] shrink-0" />
-              <span>Привычки цикла (21д · текущая неделя 7 ячеек)</span>
-            </div>
-            {onSelectTab && (
-              <button
-                type="button"
-                onClick={() => onSelectTab('habits_streaks')}
-                className="text-[11px] text-sky-300 hover:text-sky-200 flex items-center gap-1 font-medium"
-              >
-                <span>Все привычки и связки</span>
-                <ArrowRight className="w-3 h-3" />
-              </button>
-            )}
-          </div>
-
-          {activeCycleHabits.length === 0 ? (
-            <div className="text-xs text-slate-400">
-              Активных привычек пока нет — добавьте их во вкладке «Привычки и стрики».
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {activeCycleHabits.slice(0, 4).map((habit) => {
-                const m = computeHabitCycleMetrics(habit, todayLocalKey);
-                const weekCells = m.weeks[m.currentWeekNumber - 1];
-                return (
-                  <div
-                    key={habit.id}
-                    className={`rounded-lg border px-2.5 py-2 space-y-1.5 transition-all ${
-                      m.completedToday
-                        ? 'bg-emerald-950/25 border-emerald-500/45'
-                        : m.slipped
-                          ? 'bg-amber-950/20 border-amber-500/45'
-                          : 'bg-[#080f20]/90 border-slate-800'
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold text-slate-100 leading-snug truncate">
-                          {habit.title}
-                        </div>
-                        <div className="text-[10px] font-mono text-slate-400 tabular-nums">
-                          Нед.{m.currentWeekNumber}: {m.currentWeekFilled}/7 · {m.totalCycleDays}/21 · Стрик {m.currentStreak}д
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        disabled={m.cycleCompleted}
-                        onClick={(e) => handleQuickHabitToggle(habit.id, e)}
-                        className={`min-h-[28px] px-2 rounded text-[10px] font-bold flex items-center gap-1 shrink-0 transition-all active:scale-95 ${
-                          m.completedToday
-                            ? 'bg-emerald-500/25 border border-emerald-400/65 text-emerald-200'
-                            : 'btn-3d-gold'
-                        }`}
-                      >
-                        <Check className="w-3 h-3" />
-                        <span>{m.completedToday ? 'Готово' : 'Отметить'}</span>
-                      </button>
-                    </div>
-                    <div className="grid grid-cols-7 gap-1">
-                      {weekCells.map((cell) => (
-                        <div
-                          key={cell.dayNumber}
-                          className={`h-4 rounded-sm flex items-center justify-center font-mono text-[9px] font-bold border ${
-                            cell.filled
-                              ? 'bg-emerald-500/80 border-emerald-300 text-[#060a14]'
-                              : cell.isNextSlot
-                                ? 'bg-[#d4af37]/15 border-[#f5d77f]/75 text-[#f5d77f]'
-                                : 'bg-[#04070f] border-slate-800 text-slate-500'
-                          }`}
-                        >
-                          {cell.filled ? '✓' : cell.dayInWeek}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-
-        {/* Missed / Forgotten Today & Yesterday Reminder Strip */}
-        {blindSpotsReport.missedItems.length > 0 && (
-          <div className="rounded-lg bg-amber-950/25 border border-amber-500/40 p-3 space-y-2">
-            <div className="text-xs font-semibold text-amber-200 flex items-center gap-1.5">
-              <BellRing className="w-4 h-4 text-amber-300 shrink-0" />
-              <span>Напоминание: не закрыто сегодня / со вчера ({blindSpotsReport.missedItems.length})</span>
-            </div>
-            <div className="space-y-1.5">
-              {blindSpotsReport.missedItems.map((item) => (
-                <div
-                  key={item.id}
-                  className="rounded-md bg-[#060a14]/80 border border-slate-800/90 px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span
-                        className={`px-1.5 py-[1px] rounded border text-[9.5px] font-semibold ${
-                          item.urgency === 'must_today'
-                            ? 'bg-rose-950/70 border-rose-500/50 text-rose-200'
-                            : 'bg-amber-950/70 border-amber-500/50 text-amber-200'
-                        }`}
-                      >
-                        {item.urgency === 'must_today' ? 'Обязательно сегодня' : 'Со вчера'}
-                      </span>
-                      <span className="font-semibold text-slate-100">{item.title}</span>
-                    </div>
-                    <div className="text-[11px] text-slate-400 leading-snug mt-0.5">{item.detail}</div>
-                  </div>
-                  {item.actionTab && onSelectTab && (
-                    <button
-                      type="button"
-                      onClick={() => onSelectTab(item.actionTab!)}
-                      className="btn-3d-navy min-h-[28px] px-2.5 rounded text-[10px] text-[#f5d77f] flex items-center gap-1 whitespace-nowrap shrink-0"
-                    >
-                      <span>{item.actionTabLabel ?? 'Открыть'}</span>
-                      <ArrowRight className="w-3 h-3" />
-                    </button>
-                  )}
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* Deterministic Blind Spots & Stalling Module */}
-        <div className="rounded-lg bg-[#060a14]/85 border border-sky-500/30 p-3.5 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-xs font-semibold text-sky-300 flex items-center gap-1.5">
-              <Eye className="w-4 h-4 shrink-0" />
-              <span>Слепые зоны, перекосы веток и торможение (по фактам за 7д)</span>
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
-              {blindSpotsReport.branchBalance.map((b) => (
-                <span
-                  key={b.branch}
-                  className={`px-1.5 py-0.5 rounded border ${
-                    b.status === 'moving'
-                      ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-200'
-                      : 'bg-amber-950/45 border-amber-500/45 text-amber-200'
-                  }`}
-                >
-                  {b.label}: {b.recentEvents7d}
-                </span>
-              ))}
-            </div>
-          </div>
-
-          {blindSpotsReport.blindSpots.length === 0 ? (
-            <div className="text-xs text-emerald-200/90 flex items-center gap-1.5">
-              <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-              <span>Критичных слепых зон не найдено: ветки двигаются ровно, сон и срывы под контролем.</span>
-            </div>
-          ) : (
-            <div className="space-y-2">
-              {blindSpotsReport.blindSpots.map((spot) => {
-                const isDeferring = deferringTargetId === spot.targetId;
-                const isMicroOpen = expandedMicroSpotId === spot.id;
-                return (
-                  <div
-                    key={spot.id}
-                    className={`rounded-lg border p-2.5 space-y-2 text-xs ${
-                      spot.deferredReason
-                        ? 'bg-slate-900/60 border-slate-700/80 opacity-85'
-                        : spot.severity === 'high'
-                          ? 'bg-rose-950/25 border-rose-500/45'
-                          : 'bg-[#080f20]/90 border-amber-500/35'
-                    }`}
-                  >
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div className="min-w-0 flex-1 space-y-0.5">
-                        <div className="font-semibold text-slate-100">{spot.title}</div>
-                        <div className="text-[11px] text-slate-400 leading-snug">{spot.detail}</div>
-                        {spot.deferredReason && (
-                          <div className="text-[11px] text-sky-300 flex items-center gap-1 pt-0.5">
-                            <Clock className="w-3 h-3 shrink-0" />
-                            <span>Честно перенесено сегодня: «{spot.deferredReason}»</span>
-                          </div>
-                        )}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setExpandedMicroSpotId((prev) => (prev === spot.id ? null : spot.id))
-                          }
-                          className="min-h-[28px] px-2 rounded border border-sky-500/45 bg-sky-950/45 text-[10px] text-sky-200 hover:border-sky-300"
-                        >
-                          {isMicroOpen ? 'Скрыть шаг' : 'Микро-шаг'}
-                        </button>
-                        {spot.actionTab && onSelectTab && (
-                          <button
-                            type="button"
-                            onClick={() => onSelectTab(spot.actionTab!)}
-                            className="btn-3d-gold min-h-[28px] px-2 rounded text-[10px]"
-                          >
-                            {spot.actionTabLabel ?? 'Закрыть'}
-                          </button>
-                        )}
-                        {!spot.deferredReason && onDeferBlindSpotItem && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setDeferringTargetId((prev) =>
-                                prev === spot.targetId ? null : spot.targetId
-                              );
-                              setDeferReasonDraft('');
-                            }}
-                            className="min-h-[28px] px-2 rounded border border-slate-700 bg-[#060a14] text-[10px] text-slate-300 hover:text-amber-200"
-                          >
-                            Перенести честно
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    {isMicroOpen && (
-                      <div className="rounded bg-sky-950/35 border border-sky-500/35 px-2.5 py-1.5 text-[11px] text-sky-100">
-                        <span className="font-semibold text-sky-300">Посильный микро-шаг: </span>
-                        {spot.microStepSuggestion}
-                      </div>
-                    )}
-
-                    {isDeferring && (
-                      <div className="flex flex-col sm:flex-row gap-1.5 pt-1 border-t border-slate-800">
-                        <input
-                          type="text"
-                          value={deferReasonDraft}
-                          onChange={(e) => setDeferReasonDraft(e.target.value)}
-                          placeholder="Честная причина переноса (напр.: блэкаут / срочный клиент / недосып)"
-                          className="flex-1 min-h-[32px] rounded bg-[#04070f] border border-amber-500/50 px-2.5 text-[11px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-300"
-                        />
-                        <button
-                          type="button"
-                          disabled={deferReasonDraft.trim().length < 4}
-                          onClick={() => {
-                            if (deferReasonDraft.trim().length < 4) return;
-                            onDeferBlindSpotItem?.({
-                              targetId: spot.targetId,
-                              title: spot.title,
-                              reason: deferReasonDraft.trim(),
-                            });
-                            setDeferringTargetId(null);
-                            setDeferReasonDraft('');
-                          }}
-                          className="btn-3d-gold min-h-[32px] px-3 rounded text-[11px] font-bold disabled:opacity-45"
-                        >
-                          Зафиксировать перенос
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-
-        {/* Honest Personal Reality Context Strip */}
+        {/* Honest Personal Reality Context & 7-Factor Formula Strip */}
         <div className="rounded-lg bg-[#060a14]/75 border border-slate-800 px-3.5 py-2.5 text-xs text-slate-300 leading-relaxed space-y-1">
           <div className="text-[#f5d77f] font-semibold">Контекст Точки А и приоритеты дня</div>
           <p>{state.personalProfile.pointASummary}</p>
@@ -1155,11 +921,35 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
               <strong className="text-emerald-300">{streakMult.toFixed(2)}×</strong> · Срыв:{' '}
               <strong className={relapseInfo.isDebuff ? 'text-rose-400' : 'text-emerald-300'}>
                 {relapseInfo.multiplier.toFixed(2)}×
+              </strong>{' '}
+              · Контур:{' '}
+              <strong className="text-sky-300">
+                {systemCascade.contourLabel} (HP {systemCascade.effectiveHp} · Mana {systemCascade.effectiveMana} · Дух {systemCascade.effectiveSpirit})
               </strong>
             </div>
             {state.lastAutoDifficulty.formulaText && (
               <div className="text-[11px] text-slate-400 pt-0.5 border-t border-slate-800/80">
                 {state.lastAutoDifficulty.formulaText}
+              </div>
+            )}
+            {(systemCascade.activePenalties.length > 0 || systemCascade.activeBonuses.length > 0) && (
+              <div className="flex flex-wrap gap-1.5 pt-1 border-t border-slate-800/80 text-[10px]">
+                {systemCascade.activePenalties.map((pen) => (
+                  <span
+                    key={pen}
+                    className="px-1.5 py-0.5 rounded bg-rose-950/50 border border-rose-500/40 text-rose-200 font-sans"
+                  >
+                    {pen}
+                  </span>
+                ))}
+                {systemCascade.activeBonuses.map((bon) => (
+                  <span
+                    key={bon}
+                    className="px-1.5 py-0.5 rounded bg-emerald-950/45 border border-emerald-500/40 text-emerald-200 font-sans"
+                  >
+                    {bon}
+                  </span>
+                ))}
               </div>
             )}
           </div>
@@ -1180,75 +970,404 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
             </div>
           </div>
         </div>
+      </div>
 
-        {/* DEC-8 Daily Walking Accumulator Bar (Proof-of-Action required) */}
-        <div className="rounded-lg bg-[#060a14]/75 border border-emerald-500/25 p-3.5 space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-xs font-semibold text-emerald-300 flex items-center gap-1.5">
-              <Footprints className="w-4 h-4 shrink-0" />
-              <span>Сумматор ходьбы за день (DEC-8)</span>
+      {/* Unified Task & Attention Command Hub (replaces scattered Habits / Missed / Blind Spots / DEC-8 / Quick Facts / Quests) */}
+      <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="font-display text-xl font-bold text-[#f5d77f]">
+              Центр задач и внимания дня
+            </h3>
+            <p className="text-xs text-slate-400">
+              Квесты, ходьба DEC-8, привычки 21д, хвосты/слепые зоны и быстрые факты сгруппированы без потерь
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Разделы задач дня">
+            {(
+              [
+                {
+                  id: 'quests',
+                  label: `Квесты (${state.quests.length})`,
+                },
+                {
+                  id: 'habits',
+                  label: `Привычки (${activeCycleHabits.filter((h) => computeHabitCycleMetrics(h, todayLocalKey).completedToday).length}/${activeCycleHabits.length})`,
+                },
+                {
+                  id: 'blind_spots',
+                  label: `Хвосты и зоны (${blindSpotsReport.missedItems.length + blindSpotsReport.blindSpots.length})`,
+                },
+                {
+                  id: 'quick_facts',
+                  label: 'Быстрые факты',
+                },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={taskHubTab === tab.id}
+                onClick={() => setTaskHubTab(tab.id)}
+                className={`min-h-[34px] px-2.5 rounded-lg text-xs font-semibold border transition-colors ${
+                  taskHubTab === tab.id
+                    ? 'bg-[#d4af37]/20 border-[#f5d77f] text-[#f5d77f]'
+                    : 'bg-[#060a14]/80 border-slate-700 text-slate-300 hover:border-slate-500'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Sub-view: Habits 21d */}
+        {taskHubTab === 'habits' && (
+          <div className="rounded-lg bg-[#060a14]/85 border border-[#d4af37]/30 p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-[#f5d77f] flex items-center gap-1.5">
+                <Flame className="w-4 h-4 text-[#d4af37] shrink-0" />
+                <span>Привычки цикла (21д · текущая неделя 7 ячеек)</span>
+              </div>
+              {onSelectTab && (
+                <button
+                  type="button"
+                  onClick={() => onSelectTab('habits_streaks')}
+                  className="text-[11px] text-sky-300 hover:text-sky-200 flex items-center gap-1 font-medium"
+                >
+                  <span>Все привычки и связки</span>
+                  <ArrowRight className="w-3 h-3" />
+                </button>
+              )}
             </div>
-            <div className="text-xs font-mono text-slate-300 tabular-nums">
-              Сегодня: <strong className="text-white">{walkingTotalToday} мин</strong>
-              {walkingParsedMinutes > 0 && (
-                <>
-                  {' '}→ <strong className="text-emerald-300">{walkingPreviewTotal} мин</strong> (Авто-C{' '}
-                  <strong className="text-[#f5d77f]">{walkingAutoPreview.c.toFixed(1)}×</strong>)
-                </>
+
+            {activeCycleHabits.length === 0 ? (
+              <div className="text-xs text-slate-400">
+                Активных привычек пока нет — добавьте их во вкладке «Привычки и стрики».
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {activeCycleHabits.slice(0, 6).map((habit) => {
+                  const m = computeHabitCycleMetrics(habit, todayLocalKey);
+                  const weekCells = m.weeks[m.currentWeekNumber - 1];
+                  return (
+                    <div
+                      key={habit.id}
+                      className={`rounded-lg border px-2.5 py-2 space-y-1.5 transition-all ${
+                        m.completedToday
+                          ? 'bg-emerald-950/25 border-emerald-500/45'
+                          : m.slipped
+                            ? 'bg-amber-950/20 border-amber-500/45'
+                            : 'bg-[#080f20]/90 border-slate-800'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-slate-100 leading-snug truncate">
+                            {habit.title}
+                          </div>
+                          <div className="text-[10px] font-mono text-slate-400 tabular-nums">
+                            Нед.{m.currentWeekNumber}: {m.currentWeekFilled}/7 · {m.totalCycleDays}/21 · Стрик {m.currentStreak}д
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={m.cycleCompleted}
+                          onClick={(e) => handleQuickHabitToggle(habit.id, e)}
+                          className={`min-h-[28px] px-2 rounded text-[10px] font-bold flex items-center gap-1 shrink-0 transition-all active:scale-95 ${
+                            m.completedToday
+                              ? 'bg-emerald-500/25 border border-emerald-400/65 text-emerald-200'
+                              : 'btn-3d-gold'
+                          }`}
+                        >
+                          <Check className="w-3 h-3" />
+                          <span>{m.completedToday ? 'Готово' : 'Отметить'}</span>
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-7 gap-1">
+                        {weekCells.map((cell) => (
+                          <div
+                            key={cell.dayNumber}
+                            className={`h-4 rounded-sm flex items-center justify-center font-mono text-[9px] font-bold border ${
+                              cell.filled
+                                ? 'bg-emerald-500/80 border-emerald-300 text-[#060a14]'
+                                : cell.isNextSlot
+                                  ? 'bg-[#d4af37]/15 border-[#f5d77f]/75 text-[#f5d77f]'
+                                  : 'bg-[#04070f] border-slate-800 text-slate-500'
+                            }`}
+                          >
+                            {cell.filled ? '✓' : cell.dayInWeek}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Sub-view: Missed & Blind Spots (grouped) */}
+        {taskHubTab === 'blind_spots' && (
+          <div className="space-y-3">
+            {blindSpotsReport.missedItems.length > 0 && (
+              <div className="rounded-lg bg-amber-950/25 border border-amber-500/40 p-3 space-y-2">
+                <div className="text-xs font-semibold text-amber-200 flex items-center gap-1.5">
+                  <BellRing className="w-4 h-4 text-amber-300 shrink-0" />
+                  <span>Напоминание: не закрыто сегодня / со вчера ({blindSpotsReport.missedItems.length})</span>
+                </div>
+                <div className="space-y-1.5">
+                  {blindSpotsReport.missedItems.map((item) => (
+                    <div
+                      key={item.id}
+                      className="rounded-md bg-[#060a14]/80 border border-slate-800/90 px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`px-1.5 py-[1px] rounded border text-[9.5px] font-semibold ${
+                              item.urgency === 'must_today'
+                                ? 'bg-rose-950/70 border-rose-500/50 text-rose-200'
+                                : 'bg-amber-950/70 border-amber-500/50 text-amber-200'
+                            }`}
+                          >
+                            {item.urgency === 'must_today' ? 'Обязательно сегодня' : 'Со вчера'}
+                          </span>
+                          <span className="font-semibold text-slate-100">{item.title}</span>
+                        </div>
+                        <div className="text-[11px] text-slate-400 leading-snug mt-0.5">{item.detail}</div>
+                      </div>
+                      {item.actionTab && onSelectTab && (
+                        <button
+                          type="button"
+                          onClick={() => onSelectTab(item.actionTab!)}
+                          className="btn-3d-navy min-h-[28px] px-2.5 rounded text-[10px] text-[#f5d77f] flex items-center gap-1 whitespace-nowrap shrink-0"
+                        >
+                          <span>{item.actionTabLabel ?? 'Открыть'}</span>
+                          <ArrowRight className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="rounded-lg bg-[#060a14]/85 border border-sky-500/30 p-3.5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-sky-300 flex items-center gap-1.5">
+                  <Eye className="w-4 h-4 shrink-0" />
+                  <span>Слепые зоны, перекосы веток и торможение (по фактам за 7д)</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
+                  {blindSpotsReport.branchBalance.map((b) => (
+                    <span
+                      key={b.branch}
+                      className={`px-1.5 py-0.5 rounded border ${
+                        b.status === 'moving'
+                          ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-200'
+                          : 'bg-amber-950/45 border-amber-500/45 text-amber-200'
+                      }`}
+                    >
+                      {b.label}: {b.recentEvents7d}
+                    </span>
+                  ))}
+                </div>
+              </div>
+
+              {blindSpotsReport.blindSpots.length === 0 ? (
+                <div className="text-xs text-emerald-200/90 flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>Критичных слепых зон не найдено: ветки двигаются ровно, сон и срывы под контролем.</span>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {blindSpotsReport.blindSpots.map((spot) => {
+                    const isDeferring = deferringTargetId === spot.targetId;
+                    const isMicroOpen = expandedMicroSpotId === spot.id;
+                    return (
+                      <div
+                        key={spot.id}
+                        className={`rounded-lg border p-2.5 space-y-2 text-xs ${
+                          spot.deferredReason
+                            ? 'bg-slate-900/60 border-slate-700/80 opacity-85'
+                            : spot.severity === 'high'
+                              ? 'bg-rose-950/25 border-rose-500/45'
+                              : 'bg-[#080f20]/90 border-amber-500/35'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="font-semibold text-slate-100">{spot.title}</div>
+                            <div className="text-[11px] text-slate-400 leading-snug">{spot.detail}</div>
+                            {spot.deferredReason && (
+                              <div className="text-[11px] text-sky-300 flex items-center gap-1 pt-0.5">
+                                <Clock className="w-3 h-3 shrink-0" />
+                                <span>Честно перенесено сегодня: «{spot.deferredReason}»</span>
+                              </div>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedMicroSpotId((prev) => (prev === spot.id ? null : spot.id))
+                              }
+                              className="min-h-[28px] px-2 rounded border border-sky-500/45 bg-sky-950/45 text-[10px] text-sky-200 hover:border-sky-300"
+                            >
+                              {isMicroOpen ? 'Скрыть шаг' : 'Микро-шаг'}
+                            </button>
+                            {spot.actionTab && onSelectTab && (
+                              <button
+                                type="button"
+                                onClick={() => onSelectTab(spot.actionTab!)}
+                                className="btn-3d-gold min-h-[28px] px-2 rounded text-[10px]"
+                              >
+                                {spot.actionTabLabel ?? 'Закрыть'}
+                              </button>
+                            )}
+                            {!spot.deferredReason && onDeferBlindSpotItem && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDeferringTargetId((prev) =>
+                                    prev === spot.targetId ? null : spot.targetId
+                                  );
+                                  setDeferReasonDraft('');
+                                }}
+                                className="min-h-[28px] px-2 rounded border border-slate-700 bg-[#060a14] text-[10px] text-slate-300 hover:text-amber-200"
+                              >
+                                Перенести честно
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {isMicroOpen && (
+                          <div className="rounded bg-sky-950/35 border border-sky-500/35 px-2.5 py-1.5 text-[11px] text-sky-100">
+                            <span className="font-semibold text-sky-300">Посильный микро-шаг: </span>
+                            {spot.microStepSuggestion}
+                          </div>
+                        )}
+
+                        {isDeferring && (
+                          <div className="flex flex-col sm:flex-row gap-1.5 pt-1 border-t border-slate-800">
+                            <input
+                              type="text"
+                              value={deferReasonDraft}
+                              onChange={(e) => setDeferReasonDraft(e.target.value)}
+                              placeholder="Честная причина переноса (напр.: блэкаут / срочный клиент / недосып)"
+                              className="flex-1 min-h-[32px] rounded bg-[#04070f] border border-amber-500/50 px-2.5 text-[11px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-300"
+                            />
+                            <button
+                              type="button"
+                              disabled={deferReasonDraft.trim().length < 4}
+                              onClick={() => {
+                                if (deferReasonDraft.trim().length < 4) return;
+                                onDeferBlindSpotItem?.({
+                                  targetId: spot.targetId,
+                                  title: spot.title,
+                                  reason: deferReasonDraft.trim(),
+                                });
+                                setDeferringTargetId(null);
+                                setDeferReasonDraft('');
+                              }}
+                              className="btn-3d-gold min-h-[32px] px-3 rounded text-[11px] font-bold disabled:opacity-45"
+                            >
+                              Зафиксировать перенос
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
               )}
             </div>
           </div>
+        )}
 
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-            <div className="flex items-center gap-1.5 shrink-0">
-              <input
-                type="number"
-                min={1}
-                max={300}
-                value={walkInputMinutes}
-                onChange={(e) => setWalkInputMinutes(e.target.value)}
-                placeholder="мин"
-                className="w-20 min-h-[40px] rounded-lg bg-[#0f172a] border border-slate-700 px-2.5 text-sm font-mono text-slate-100 text-center placeholder:text-slate-500"
-                aria-label="Фактические минуты ходьбы"
-              />
-              <span className="text-xs text-slate-400">мин</span>
+        {/* Sub-view: Quick Facts */}
+        {taskHubTab === 'quick_facts' && (
+          <QuickActionsPanel state={state} onLogQuickAction={onLogQuickAction} />
+        )}
+
+        {/* Sub-view: Quests + DEC-8 Walking */}
+        {taskHubTab === 'quests' && (
+          <div className="space-y-4">
+            {/* DEC-8 Daily Walking Accumulator Bar (Proof-of-Action required) */}
+            <div className="rounded-lg bg-[#060a14]/75 border border-emerald-500/25 p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-emerald-300 flex items-center gap-1.5">
+                  <Footprints className="w-4 h-4 shrink-0" />
+                  <span>Сумматор ходьбы за день (DEC-8)</span>
+                </div>
+                <div className="text-xs font-mono text-slate-300 tabular-nums">
+                  Сегодня: <strong className="text-white">{walkingTotalToday} мин</strong>
+                  {walkingParsedMinutes > 0 && (
+                    <>
+                      {' '}→ <strong className="text-emerald-300">{walkingPreviewTotal} мин</strong> (Авто-C{' '}
+                      <strong className="text-[#f5d77f]">{walkingAutoPreview.c.toFixed(1)}×</strong>)
+                    </>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <input
+                    type="number"
+                    min={1}
+                    max={300}
+                    value={walkInputMinutes}
+                    onChange={(e) => setWalkInputMinutes(e.target.value)}
+                    placeholder="мин"
+                    className="w-20 min-h-[40px] rounded-lg bg-[#0f172a] border border-slate-700 px-2.5 text-sm font-mono text-slate-100 text-center placeholder:text-slate-500"
+                    aria-label="Фактические минуты ходьбы"
+                  />
+                  <span className="text-xs text-slate-400">мин</span>
+                </div>
+                <input
+                  type="text"
+                  value={walkProofText}
+                  onChange={(e) => setWalkProofText(e.target.value)}
+                  placeholder="Факт: маршрут, куда дошёл, самочувствие (мин. 12 симв.)"
+                  className="flex-1 min-h-[40px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-400"
+                  aria-label="Подтверждение факта ходьбы"
+                />
+                <button
+                  type="button"
+                  disabled={!canLogWalking}
+                  onClick={(e) => {
+                    if (!canLogWalking) return;
+                    const r = e.currentTarget.getBoundingClientRect();
+                    onLogWalkingSession(walkingParsedMinutes, walkingProofCheck.trimmed, {
+                      x: r.left + r.width / 2,
+                      y: r.top,
+                    });
+                    setWalkInputMinutes('');
+                    setWalkProofText('');
+                  }}
+                  className="btn-3d-emerald min-h-[40px] px-3.5 rounded-lg text-xs whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
+                >
+                  + Зачесть ходьбу
+                </button>
+              </div>
+              {walkingMissingHint && (
+                <div className="text-[11px] text-amber-300/90">
+                  Для зачёта: {walkingMissingHint}
+                </div>
+              )}
             </div>
-            <input
-              type="text"
-              value={walkProofText}
-              onChange={(e) => setWalkProofText(e.target.value)}
-              placeholder="Факт: маршрут, куда дошёл, самочувствие (мин. 12 симв.)"
-              className="flex-1 min-h-[40px] rounded-lg bg-[#0f172a] border border-slate-700 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-400"
-              aria-label="Подтверждение факта ходьбы"
-            />
-            <button
-              type="button"
-              disabled={!canLogWalking}
-              onClick={(e) => {
-                if (!canLogWalking) return;
-                const r = e.currentTarget.getBoundingClientRect();
-                onLogWalkingSession(walkingParsedMinutes, walkingProofCheck.trimmed, {
-                  x: r.left + r.width / 2,
-                  y: r.top,
-                });
-                setWalkInputMinutes('');
-                setWalkProofText('');
-              }}
-              className="btn-3d-emerald min-h-[40px] px-3.5 rounded-lg text-xs whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
-            >
-              + Зачесть ходьбу
-            </button>
+
+            <div className="text-[11px] text-slate-400">
+              Активные квесты ниже: зачёт открывается после ввода ненулевого факта и вывода (≥ {MIN_PROOF_LENGTH} симв.).
+            </div>
           </div>
-          {walkingMissingHint && (
-            <div className="text-[11px] text-amber-300/90">
-              Для зачёта: {walkingMissingHint}
-            </div>
-          )}
-        </div>
+        )}
       </div>
-
-      {/* Extended Quick Actions & Facts Catalog with Auto-Classifier */}
-      <QuickActionsPanel state={state} onLogQuickAction={onLogQuickAction} />
 
       {/* Anti-Relapse & Focus Shield Module */}
       <div
@@ -1311,6 +1430,11 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                 <>
                   <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
                   <span>Активен дебафф срыва: множитель наград {relapseInfo.multiplier.toFixed(2)}×</span>
+                </>
+              ) : relapseInfo.isStabilizing ? (
+                <>
+                  <ShieldCheck className="w-4 h-4 text-amber-300 shrink-0" />
+                  <span>{relapseInfo.label}</span>
                 </>
               ) : (
                 <>
@@ -1404,52 +1528,191 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
             </div>
           </form>
         ) : relapseInfo.isDebuff && activeRelapse ? (
-          <div className="rounded-lg bg-[#060a14]/85 border border-[#d4af37]/40 p-3.5 space-y-3">
-            <div className="space-y-1">
-              <div className="text-[11px] text-rose-300 font-semibold">Активный Квест возврата</div>
-              <div className="text-sm font-bold text-slate-100">{activeRelapse.recoveryQuest}</div>
-              <div className="text-xs text-slate-400">
-                Срыв ({activeRelapse.timestamp}): {activeRelapse.whatHappened}
-              </div>
-            </div>
+          (() => {
+            const rq = getRecoveryQuestProgressSummary(activeRelapse);
+            const step3AlreadyLoggedToday = rq.progress.step3AnchorStreak.completedDates.includes(todayLocalKey);
+            const activeStepLabel =
+              rq.currentStep === 1
+                ? 'Шаг 1/3 · Цифровая тишина / отсечение триггера + режим сна'
+                : rq.currentStep === 2
+                  ? 'Шаг 2/3 · Жёсткий разбор причин + физический разряд'
+                  : `Шаг 3/3 · Серия базовой привычки / якоря (${rq.anchorDaysDone}/${rq.anchorDaysTarget} кал. дн.)`;
+            const activeStepPlaceholder =
+              rq.currentStep === 1
+                ? 'Факт: что отключил/убрал (уведомления, телефон, вкладки) и во сколько лёг спать (мин. 12 симв.)'
+                : rq.currentStep === 2
+                  ? 'Факт: причина срыва → конкретный следующий шаг + какой физ. разряд сделал (мин. 12 симв.)'
+                  : 'Факт: какая базовая привычка/якорь закрыта сегодня без срыва (мин. 12 симв.)';
 
-            <div className="space-y-1.5">
-              <label className="text-[11px] text-slate-300">
-                Подтверждение факта возврата (что конкретно выполнено, мин. 12 симв.)
-              </label>
-              <textarea
-                rows={2}
-                value={recoveryProofInput}
-                onChange={(e) => setRecoveryProofInput(e.target.value)}
-                placeholder="Опишите выполненное действие возврата, чтобы снять дебафф 0.75×..."
-                className="w-full rounded-lg bg-[#0f172a] border border-slate-700 p-2.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#f5d77f] resize-none"
-              />
-            </div>
+            return (
+              <div className="rounded-lg bg-[#060a14]/85 border border-[#d4af37]/40 p-3.5 space-y-3.5">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="space-y-1">
+                    <div className="text-[11px] text-rose-300 font-semibold flex flex-wrap items-center gap-1.5">
+                      <span>Обязательный 3-шаговый Квест возврата ({rq.completedSteps}/3)</span>
+                      <span className="px-1.5 py-0.5 rounded bg-rose-950/60 border border-rose-500/40 font-mono text-[10px]">
+                        Сеты: 0%
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-rose-950/60 border border-rose-500/40 font-mono text-[10px]">
+                        Ворота уровней: закрыты
+                      </span>
+                    </div>
+                    <div className="text-sm font-bold text-slate-100">{activeRelapse.recoveryQuest}</div>
+                    <div className="text-xs text-slate-400">
+                      Срыв ({activeRelapse.timestamp}): {activeRelapse.whatHappened}
+                    </div>
+                  </div>
+                </div>
 
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div className="text-[11px] text-amber-300/90">
-                {!recoveryProofCheck.valid
-                  ? recoveryProofCheck.reason
-                  : 'Подтверждение заполнено: дебафф 0.75× будет снят, возврат запишется в Хронику.'}
+                {/* 3 Sequential Steps Overview */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
+                  <div
+                    className={`rounded-lg border p-2.5 space-y-1 ${
+                      rq.progress.step1DigitalSilenceSleep.completed
+                        ? 'bg-emerald-950/30 border-emerald-500/45 text-emerald-100'
+                        : rq.currentStep === 1
+                          ? 'bg-[#d4af37]/10 border-[#f5d77f]/60 text-slate-100'
+                          : 'bg-[#04070f] border-slate-800 text-slate-400'
+                    }`}
+                  >
+                    <div className="font-semibold flex items-center justify-between gap-1">
+                      <span>1. Тишина + сон</span>
+                      <span className="font-mono text-[10px]">
+                        {rq.progress.step1DigitalSilenceSleep.completed ? '✓' : 'активен'}
+                      </span>
+                    </div>
+                    <div className="text-[10px] opacity-85 leading-snug">
+                      {rq.progress.step1DigitalSilenceSleep.completed
+                        ? rq.progress.step1DigitalSilenceSleep.proofText
+                        : 'Отсечь триггер/шум и зафиксировать режим сна.'}
+                    </div>
+                  </div>
+
+                  <div
+                    className={`rounded-lg border p-2.5 space-y-1 ${
+                      rq.progress.step2RootCausePhysical.completed
+                        ? 'bg-emerald-950/30 border-emerald-500/45 text-emerald-100'
+                        : rq.currentStep === 2
+                          ? 'bg-[#d4af37]/10 border-[#f5d77f]/60 text-slate-100'
+                          : 'bg-[#04070f] border-slate-800 text-slate-500'
+                    }`}
+                  >
+                    <div className="font-semibold flex items-center justify-between gap-1">
+                      <span>2. Разбор + разряд</span>
+                      <span className="font-mono text-[10px]">
+                        {rq.progress.step2RootCausePhysical.completed
+                          ? '✓'
+                          : rq.currentStep === 2
+                            ? 'активен'
+                            : 'ждёт 1'}
+                      </span>
+                    </div>
+                    <div className="text-[10px] opacity-85 leading-snug">
+                      {rq.progress.step2RootCausePhysical.completed
+                        ? rq.progress.step2RootCausePhysical.proofText
+                        : 'Жёсткий разбор триггера/шага + физический разряд.'}
+                    </div>
+                  </div>
+
+                  <div
+                    className={`rounded-lg border p-2.5 space-y-1 ${
+                      rq.progress.step3AnchorStreak.completed
+                        ? 'bg-emerald-950/30 border-emerald-500/45 text-emerald-100'
+                        : rq.currentStep === 3
+                          ? 'bg-[#d4af37]/10 border-[#f5d77f]/60 text-slate-100'
+                          : 'bg-[#04070f] border-slate-800 text-slate-500'
+                    }`}
+                  >
+                    <div className="font-semibold flex items-center justify-between gap-1">
+                      <span>3. Серия якоря</span>
+                      <span className="font-mono text-[10px]">
+                        {rq.anchorDaysDone}/{rq.anchorDaysTarget} дн.
+                      </span>
+                    </div>
+                    <div className="text-[10px] opacity-85 leading-snug">
+                      {rq.anchorDaysDone > 0
+                        ? `Закрыты даты: ${rq.progress.step3AnchorStreak.completedDates.join(', ')}`
+                        : `Закрыть базовую привычку ${rq.anchorDaysTarget} разных календарных дня.`}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Active Step Proof Submission */}
+                <div className="space-y-2 pt-1 border-t border-slate-800/80">
+                  <label className="text-xs font-semibold text-[#f5d77f] block">
+                    {activeStepLabel}
+                  </label>
+
+                  {rq.currentStep === 3 && step3AlreadyLoggedToday ? (
+                    <div className="rounded-lg bg-sky-950/40 border border-sky-500/40 px-3 py-2 text-xs text-sky-200">
+                      День якоря за сегодня ({todayLocalKey}) уже засчитан ({rq.anchorDaysDone}/{rq.anchorDaysTarget}). Следующий календарный день откроется после 00:00 — после него дебафф 0.75× и сет-бонусы разблокируются.
+                    </div>
+                  ) : (
+                    <>
+                      <textarea
+                        rows={2}
+                        value={recoveryProofInput}
+                        onChange={(e) => setRecoveryProofInput(e.target.value)}
+                        placeholder={activeStepPlaceholder}
+                        className="w-full rounded-lg bg-[#0f172a] border border-slate-700 p-2.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#f5d77f] resize-none"
+                      />
+
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div className="text-[11px] text-amber-300/90">
+                          {!recoveryProofCheck.valid
+                            ? recoveryProofCheck.reason
+                            : rq.currentStep === 3 && rq.anchorDaysDone + 1 >= rq.anchorDaysTarget
+                              ? 'Финальный шаг 3/3: после подтверждения дебафф 0.75× снимется, сеты и ворота уровней откроются.'
+                              : `Готово к фиксации Шага ${rq.currentStep}/3 в Хронике.`}
+                        </div>
+                        <button
+                          type="button"
+                          disabled={!recoveryProofCheck.valid}
+                          onClick={(e) => {
+                            if (!recoveryProofCheck.valid) return;
+                            const r = e.currentTarget.getBoundingClientRect();
+                            const res = onAdvanceRecoveryQuestStep(
+                              rq.currentStep,
+                              recoveryProofCheck.trimmed,
+                              {
+                                x: r.left + r.width / 2,
+                                y: r.top,
+                              }
+                            );
+                            if (res.message) {
+                              setRecoveryStepNotice({ ok: res.ok, text: res.message });
+                            }
+                            if (res.ok) {
+                              setRecoveryProofInput('');
+                            }
+                          }}
+                          className="btn-3d-emerald min-h-[40px] px-4 rounded-lg text-xs whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed shrink-0"
+                        >
+                          {rq.currentStep === 3 && rq.anchorDaysDone + 1 >= rq.anchorDaysTarget
+                            ? 'Завершить квест 3/3 (вернуть 1.00×)'
+                            : rq.currentStep === 3
+                              ? `Зачесть день якоря (${rq.anchorDaysDone + 1}/${rq.anchorDaysTarget})`
+                              : `Закрыть Шаг ${rq.currentStep}/3`}
+                        </button>
+                      </div>
+                    </>
+                  )}
+
+                  {recoveryStepNotice && (
+                    <div
+                      className={`rounded-lg px-3 py-2 text-[11px] border ${
+                        recoveryStepNotice.ok
+                          ? 'bg-emerald-950/40 border-emerald-500/40 text-emerald-200'
+                          : 'bg-amber-950/40 border-amber-500/40 text-amber-200'
+                      }`}
+                    >
+                      {recoveryStepNotice.text}
+                    </div>
+                  )}
+                </div>
               </div>
-              <button
-                type="button"
-                disabled={!recoveryProofCheck.valid}
-                onClick={(e) => {
-                  if (!recoveryProofCheck.valid) return;
-                  const r = e.currentTarget.getBoundingClientRect();
-                  onResolveRecoveryQuest(recoveryProofCheck.trimmed, {
-                    x: r.left + r.width / 2,
-                    y: r.top,
-                  });
-                  setRecoveryProofInput('');
-                }}
-                className="btn-3d-emerald min-h-[42px] px-4 rounded-lg text-xs whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed shrink-0"
-              >
-                Закрыть квест возврата (вернуть 1.00×)
-              </button>
-            </div>
-          </div>
+            );
+          })()
         ) : (
           <div className="rounded-lg bg-[#060a14]/80 border border-slate-800 p-3.5 space-y-2.5">
             <div className="text-xs font-semibold text-emerald-300">
@@ -1527,101 +1790,8 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
         )}
       </div>
 
-      {/* Embedded Psychologist Module (linked to Anti-Relapse & Mood/Thought state) */}
-      <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-3.5 border-sky-500/35">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="font-display text-xl font-bold text-[#f5d77f] flex items-center gap-2">
-              <Brain className="w-5 h-5 text-sky-300 shrink-0" />
-              Психолог · Опора и разбор состояния
-            </h3>
-            <p className="text-xs text-slate-400">
-              Связан с Анти-срывом и логгером мыслей · Трезвая опора без самобичевания
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setManualMoodOverride(null)}
-              className={`min-h-[34px] px-2.5 rounded-md text-[11px] font-semibold border transition-colors ${
-                manualMoodOverride === null
-                  ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
-                  : 'bg-[#060a14]/75 border-slate-700 text-slate-300 hover:border-emerald-400/60'
-              }`}
-              title="Автоматически определять состояние по сну, срывам и шагам дня"
-            >
-              Авто ({autoMoodDetection.label})
-            </button>
-            {MOOD_OPTIONS.map((m) => {
-              const isSelected = selectedMood === m.id;
-              return (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => setManualMoodOverride(m.id)}
-                  className={`min-h-[34px] px-2.5 rounded-md text-[11px] font-semibold border transition-colors ${
-                    isSelected
-                      ? 'bg-sky-500/20 border-sky-400 text-sky-200'
-                      : 'bg-[#060a14]/75 border-slate-700 text-slate-300 hover:border-slate-500'
-                  }`}
-                >
-                  {m.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Deterministic Auto-Detection Explanation */}
-        <div className="rounded-lg bg-sky-950/25 border border-sky-500/30 px-3 py-2 text-[11px] space-y-1.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-sky-200 leading-snug">
-              <strong className="text-sky-300">
-                {manualMoodOverride === null
-                  ? `Автосостояние · ${autoMoodDetection.label}: `
-                  : `Режим выбран вручную (авторекомендация: ${autoMoodDetection.label}): `}
-              </strong>
-              {autoMoodDetection.reason}
-            </span>
-          </div>
-          <div className="flex flex-wrap gap-1.5 font-mono text-[10px] text-slate-300">
-            {autoMoodDetection.signals.map((sig) => (
-              <span
-                key={sig}
-                className="px-1.5 py-0.5 rounded bg-[#060a14]/85 border border-slate-800"
-              >
-                {sig}
-              </span>
-            ))}
-          </div>
-        </div>
-
-        <div
-          className={`rounded-lg border p-3.5 space-y-2.5 text-xs leading-relaxed ${
-            relapseInfo.isDebuff
-              ? 'bg-rose-950/30 border-rose-500/45'
-              : 'bg-[#060a14]/85 border-sky-500/25'
-          }`}
-        >
-          <div className="text-sm font-bold text-[#f5d77f]">{psychGuidance.modeTitle}</div>
-          <div className="space-y-1.5 text-slate-200">
-            <p>
-              <strong className="text-sky-300">Трезвая опора:</strong> {psychGuidance.realityAnchor}
-            </p>
-            <p>
-              <strong className="text-emerald-300">Шаг под текущее состояние:</strong>{' '}
-              {psychGuidance.actionPrescription}
-            </p>
-            <p className="text-[11px] text-slate-300 pt-1 border-t border-slate-800/80">
-              <strong className="text-[#f5d77f]">Правило без самобичевания:</strong>{' '}
-              {psychGuidance.antiShameRule}
-            </p>
-          </div>
-        </div>
-      </div>
-
-      {/* Auto-Quests with Strict Proof-of-Action (Zero Empty Clicks) */}
+      {/* Auto-Quests with Strict Proof-of-Action (shown when Task Hub tab is 'quests') */}
+      {taskHubTab === 'quests' && (
       <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -1709,13 +1879,26 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
             const importance = resolveQuestImportance(quest, state);
             const impMeta = TASK_IMPORTANCE_META[importance];
             const { autoC, numericValue } = evaluateQuestAutoC(quest);
-            const preview = calculateActionScore(state, quest.baseXp, quest.category, autoC.c);
-            const repeatsToday = state.todayCategoryCounts[quest.category] ?? 0;
-            const antiFarm = getAntiFarmMultiplier(repeatsToday);
+            const preview = calculateActionScore(state, quest.baseXp, quest.category, autoC.c, {
+              title: quest.title,
+              proofText: draft.proofText,
+              hasTimerOrStructuredLog: numericValue > 0,
+            });
+            const antiFarm = preview.antiFarmMult;
             const crossWeights = CROSS_INFLUENCE[quest.category].weights;
             const isWalking = quest.category === 'road_3km';
             const isStrength = quest.category === 'strength_workout';
-            const proofCheck = validateProofText(draft.proofText, MIN_PROOF_LENGTH);
+            const proofEval = evaluateProofEvidence({
+              proofText: draft.proofText,
+              hasTimerOrStructuredLog: numericValue > 0,
+              minRequiredTier: autoC.isRecord ? 'log_timer' : 'text_note',
+              minLength: MIN_PROOF_LENGTH,
+            });
+            const proofCheck = {
+              valid: proofEval.meetsRequirement,
+              trimmed: draft.proofText.trim(),
+              reason: proofEval.rejectionReason,
+            };
             const currentBase = isStrength
               ? getExerciseBaseline(state.benchmarks, draft.exercise).base
               : 0;
@@ -1764,14 +1947,18 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                       <span className="text-[#f5d77f] font-medium">{quest.tag}</span>
                       <span aria-hidden="true">·</span>
                       <span>{CROSS_INFLUENCE[quest.category].label}</span>
-                      {repeatsToday > 0 && (
+                      {antiFarm < 1 && (
                         <>
                           <span aria-hidden="true">·</span>
                           <span className="text-amber-300 font-mono tabular-nums">
-                            Повтор {antiFarm.toFixed(2)}× (#{repeatsToday + 1})
+                            {preview.antiFarmSummary}
                           </span>
                         </>
                       )}
+                      <span aria-hidden="true">·</span>
+                      <span className="text-sky-300 font-mono tabular-nums">
+                        {preview.proofTierLabel}
+                      </span>
                     </div>
                     <h4 className="text-sm sm:text-base font-semibold text-slate-100 leading-snug">
                       {quest.title}
@@ -1955,314 +2142,516 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
           })}
         </div>
       </div>
+      )}
 
-      {/* Interactive Meditation Timer (5, 10, 20 min) with Post-Session Proof-of-Action */}
-      <div ref={medContainerRef} className="deco-panel rounded-xl p-4 sm:p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+      {/* Unified State, Focus & Reflection Hub (ONE shared mood selector + Psychologist + Thought Logger + Meditation + Evening Review) */}
+      <div ref={medContainerRef} className="deco-panel rounded-xl p-4 sm:p-5 space-y-4 border-sky-500/35">
+        <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h3 className="font-display text-xl font-bold text-[#f5d77f] flex items-center gap-2">
-              <Timer className="w-5 h-5 text-[#d4af37]" />
-              Таймер медитации
+              <Brain className="w-5 h-5 text-sky-300 shrink-0" />
+              <span>Состояние, фокус и рефлексия</span>
             </h3>
             <p className="text-xs text-slate-400">
-              После завершения таймера зафиксируйте короткое наблюдение — сработает полный 7-факторный расчёт
+              Единый выбор состояния для Психолога, логгера мыслей, таймера медитации и вечернего разбора
             </p>
           </div>
 
-          <div className="flex items-center gap-1.5" role="group" aria-label="Длительность медитации">
-            {([5, 10, 20] as const).map((mins) => (
-              <button
-                key={mins}
-                type="button"
-                onClick={() => handleSelectMedDuration(mins)}
-                className={`min-h-[38px] px-3 rounded-lg text-xs font-mono font-bold tabular-nums border transition-colors ${
-                  medDurationMin === mins
-                    ? 'bg-[#d4af37] text-[#060a14] border-[#f5d77f]'
-                    : 'bg-[#060a14]/80 text-slate-300 border-slate-700 hover:border-[#d4af37]/60'
-                }`}
-              >
-                {mins} мин
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 items-center">
-          {/* Circular Fill Progress Ring */}
-          <div className="sm:col-span-5 flex flex-col items-center justify-center py-1">
-            <div className="relative w-40 h-40 flex items-center justify-center">
-              <svg viewBox="0 0 156 156" className="w-full h-full -rotate-90" aria-hidden="true">
-                <circle
-                  cx="78"
-                  cy="78"
-                  r={medRingRadius + 8}
-                  fill="none"
-                  stroke="rgba(212,175,55,0.16)"
-                  strokeWidth="1"
-                  strokeDasharray="3 5"
-                />
-                <circle
-                  cx="78"
-                  cy="78"
-                  r={medRingRadius}
-                  fill="rgba(6,10,20,0.72)"
-                  stroke="rgba(148,163,184,0.18)"
-                  strokeWidth="7"
-                />
-                <circle
-                  cx="78"
-                  cy="78"
-                  r={medRingRadius}
-                  fill="none"
-                  stroke={medRunning ? '#f5d77f' : '#d4af37'}
-                  strokeWidth="7"
-                  strokeLinecap="round"
-                  strokeDasharray={medRingCircumference}
-                  strokeDashoffset={medRingDashOffset}
-                  style={{ transition: 'stroke-dashoffset 0.45s linear' }}
-                />
-              </svg>
-
-              <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
-                <span className="font-mono text-2xl sm:text-3xl font-bold text-white tabular-nums tracking-tight">
-                  {medDisplayMins}:{medDisplaySecs}
-                </span>
-                <span className="text-[11px] font-mono text-[#f5d77f] tabular-nums mt-0.5">
-                  {Math.round(medProgress * 100)}%
-                </span>
-                <span className="text-[10px] text-slate-400 mt-0.5 px-2 leading-tight">
-                  {medBreathPhase}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* Controls & 7-Factor Reward Breakdown */}
-          <div className="sm:col-span-7 space-y-3">
-            <div className="rounded-lg bg-[#060a14]/80 border border-slate-800 p-3 space-y-1.5">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-slate-300 font-medium">Награда при завершении</span>
-                <span className="font-mono text-sm font-bold text-[#f5d77f] tabular-nums">
-                  +{medScorePreview.finalXp} XP
-                </span>
-              </div>
-              <div className="text-[11px] font-mono text-slate-300 tabular-nums leading-relaxed">
-                {medScorePreview.formulaText}
-              </div>
-              <div className="text-[11px] text-slate-400 font-mono tabular-nums">
-                Фокус 45% · Устойчивость 35% · Интеллект 20% · +6 Mana
-              </div>
-            </div>
-
-            {medPendingClaimMinutes !== null ? (
-              <form
-                onSubmit={handleClaimMeditation}
-                className="rounded-lg bg-emerald-950/40 border border-emerald-500/45 p-3 space-y-2"
-              >
-                <div className="text-xs font-semibold text-emerald-200">
-                  Сессия {medPendingClaimMinutes} мин завершена! Подтвердите состояние/вывод для зачёта XP:
-                </div>
-                <input
-                  type="text"
-                  value={medClaimProof}
-                  onChange={(e) => setMedClaimProof(e.target.value)}
-                  placeholder="Напр.: Дыхание выровнял, ушла тревога, готов к блоку работы (мин. 12 симв.)"
-                  className="w-full min-h-[40px] rounded-md bg-[#060a14] border border-emerald-500/40 px-3 text-xs text-slate-100 placeholder:text-slate-500"
-                />
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] text-amber-300">
-                    {!medProofCheck.valid ? medProofCheck.reason : 'Готово к зачёту'}
-                  </span>
-                  <button
-                    type="submit"
-                    disabled={!medProofCheck.valid}
-                    className="btn-3d-emerald min-h-[38px] px-3.5 rounded-lg text-xs disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
-                  >
-                    Зачесть медитацию
-                  </button>
-                </div>
-              </form>
-            ) : (
-              <div className="flex items-center gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMedJustCompleted(null);
-                    setMedRunning((r) => !r);
-                  }}
-                  className={`flex-1 min-h-[44px] rounded-lg px-4 text-xs sm:text-sm font-bold flex items-center justify-center gap-2 ${
-                    medRunning ? 'btn-3d-navy text-[#f5d77f]' : 'btn-3d-gold'
-                  }`}
-                >
-                  {medRunning ? (
-                    <>
-                      <Pause className="w-4 h-4" />
-                      <span>Пауза</span>
-                    </>
-                  ) : (
-                    <>
-                      <Play className="w-4 h-4" />
-                      <span>{medElapsedSeconds > 0 ? 'Продолжить' : 'Начать медитацию'}</span>
-                    </>
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleResetMedTimer}
-                  className="btn-3d-navy min-h-[44px] px-3.5 rounded-lg text-xs text-slate-300 flex items-center justify-center gap-1.5"
-                  title="Сбросить таймер"
-                >
-                  <RotateCcw className="w-4 h-4" />
-                  <span>Сброс</span>
-                </button>
-              </div>
-            )}
-
-            {medJustCompleted && (
-              <div className="rounded-lg bg-emerald-950/55 border border-emerald-500/45 px-3 py-2 text-xs text-emerald-200 flex items-center gap-1.5">
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-                <span>{medJustCompleted}</span>
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* Bottom 2-column split: Thought/State Logger + Seasonal Calendar */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-        {/* Thought & State Logger */}
-        <div className="deco-panel rounded-xl p-4 sm:p-5 flex flex-col gap-3.5">
-          <div className="flex items-start justify-between gap-2">
-            <div>
-              <h3 className="font-display text-xl font-bold text-[#f5d77f] flex items-center gap-2">
-                <MessageSquarePlus className="w-5 h-5 text-[#d4af37]" />
-                Логгер мыслей и состояний
-              </h3>
-              <p className="text-xs text-slate-400">
-                Качает Фокус 45% · Устойчивость 35% · Интеллект 20% (мин. {MIN_PROOF_LENGTH} символов)
-              </p>
-            </div>
+          <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Режимы состояния и рефлексии">
             <button
               type="button"
-              onClick={handleToggleVoiceButton}
-              className={`min-h-[34px] px-2.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 shrink-0 transition-colors ${
-                isListeningVoice
-                  ? 'bg-rose-600/85 border-rose-400 text-white animate-pulse'
-                  : 'bg-[#060a14]/85 border-slate-700 text-slate-300 hover:border-[#d4af37] hover:text-[#f5d77f]'
+              role="tab"
+              aria-selected={stateReflectTab === 'mind_thought'}
+              onClick={() => setStateReflectTab('mind_thought')}
+              className={`min-h-[34px] px-2.5 rounded-lg text-xs font-semibold border transition-colors flex items-center gap-1.5 ${
+                stateReflectTab === 'mind_thought'
+                  ? 'bg-[#d4af37]/20 border-[#f5d77f] text-[#f5d77f]'
+                  : 'bg-[#060a14]/80 border-slate-700 text-slate-300 hover:border-slate-500'
               }`}
-              title="Голосовая диктовка мысли через микрофон"
             >
-              {isListeningVoice ? (
-                <>
-                  <MicOff className="w-3.5 h-3.5" />
-                  <span>Стоп</span>
-                </>
-              ) : (
-                <>
-                  <Mic className="w-3.5 h-3.5 text-[#d4af37]" />
-                  <span>Голос</span>
-                </>
-              )}
+              <MessageSquarePlus className="w-3.5 h-3.5" />
+              <span>Опора и мысль</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={stateReflectTab === 'meditation'}
+              onClick={() => setStateReflectTab('meditation')}
+              className={`min-h-[34px] px-2.5 rounded-lg text-xs font-semibold border transition-colors flex items-center gap-1.5 ${
+                stateReflectTab === 'meditation'
+                  ? 'bg-[#d4af37]/20 border-[#f5d77f] text-[#f5d77f]'
+                  : 'bg-[#060a14]/80 border-slate-700 text-slate-300 hover:border-slate-500'
+              }`}
+            >
+              <Timer className="w-3.5 h-3.5" />
+              <span>
+                Медитация
+                {medRunning
+                  ? ` (${medDisplayMins}:${medDisplaySecs})`
+                  : medPendingClaimMinutes !== null
+                    ? ' · Зачёт!'
+                    : ''}
+              </span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={stateReflectTab === 'evening'}
+              onClick={() => setStateReflectTab('evening')}
+              className={`min-h-[34px] px-2.5 rounded-lg text-xs font-semibold border transition-colors flex items-center gap-1.5 ${
+                stateReflectTab === 'evening'
+                  ? 'bg-[#d4af37]/20 border-[#f5d77f] text-[#f5d77f]'
+                  : 'bg-[#060a14]/80 border-slate-700 text-slate-300 hover:border-slate-500'
+              }`}
+            >
+              <Moon className="w-3.5 h-3.5" />
+              <span>Вечерний разбор{eveningClosedSummary ? ' ✓' : ''}</span>
             </button>
           </div>
+        </div>
 
-          {pendingMicConfirm && (
-            <div className="rounded-lg bg-[#0c1428] border border-[#d4af37]/55 p-3 space-y-2 text-xs">
-              <div className="font-semibold text-[#f5d77f]">
-                Подтвердить использование микрофона (однократно)
-              </div>
-              <p className="text-slate-300 leading-relaxed">
-                Микрофон используется только для голосовой диктовки заметок/мыслей в браузере. Подтверждение запомнится в приложении и Google Drive.
-              </p>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPendingMicConfirm(false);
-                    onConfirmMediaPermission?.('mic');
-                    startVoiceDictation();
-                  }}
-                  className="btn-3d-gold min-h-[32px] px-3 rounded-md text-xs font-bold"
-                >
-                  Подтвердить и диктовать
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPendingMicConfirm(false)}
-                  className="btn-3d-navy min-h-[32px] px-3 rounded-md text-xs text-slate-300"
-                >
-                  Отмена
-                </button>
-              </div>
-            </div>
-          )}
-
-          {micError && (
-            <div className="rounded-lg bg-amber-950/55 border border-amber-500/50 px-3 py-2 text-xs text-amber-200">
-              <strong>Микрофон:</strong> {micError}
-            </div>
-          )}
-
-          <form onSubmit={handleLogThought} className="space-y-3">
-            <div className="grid grid-cols-2 gap-1.5">
-              {MOOD_OPTIONS.map((m) => (
+        {/* Single Shared Mood / State Selector Bar */}
+        <div className="rounded-lg bg-sky-950/25 border border-sky-500/30 p-3 space-y-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setManualMoodOverride(null)}
+              className={`min-h-[34px] px-2.5 rounded-md text-[11px] font-semibold border transition-colors ${
+                manualMoodOverride === null
+                  ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                  : 'bg-[#060a14]/75 border-slate-700 text-slate-300 hover:border-emerald-400/60'
+              }`}
+              title="Автоматически определять состояние по сну, срывам и шагам дня"
+            >
+              Авто ({autoMoodDetection.label})
+            </button>
+            {MOOD_OPTIONS.map((m) => {
+              const isSelected = selectedMood === m.id;
+              return (
                 <button
                   key={m.id}
                   type="button"
                   onClick={() => setManualMoodOverride(m.id)}
-                  className={`min-h-[40px] rounded-lg px-2.5 text-left border transition-colors ${
-                    selectedMood === m.id
-                      ? 'bg-[#d4af37]/20 border-[#f5d77f] text-[#f5d77f]'
-                      : 'bg-[#060a14]/70 border-slate-700/80 text-slate-300 hover:border-slate-500'
+                  className={`min-h-[34px] px-2.5 rounded-md text-[11px] font-semibold border transition-colors ${
+                    isSelected
+                      ? 'bg-sky-500/20 border-sky-400 text-sky-200'
+                      : 'bg-[#060a14]/75 border-slate-700 text-slate-300 hover:border-slate-500'
                   }`}
+                  title={m.effect}
                 >
-                  <div className="text-xs font-semibold">{m.label}</div>
-                  <div className="text-[10px] text-slate-400">{m.effect}</div>
+                  {m.label} <span className="text-[10px] opacity-75">· {m.effect}</span>
                 </button>
-              ))}
-            </div>
-
-            <textarea
-              rows={3}
-              value={thoughtText}
-              onChange={(e) => setThoughtText(e.target.value)}
-              placeholder="Зафиксируй реальную мысль, инсайт или состояние (мин. 12 симв.)..."
-              className="w-full rounded-lg bg-[#060a14]/90 border border-slate-700 p-3 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37] resize-none"
-            />
-
-            {!thoughtCheck.valid && (
-              <div className="text-[11px] text-amber-300/90">
-                Для зачёта: {thoughtCheck.reason}
-              </div>
-            )}
-
-            <button
-              type="submit"
-              disabled={!thoughtCheck.valid}
-              className="btn-3d-gold w-full min-h-[44px] rounded-lg text-xs sm:text-sm flex items-center justify-center gap-2 disabled:opacity-45 disabled:cursor-not-allowed"
-            >
-              <Sparkles className="w-4 h-4" />
-              <span>Записать состояние (+XP)</span>
-            </button>
-          </form>
-
-          <div className="space-y-2.5 max-h-48 overflow-y-auto pr-1">
-            {state.thoughts.slice(0, 5).map((th) => (
-              <div
-                key={th.id}
-                className="rounded-lg bg-[#060a14]/70 border border-slate-800 px-3 py-2.5 text-xs space-y-1"
+              );
+            })}
+          </div>
+          <div className="text-[11px] text-sky-200 leading-snug">
+            <strong className="text-sky-300">
+              {manualMoodOverride === null
+                ? `Автосостояние · ${autoMoodDetection.label}: `
+                : `Режим выбран вручную (авторекомендация: ${autoMoodDetection.label}): `}
+            </strong>
+            {autoMoodDetection.reason}
+          </div>
+          <div className="flex flex-wrap gap-1.5 font-mono text-[10px] text-slate-300">
+            {autoMoodDetection.signals.map((sig) => (
+              <span
+                key={sig}
+                className="px-1.5 py-0.5 rounded bg-[#060a14]/85 border border-slate-800"
               >
-                <div className="flex items-center justify-between text-[11px] text-slate-400 font-mono">
-                  <span>{th.timestamp}</span>
-                  <span className="text-[#f5d77f]">+{th.xpEarned} XP</span>
-                </div>
-                <p className="text-slate-200 leading-relaxed">{th.text}</p>
-              </div>
+                {sig}
+              </span>
             ))}
           </div>
         </div>
 
+        {/* Sub-view 1: Psychologist Guidance + Thought/State Logger (sharing the single mood selector above) */}
+        {stateReflectTab === 'mind_thought' && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {/* Psychologist Reality Anchor */}
+            <div
+              className={`rounded-lg border p-3.5 space-y-2.5 text-xs leading-relaxed flex flex-col justify-between ${
+                relapseInfo.isDebuff
+                  ? 'bg-rose-950/30 border-rose-500/45'
+                  : 'bg-[#060a14]/85 border-sky-500/25'
+              }`}
+            >
+              <div className="space-y-2">
+                <div className="text-sm font-bold text-[#f5d77f]">{psychGuidance.modeTitle}</div>
+                <p className="text-slate-200">
+                  <strong className="text-sky-300">Трезвая опора:</strong> {psychGuidance.realityAnchor}
+                </p>
+                <p className="text-slate-200">
+                  <strong className="text-emerald-300">Шаг под текущее состояние:</strong>{' '}
+                  {psychGuidance.actionPrescription}
+                </p>
+              </div>
+              <p className="text-[11px] text-slate-300 pt-2 border-t border-slate-800/80">
+                <strong className="text-[#f5d77f]">Правило без самобичевания:</strong>{' '}
+                {psychGuidance.antiShameRule}
+              </p>
+            </div>
+
+            {/* Thought & State Logger (no duplicate MOOD_OPTIONS selector!) */}
+            <div className="rounded-lg bg-[#060a14]/80 border border-slate-800 p-3.5 flex flex-col gap-3">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <div className="text-sm font-bold text-[#f5d77f]">Логгер мыслей и состояний</div>
+                  <p className="text-[11px] text-slate-400">
+                    Фокус 45% · Устойчивость 35% · Интеллект 20% (мин. {MIN_PROOF_LENGTH} симв.)
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleToggleVoiceButton}
+                  className={`min-h-[34px] px-2.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 shrink-0 transition-colors ${
+                    isListeningVoice
+                      ? 'bg-rose-600/85 border-rose-400 text-white animate-pulse'
+                      : 'bg-[#060a14]/85 border-slate-700 text-slate-300 hover:border-[#d4af37] hover:text-[#f5d77f]'
+                  }`}
+                  title="Голосовая диктовка мысли через микрофон"
+                >
+                  {isListeningVoice ? (
+                    <>
+                      <MicOff className="w-3.5 h-3.5" />
+                      <span>Стоп</span>
+                    </>
+                  ) : (
+                    <>
+                      <Mic className="w-3.5 h-3.5 text-[#d4af37]" />
+                      <span>Голос</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {pendingMicConfirm && (
+                <div className="rounded-lg bg-[#0c1428] border border-[#d4af37]/55 p-3 space-y-2 text-xs">
+                  <div className="font-semibold text-[#f5d77f]">
+                    Подтвердить использование микрофона (однократно)
+                  </div>
+                  <p className="text-slate-300 leading-relaxed">
+                    Микрофон используется только для голосовой диктовки заметок/мыслей в браузере. Подтверждение запомнится в приложении и Google Drive.
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPendingMicConfirm(false);
+                        onConfirmMediaPermission?.('mic');
+                        startVoiceDictation();
+                      }}
+                      className="btn-3d-gold min-h-[32px] px-3 rounded-md text-xs font-bold"
+                    >
+                      Подтвердить и диктовать
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPendingMicConfirm(false)}
+                      className="btn-3d-navy min-h-[32px] px-3 rounded-md text-xs text-slate-300"
+                    >
+                      Отмена
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {micError && (
+                <div className="rounded-lg bg-amber-950/55 border border-amber-500/50 px-3 py-2 text-xs text-amber-200">
+                  <strong>Микрофон:</strong> {micError}
+                </div>
+              )}
+
+              <form onSubmit={handleLogThought} className="space-y-2.5">
+                <textarea
+                  rows={3}
+                  value={thoughtText}
+                  onChange={(e) => setThoughtText(e.target.value)}
+                  placeholder="Зафиксируй реальную мысль, инсайт или состояние (мин. 12 симв.)..."
+                  className="w-full rounded-lg bg-[#060a14]/90 border border-slate-700 p-3 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37] resize-none"
+                />
+
+                {!thoughtCheck.valid && (
+                  <div className="text-[11px] text-amber-300/90">
+                    Для зачёта: {thoughtCheck.reason}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={!thoughtCheck.valid}
+                  className="btn-3d-gold w-full min-h-[40px] rounded-lg text-xs sm:text-sm flex items-center justify-center gap-2 disabled:opacity-45 disabled:cursor-not-allowed"
+                >
+                  <Sparkles className="w-4 h-4" />
+                  <span>Записать состояние (+XP)</span>
+                </button>
+              </form>
+
+              <div className="space-y-2 max-h-40 overflow-y-auto pr-1">
+                {state.thoughts.slice(0, 5).map((th) => (
+                  <div
+                    key={th.id}
+                    className="rounded-lg bg-[#060a14]/70 border border-slate-800 px-3 py-2 text-xs space-y-1"
+                  >
+                    <div className="flex items-center justify-between text-[11px] text-slate-400 font-mono">
+                      <span>{th.timestamp}</span>
+                      <span className="text-[#f5d77f]">+{th.xpEarned} XP</span>
+                    </div>
+                    <p className="text-slate-200 leading-relaxed">{th.text}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Sub-view 2: Interactive Meditation Timer (5, 10, 20 min) */}
+        {stateReflectTab === 'meditation' && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs text-slate-400">
+                После завершения таймера зафиксируйте короткое наблюдение — сработает полный 7-факторный расчёт
+              </p>
+
+              <div className="flex items-center gap-1.5" role="group" aria-label="Длительность медитации">
+                {([5, 10, 20] as const).map((mins) => (
+                  <button
+                    key={mins}
+                    type="button"
+                    onClick={() => handleSelectMedDuration(mins)}
+                    className={`min-h-[36px] px-3 rounded-lg text-xs font-mono font-bold tabular-nums border transition-colors ${
+                      medDurationMin === mins
+                        ? 'bg-[#d4af37] text-[#060a14] border-[#f5d77f]'
+                        : 'bg-[#060a14]/80 text-slate-300 border-slate-700 hover:border-[#d4af37]/60'
+                    }`}
+                  >
+                    {mins} мин
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 items-center">
+              <div className="sm:col-span-5 flex flex-col items-center justify-center py-1">
+                <div className="relative w-40 h-40 flex items-center justify-center">
+                  <svg viewBox="0 0 156 156" className="w-full h-full -rotate-90" aria-hidden="true">
+                    <circle
+                      cx="78"
+                      cy="78"
+                      r={medRingRadius + 8}
+                      fill="none"
+                      stroke="rgba(212,175,55,0.16)"
+                      strokeWidth="1"
+                      strokeDasharray="3 5"
+                    />
+                    <circle
+                      cx="78"
+                      cy="78"
+                      r={medRingRadius}
+                      fill="rgba(6,10,20,0.72)"
+                      stroke="rgba(148,163,184,0.18)"
+                      strokeWidth="7"
+                    />
+                    <circle
+                      cx="78"
+                      cy="78"
+                      r={medRingRadius}
+                      fill="none"
+                      stroke={medRunning ? '#f5d77f' : '#d4af37'}
+                      strokeWidth="7"
+                      strokeLinecap="round"
+                      strokeDasharray={medRingCircumference}
+                      strokeDashoffset={medRingDashOffset}
+                      style={{ transition: 'stroke-dashoffset 0.45s linear' }}
+                    />
+                  </svg>
+
+                  <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
+                    <span className="font-mono text-2xl sm:text-3xl font-bold text-white tabular-nums tracking-tight">
+                      {medDisplayMins}:{medDisplaySecs}
+                    </span>
+                    <span className="text-[11px] font-mono text-[#f5d77f] tabular-nums mt-0.5">
+                      {Math.round(medProgress * 100)}%
+                    </span>
+                    <span className="text-[10px] text-slate-400 mt-0.5 px-2 leading-tight">
+                      {medBreathPhase}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="sm:col-span-7 space-y-3">
+                <div className="rounded-lg bg-[#060a14]/80 border border-slate-800 p-3 space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-slate-300 font-medium">Награда при завершении</span>
+                    <span className="font-mono text-sm font-bold text-[#f5d77f] tabular-nums">
+                      +{medScorePreview.finalXp} XP
+                    </span>
+                  </div>
+                  <div className="text-[11px] font-mono text-slate-300 tabular-nums leading-relaxed">
+                    {medScorePreview.formulaText}
+                  </div>
+                  <div className="text-[11px] text-slate-400 font-mono tabular-nums">
+                    Фокус 45% · Устойчивость 35% · Интеллект 20% · +6 Mana
+                  </div>
+                </div>
+
+                {medPendingClaimMinutes !== null ? (
+                  <form
+                    onSubmit={handleClaimMeditation}
+                    className="rounded-lg bg-emerald-950/40 border border-emerald-500/45 p-3 space-y-2"
+                  >
+                    <div className="text-xs font-semibold text-emerald-200">
+                      Сессия {medPendingClaimMinutes} мин завершена! Подтвердите состояние/вывод для зачёта XP:
+                    </div>
+                    <input
+                      type="text"
+                      value={medClaimProof}
+                      onChange={(e) => setMedClaimProof(e.target.value)}
+                      placeholder="Напр.: Дыхание выровнял, ушла тревога, готов к блоку работы (мин. 12 симв.)"
+                      className="w-full min-h-[40px] rounded-md bg-[#060a14] border border-emerald-500/40 px-3 text-xs text-slate-100 placeholder:text-slate-500"
+                    />
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-amber-300">
+                        {!medProofCheck.valid ? medProofCheck.reason : 'Готово к зачёту'}
+                      </span>
+                      <button
+                        type="submit"
+                        disabled={!medProofCheck.valid}
+                        className="btn-3d-emerald min-h-[38px] px-3.5 rounded-lg text-xs disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
+                      >
+                        Зачесть медитацию
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <div className="flex items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMedJustCompleted(null);
+                        setMedRunning((r) => !r);
+                      }}
+                      className={`flex-1 min-h-[44px] rounded-lg px-4 text-xs sm:text-sm font-bold flex items-center justify-center gap-2 ${
+                        medRunning ? 'btn-3d-navy text-[#f5d77f]' : 'btn-3d-gold'
+                      }`}
+                    >
+                      {medRunning ? (
+                        <>
+                          <Pause className="w-4 h-4" />
+                          <span>Пауза</span>
+                        </>
+                      ) : (
+                        <>
+                          <Play className="w-4 h-4" />
+                          <span>{medElapsedSeconds > 0 ? 'Продолжить' : 'Начать медитацию'}</span>
+                        </>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleResetMedTimer}
+                      className="btn-3d-navy min-h-[44px] px-3.5 rounded-lg text-xs text-slate-300 flex items-center justify-center gap-1.5"
+                      title="Сбросить таймер"
+                    >
+                      <RotateCcw className="w-4 h-4" />
+                      <span>Сброс</span>
+                    </button>
+                  </div>
+                )}
+
+                {medJustCompleted && (
+                  <div className="rounded-lg bg-emerald-950/55 border border-emerald-500/45 px-3 py-2 text-xs text-emerald-200 flex items-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>{medJustCompleted}</span>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Sub-view 3: Evening Review (18:30–23:00) */}
+        {stateReflectTab === 'evening' && (
+          <div className="space-y-3">
+            <p className="text-xs text-slate-400">
+              Закрывает день в Хронике (+30 XP один раз в сутки) и сразу ставит Главный шаг на завтра ({tomorrowLocalKey})
+            </p>
+
+            <form onSubmit={handleSubmitEveningReview} className="space-y-2.5">
+              <div className="space-y-1">
+                <label className="text-[11px] font-medium text-slate-300">
+                  1. Что реально сдвинулось сегодня
+                </label>
+                <input
+                  type="text"
+                  value={eveningMoved}
+                  onChange={(e) => setEveningMoved(e.target.value)}
+                  placeholder="Напр.: Отправил 3 отклика, закрыл тренировку и поправил код"
+                  className="w-full min-h-[38px] rounded-lg bg-[#060a14]/90 border border-slate-700 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[11px] font-medium text-slate-300">
+                  2. Где был триггер / усталость
+                </label>
+                <input
+                  type="text"
+                  value={eveningTrigger}
+                  onChange={(e) => setEveningTrigger(e.target.value)}
+                  placeholder="Напр.: Выключили свет в 14:00, просел по энергии после обеда"
+                  className="w-full min-h-[38px] rounded-lg bg-[#060a14]/90 border border-slate-700 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[11px] font-semibold text-[#f5d77f]">
+                  3. Главный шаг на завтра (автоматически подставится в Главный шаг дня)
+                </label>
+                <input
+                  type="text"
+                  value={eveningTomorrowStep}
+                  onChange={(e) => setEveningTomorrowStep(e.target.value)}
+                  placeholder="Напр.: Собрать 1 AI мини-демо и отправить 5 текстовых откликов"
+                  className="w-full min-h-[38px] rounded-lg bg-[#060a14]/90 border border-[#d4af37]/50 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#f5d77f]"
+                />
+              </div>
+
+              {!canCloseEveningReview && (
+                <div className="text-[11px] text-amber-300/90">
+                  Заполните 1-е и 3-е поле (от 3 символов), чтобы закрыть день и задать шаг на завтра.
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={!canCloseEveningReview}
+                className="btn-3d-gold w-full min-h-[42px] rounded-lg text-xs sm:text-sm font-bold flex items-center justify-center gap-2 disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>
+                  {eveningClosedSummary
+                    ? 'Обновить вечерний разбор (без повторного XP)'
+                    : 'Закрыть день (+30 XP)'}
+                </span>
+              </button>
+            </form>
+
+            {eveningClosedSummary && (
+              <div className="rounded-lg bg-emerald-950/40 border border-emerald-500/45 px-3 py-2 text-[11px] text-emerald-200 space-y-0.5 leading-snug">
+                <div className="font-semibold text-emerald-300">
+                  Вечерний разбор зафиксирован · Шаг на {eveningClosedSummary.tomorrowDateKey} сохранён:
+                </div>
+                <div>«{eveningClosedSummary.tomorrowStep}»</div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Bottom 2-column split: Seasonal Calendar + 30-sec Frame Hook */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         {/* Seasonal Calendar & Blackout Reminders */}
         <div className="deco-panel rounded-xl p-4 sm:p-5 flex flex-col gap-3.5">
           <div className="flex items-start justify-between gap-2">
@@ -2330,10 +2719,7 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
             </div>
           </div>
         </div>
-      </div>
 
-      {/* Compact YouTube Producer «Усатый.ЖиФ» + 30-sec Frame Hook + 18:30 Evening Review */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         {/* 30-sec Frame Hook for YouTube / Shorts */}
         <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-3 border-[#d4af37]/40 flex flex-col">
           <div className="flex flex-wrap items-start justify-between gap-2">
@@ -2391,84 +2777,6 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
               <p className="text-slate-100">{frame3Next}</p>
             </div>
           </div>
-        </div>
-
-        {/* Evening Review (18:30–23:00) */}
-        <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-3 border-sky-500/35 flex flex-col">
-          <div>
-            <h3 className="font-display text-lg sm:text-xl font-bold text-[#f5d77f] flex items-center gap-2">
-              <Moon className="w-5 h-5 text-sky-300 shrink-0" />
-              <span>Вечерний разбор (18:30–23:00)</span>
-            </h3>
-            <p className="text-xs text-slate-400">
-              Закрывает день в Хронике (+30 XP) и сразу ставит Главный шаг на завтра ({tomorrowLocalKey})
-            </p>
-          </div>
-
-          <form onSubmit={handleSubmitEveningReview} className="space-y-2.5 flex-1 flex flex-col">
-            <div className="space-y-1">
-              <label className="text-[11px] font-medium text-slate-300">
-                1. Что реально сдвинулось сегодня
-              </label>
-              <input
-                type="text"
-                value={eveningMoved}
-                onChange={(e) => setEveningMoved(e.target.value)}
-                placeholder="Напр.: Отправил 3 отклика, закрыл тренировку и поправил код"
-                className="w-full min-h-[38px] rounded-lg bg-[#060a14]/90 border border-slate-700 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#d4af37]"
-              />
-            </div>
-
-            <div className="space-y-1">
-              <label className="text-[11px] font-medium text-slate-300">
-                2. Где был триггер / усталость
-              </label>
-              <input
-                type="text"
-                value={eveningTrigger}
-                onChange={(e) => setEveningTrigger(e.target.value)}
-                placeholder="Напр.: Выключили свет в 14:00, просел по энергии после обеда"
-                className="w-full min-h-[38px] rounded-lg bg-[#060a14]/90 border border-slate-700 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
-              />
-            </div>
-
-            <div className="space-y-1">
-              <label className="text-[11px] font-semibold text-[#f5d77f]">
-                3. Главный шаг на завтра (автоматически подставится в Главный шаг дня)
-              </label>
-              <input
-                type="text"
-                value={eveningTomorrowStep}
-                onChange={(e) => setEveningTomorrowStep(e.target.value)}
-                placeholder="Напр.: Собрать 1 AI мини-демо и отправить 5 текстовых откликов"
-                className="w-full min-h-[38px] rounded-lg bg-[#060a14]/90 border border-[#d4af37]/50 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#f5d77f]"
-              />
-            </div>
-
-            {!canCloseEveningReview && (
-              <div className="text-[11px] text-amber-300/90">
-                Заполните 1-е и 3-е поле (от 3 символов), чтобы закрыть день и задать шаг на завтра.
-              </div>
-            )}
-
-            <button
-              type="submit"
-              disabled={!canCloseEveningReview}
-              className="btn-3d-gold w-full min-h-[42px] rounded-lg text-xs sm:text-sm font-bold flex items-center justify-center gap-2 mt-auto disabled:opacity-45 disabled:cursor-not-allowed"
-            >
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-              <span>Закрыть день (+30 XP)</span>
-            </button>
-          </form>
-
-          {eveningClosedSummary && (
-            <div className="rounded-lg bg-emerald-950/40 border border-emerald-500/45 px-3 py-2 text-[11px] text-emerald-200 space-y-0.5 leading-snug">
-              <div className="font-semibold text-emerald-300">
-                Вечерний разбор зафиксирован · Шаг на {eveningClosedSummary.tomorrowDateKey} сохранён:
-              </div>
-              <div>«{eveningClosedSummary.tomorrowStep}»</div>
-            </div>
-          )}
         </div>
       </div>
 

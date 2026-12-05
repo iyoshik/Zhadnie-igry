@@ -5,7 +5,6 @@ import {
   Cloud,
   CloudDownload,
   Download,
-  RefreshCw,
   ShieldCheck,
   Volume2,
   VolumeX,
@@ -34,6 +33,7 @@ import type {
   PersonalProfile,
   PlayerState,
   ProfessionSkill,
+  ProofTierId,
   Quest,
   QuickActionRecord,
   RelapseCategory,
@@ -57,8 +57,10 @@ import {
   calculateActionScore,
   calculateFocusAutoC,
   calculateWalkingAutoC,
+  createInitialRecoveryProgress,
   getLevelInfo,
   getSleepMultiplier,
+  normalizeRelapseRecoveryProgress,
   resolveBookStatus,
   STAT_META,
   validateProofText,
@@ -101,7 +103,8 @@ import {
   computeHabitCycleMetrics,
   createDefaultStarterHabits,
   createHabitFromTemplate,
-  HABIT_SYNERGY_COMBOS,
+  evaluateSynergyCombos,
+  getOrderedSynergyCombos,
   normalizeUniqueSortedDates,
   type HabitCatalogTemplate,
 } from './utils/habitsAndBlindSpots';
@@ -111,12 +114,26 @@ import {
   cleanupLegacyLocalStorageStateKeys,
   flushPendingIdbWrite,
   isLikelyEmptyDefaultState,
+  markHydrationComplete,
   readAllLocalRecoverySnapshots,
   readLegacyLocalStorageSnapshot,
+  requestPersistentStorage,
+  resetHydrationLockForBoot,
   saveCorruptRecoveryRawToIdb,
+  writeDevLastGoodState,
   writePlayerStateToIdb,
   type LegacyLocalStorageSnapshot,
 } from './utils/stateStorage';
+import {
+  appendEventToLog,
+  applyLedgerAdjustmentToState,
+  buildReversalEvent,
+  canAdvanceToCalendarDay,
+  createEventId,
+  findActiveLedgerEntry,
+  getMaxActiveNumericMilestone,
+} from './utils/eventLedger';
+import { evaluateProofEvidence } from './utils/proofTiers';
 import {
   evaluateQuickActionOutcome,
   formatResourceDeltasSummary,
@@ -125,10 +142,8 @@ import {
 import { AvatarPedestal } from './components/AvatarPedestal';
 import { BroadcastOutcomeCard } from './components/BroadcastOutcomeCard';
 import type { QuickActionSubmitPayload } from './components/QuickActionsPanel';
-import {
-  StartupDriveSyncBanner,
-  type DriveAutoSyncInfo,
-} from './components/StartupDriveSyncBanner';
+import { DataSettingsModal } from './components/DataSettingsModal';
+import type { DriveAutoSyncInfo } from './components/StartupDriveSyncBanner';
 import { XpParticles } from './components/XpParticles';
 import { DaySeasonTab, type QuestExecutionPayload } from './components/tabs/DaySeasonTab';
 import {
@@ -324,7 +339,7 @@ function mergeWithBaseState(
   );
 
   const finalEventLog: EventLogEntry[] = restoredDec1Entry
-    ? [restoredDec1Entry, ...rawEventLog].slice(0, 250)
+    ? appendEventToLog(rawEventLog, restoredDec1Entry)
     : [...rawEventLog];
 
   // Reconcile per-day sleep hours & bedtime/wakeTime logs (pure: uses parsed + optional legacy migration snapshot)
@@ -522,7 +537,7 @@ function mergeWithBaseState(
     books: normalizedBooks,
     booksHonestResetDone: true,
     foodLog: mergedFoodLog,
-    eventLog: finalEventLog.slice(0, 250),
+    eventLog: finalEventLog,
     dailyPillarsByDate: pillarsByDate,
     dailyRecordedAtByDate:
       parsed.dailyRecordedAtByDate && typeof parsed.dailyRecordedAtByDate === 'object'
@@ -564,6 +579,9 @@ function mergeWithBaseState(
       parsed.habitComboClaims && typeof parsed.habitComboClaims === 'object'
         ? { ...parsed.habitComboClaims }
         : undefined,
+    habitComboPriorityOrder: Array.isArray(parsed.habitComboPriorityOrder)
+      ? parsed.habitComboPriorityOrder.filter((id): id is string => typeof id === 'string')
+      : undefined,
     taskImportanceById:
       parsed.taskImportanceById && typeof parsed.taskImportanceById === 'object'
         ? { ...parsed.taskImportanceById }
@@ -602,11 +620,36 @@ function mergeWithBaseState(
   };
 
   if (resetDailyIfNewDay) {
-    if (merged.lastActiveDate !== todayKey) {
+    const dayCheck = canAdvanceToCalendarDay(merged.lastActiveDate, todayKey, merged.eventLog);
+    if (dayCheck.allowed) {
+      const prevDate = merged.lastActiveDate;
       merged.lastActiveDate = todayKey;
       merged.todayCategoryCounts = base.todayCategoryCounts;
       merged.todayWalkingMinutes = 0;
       merged.quests = merged.quests.map((q) => ({ ...q, completedToday: false }));
+      if (!isLikelyEmptyDefaultState(merged)) {
+        const nextStreak = merged.relapseControl.debuffActive
+          ? 0
+          : dayCheck.isConsecutiveDay
+            ? merged.streakDays + 1
+            : Math.max(1, merged.streakDays);
+        merged.streakDays = nextStreak;
+        merged.eventLog = appendEventToLog(merged.eventLog, {
+          id: createEventId('ev_day'),
+          timestamp: formatNow(),
+          isoDate: todayKey,
+          recordedAt: new Date().toISOString(),
+          actionKey: `day_advance:${todayKey}`,
+          title: merged.relapseControl.debuffActive
+            ? `Новый календарный день (${todayKey}) · активен дебафф срыва`
+            : `Новый календарный день (${todayKey}) · Серия ${nextStreak}`,
+          detail: merged.relapseControl.debuffActive
+            ? `Переход с ${prevDate} на ${todayKey}: дневные лимиты сброшены, серия заморожена на 0 до закрытия Квеста возврата.`
+            : `Автоматический переход по календарю (${prevDate} → ${todayKey}, Δ ${dayCheck.daysDelta} дн.): дневной анти-фарм и DEC-8 сброшены честно.`,
+          formula: `Календарь: ${prevDate} → ${todayKey} (Δ=${dayCheck.daysDelta}д) · Серия=${nextStreak}`,
+          type: 'system',
+        });
+      }
     }
   }
 
@@ -623,6 +666,7 @@ export default function App() {
     text: string;
   } | null>(null);
   const [isRestoringData, setIsRestoringData] = useState(false);
+  const [showDataSettingsModal, setShowDataSettingsModal] = useState(false);
   const [activeTab, setActiveTab] = useState<TabId>('day_season');
   const [particles, setParticles] = useState<XpParticle[]>([]);
   const [driveAutoSyncInfo, setDriveAutoSyncInfo] = useState<DriveAutoSyncInfo>(() => ({
@@ -655,8 +699,18 @@ export default function App() {
   latestStateRef.current = state;
 
   const persistStateToIdb = useCallback(
-    async (nextState: PlayerState, options?: { allowStarterReset?: boolean }) => {
+    async (
+      nextState: PlayerState,
+      options?: { allowStarterReset?: boolean; bypassHydrationLock?: boolean }
+    ) => {
       if (storageWriteBlockedRef.current && !options?.allowStarterReset) return false;
+      if (
+        !isIdbHydratedRef.current &&
+        !options?.bypassHydrationLock &&
+        !options?.allowStarterReset
+      ) {
+        return false;
+      }
       const res = await writePlayerStateToIdb(nextState, options);
       if (res.ok) {
         lastPersistedStateRef.current = nextState;
@@ -665,7 +719,7 @@ export default function App() {
         }
         return true;
       }
-      if (!res.blockedStarterOverwrite) {
+      if (!res.blockedStarterOverwrite && !res.blockedByHydrationLock) {
         setStorageWarning(
           res.error ??
             'Не удалось записать состояние в IndexedDB — прогресс сохранён в памяти вкладки и синхронизируется с Google Drive.'
@@ -680,6 +734,7 @@ export default function App() {
   useEffect(() => {
     if (idbBootStartedRef.current) return;
     idbBootStartedRef.current = true;
+    resetHydrationLockForBoot();
     let cancelled = false;
 
     void (async () => {
@@ -691,8 +746,14 @@ export default function App() {
 
       let hydrated: PlayerState | null = null;
 
-      // Combine all non-empty local recovery snapshots (primary IDB, latest good backup, prev schema backup, emergency mirror)
-      for (const snap of localSnapshots) {
+      // Process non-empty snapshots first so an empty primary never shadows daily/latest_good/mirror/dev backups
+      const orderedSnapshots = [
+        ...localSnapshots.filter((s) => !isLikelyEmptyDefaultState(s.state)),
+        ...localSnapshots.filter((s) => isLikelyEmptyDefaultState(s.state)),
+      ];
+
+      // Combine all non-empty local recovery snapshots (primary IDB, latest good, prev backup, daily backups, emergency mirror, dev backup)
+      for (const snap of orderedSnapshots) {
         const candidate = mergeWithBaseState(snap.state, true);
         if (!hydrated) {
           hydrated = candidate;
@@ -735,7 +796,7 @@ export default function App() {
       }
 
       if (!storageWriteBlockedRef.current) {
-        const writeRes = await writePlayerStateToIdb(hydrated);
+        const writeRes = await writePlayerStateToIdb(hydrated, { bypassHydrationLock: true });
         if (writeRes.ok) {
           lastPersistedStateRef.current = hydrated;
           if (legacy.hadLegacyData && !legacy.corruptRaw) {
@@ -744,7 +805,11 @@ export default function App() {
           if (writeRes.backend === 'memory' && writeRes.error) {
             setStorageWarning(writeRes.error);
           }
-        } else if (writeRes.error && !writeRes.blockedStarterOverwrite) {
+        } else if (
+          writeRes.error &&
+          !writeRes.blockedStarterOverwrite &&
+          !writeRes.blockedByHydrationLock
+        ) {
           setStorageWarning(writeRes.error);
         }
       }
@@ -752,15 +817,48 @@ export default function App() {
       if (cancelled) return;
       suppressNextAutoSyncRef.current = true;
       latestStateRef.current = hydrated;
+      markHydrationComplete();
       setState(hydrated);
       isIdbHydratedRef.current = true;
       setIdbHydrated(true);
+      void requestPersistentStorage();
     })();
 
     return () => {
       cancelled = true;
     };
   }, []);
+
+  // Retry navigator.storage.persist() once after the first user interaction (browsers grant it more reliably post-engagement)
+  useEffect(() => {
+    if (!idbHydrated) return;
+    let requested = false;
+    const onFirstEngagement = () => {
+      if (requested) return;
+      requested = true;
+      void requestPersistentStorage();
+      window.removeEventListener('pointerdown', onFirstEngagement);
+      window.removeEventListener('keydown', onFirstEngagement);
+    };
+    window.addEventListener('pointerdown', onFirstEngagement, { passive: true });
+    window.addEventListener('keydown', onFirstEngagement, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', onFirstEngagement);
+      window.removeEventListener('keydown', onFirstEngagement);
+    };
+  }, [idbHydrated]);
+
+  // Dev-mode safety mirror: save latest good state every 30s to survive sudden Vite/CLI hard reloads
+  useEffect(() => {
+    if (!idbHydrated || !import.meta.env.DEV) return;
+    writeDevLastGoodState(latestStateRef.current);
+    const timer = window.setInterval(() => {
+      if (!storageWriteBlockedRef.current && isIdbHydratedRef.current) {
+        writeDevLastGoodState(latestStateRef.current);
+      }
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, [idbHydrated]);
 
   // Sync Web Audio enabled state
   useEffect(() => {
@@ -1077,6 +1175,10 @@ export default function App() {
       flushLocalAndCloud();
     };
 
+    const handleBeforeUnload = () => {
+      flushLocalAndCloud();
+    };
+
     const handleFocus = () => {
       const elapsed = Date.now() - lastDrivePullAtRef.current;
       if (elapsed >= 25_000) {
@@ -1090,11 +1192,13 @@ export default function App() {
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('beforeunload', handleBeforeUnload);
     window.addEventListener('focus', handleFocus);
     window.addEventListener('online', handleOnline);
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('beforeunload', handleBeforeUnload);
       window.removeEventListener('focus', handleFocus);
       window.removeEventListener('online', handleOnline);
     };
@@ -1215,7 +1319,7 @@ export default function App() {
     []
   );
 
-  // Core 7-layer action reward applicator (strict Proof-of-Action + factual Auto-C + relapse multiplier)
+  // Core 7-layer action reward applicator (strict Proof-of-Action Tiers + factual Auto-C + cross-screen anti-farm + cascade)
   const applyScoredAction = useCallback(
     (
       title: string,
@@ -1229,20 +1333,48 @@ export default function App() {
         outcomeKind?: ActionOutcomeCard['kind'];
         highlightText?: string;
         artifactUrl?: string;
+        hasPhoto?: boolean;
+        hasTimerOrStructuredLog?: boolean;
+        hasVoiceInput?: boolean;
+        minRequiredTier?: ProofTierId;
+        actionKey?: string;
+        isoDateOverride?: string;
         beforeAfter?: ActionOutcomeCard['beforeAfter'];
         extraUpdater?: (draft: PlayerState, earnedXp: number) => PlayerState;
       }
     ) => {
-      const proofCheck = validateProofText(proofText);
-      if (!proofCheck.valid || autoResult.c <= 0 || baseXp <= 0) {
+      const proofEval = evaluateProofEvidence({
+        proofText,
+        artifactUrl: options?.artifactUrl,
+        hasPhoto: options?.hasPhoto,
+        hasTimerOrStructuredLog: options?.hasTimerOrStructuredLog,
+        hasVoiceInput: options?.hasVoiceInput,
+        minRequiredTier: options?.minRequiredTier,
+      });
+      const trimmedProof = proofText.trim();
+      if (!proofEval.meetsRequirement || autoResult.c <= 0 || baseXp <= 0) {
         soundEngine.playError();
         return;
       }
 
       setState((prev) => {
-        const prevLevel = getLevelInfo(prev.totalXp).level;
-        const score = calculateActionScore(prev, baseXp, category, autoResult.c);
-        if (score.finalXp <= 0) {
+        if (options?.actionKey && findActiveLedgerEntry(prev.eventLog, options.actionKey)) {
+          soundEngine.playClick();
+          return options.extraUpdater ? options.extraUpdater(prev, 0) : prev;
+        }
+
+        const prevLevelInfo = getLevelInfo(prev.totalXp, prev);
+        const prevLevel = prevLevelInfo.level;
+        const score = calculateActionScore(prev, baseXp, category, autoResult.c, {
+          title,
+          proofText: trimmedProof,
+          artifactUrl: proofEval.resolvedArtifactUrl,
+          hasPhoto: options?.hasPhoto,
+          hasTimerOrStructuredLog: options?.hasTimerOrStructuredLog,
+          hasVoiceInput: options?.hasVoiceInput,
+          proofTierOverride: proofEval.tier,
+        });
+        if (score.finalXp <= 0 && !score.hardCappedToZero) {
           return prev;
         }
 
@@ -1255,9 +1387,94 @@ export default function App() {
         }
 
         const nextTotalXp = prev.totalXp + score.finalXp;
-        const nextLevel = getLevelInfo(nextTotalXp).level;
+        const nowLabel = formatNow();
+        const nowIso = new Date().toISOString();
+        const outcomeKind: ActionOutcomeCard['kind'] =
+          options?.outcomeKind ??
+          (options?.eventType === 'recovery'
+            ? 'recovery'
+            : options?.eventType === 'finance'
+              ? 'finance'
+              : options?.eventType === 'stat'
+                ? 'stat'
+                : 'quest');
 
-        if (nextLevel > prevLevel) {
+        const resolvedArtifactUrl = proofEval.resolvedArtifactUrl;
+
+        const todayKeyNow = options?.isoDateOverride || getTodayIso();
+        const nextGoalArtifacts = resolvedArtifactUrl
+          ? upsertGoalArtifactList(prev.goalArtifacts, {
+              id: `art_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+              url: resolvedArtifactUrl,
+              title,
+              dateKey: todayKeyNow,
+              timestamp: nowLabel,
+            })
+          : prev.goalArtifacts;
+
+        const appliedResDeltas = score.resourceDelta;
+
+        const createdEvent: EventLogEntry = {
+          id: createEventId('ev'),
+          timestamp: nowLabel,
+          isoDate: todayKeyNow,
+          recordedAt: nowIso,
+          ...(options?.actionKey ? { actionKey: options.actionKey } : {}),
+          semanticActionTag: score.semanticActionTag,
+          title,
+          detail: `Факт: ${autoResult.factSummary} → Авто-C ${autoResult.c.toFixed(1)}× (${autoResult.tierLabel}) · Улика: ${score.proofTierLabel} · ${score.antiFarmSummary}`,
+          proofText: trimmedProof,
+          proofTier: score.proofTier,
+          proofTierMultiplier: score.proofTierMult,
+          ...(resolvedArtifactUrl
+            ? {
+                artifactUrl: resolvedArtifactUrl,
+                artifactLabel: formatArtifactLabel(resolvedArtifactUrl),
+              }
+            : {}),
+          formula: score.formulaText,
+          xpDelta: score.finalXp,
+          statDeltas: score.statDeltas,
+          resourceDeltas: appliedResDeltas,
+          type: options?.eventType ?? 'quest',
+        };
+
+        let next: PlayerState = {
+          ...prev,
+          totalXp: nextTotalXp,
+          baseStats: nextBaseStats,
+          goalArtifacts: nextGoalArtifacts,
+          lastAutoDifficulty: {
+            factSummary: autoResult.factSummary,
+            c: autoResult.c,
+            tierLabel: autoResult.tierLabel,
+            category,
+            formulaText: score.formulaText,
+          },
+          todayCategoryCounts: {
+            ...prev.todayCategoryCounts,
+            [category]: (prev.todayCategoryCounts[category] ?? 0) + 1,
+          },
+          resources: {
+            hp: Math.min(100, Math.max(0, Math.round(prev.resources.hp + appliedResDeltas.hp))),
+            mana: Math.min(100, Math.max(0, Math.round(prev.resources.mana + appliedResDeltas.mana))),
+            spirit: Math.min(100, Math.max(0, Math.round(prev.resources.spirit + appliedResDeltas.spirit))),
+          },
+          eventLog: appendEventToLog(prev.eventLog, createdEvent),
+          lastSavedAt: nowIso,
+        };
+
+        if (options?.extraUpdater) {
+          next = options.extraUpdater(next, score.finalXp);
+        }
+
+        const nextLevelInfo = getLevelInfo(next.totalXp, next);
+        const nextLevel = nextLevelInfo.level;
+
+        if (score.hardCappedToZero) {
+          soundEngine.playClick();
+          spawnParticle(coords.x, coords.y, '0 XP (лимит)', 'Повтор записан в Хронику', 'sky');
+        } else if (nextLevel > prevLevel) {
           soundEngine.playLevelUp();
           spawnParticle(
             coords.x,
@@ -1272,105 +1489,50 @@ export default function App() {
             coords.x,
             coords.y,
             `+${score.finalXp} XP`,
-            statSummaryParts.join(' · '),
+            nextLevelInfo.gateBlocked
+              ? `XP в запасе · Ворота Ур.${nextLevel + 1}`
+              : statSummaryParts.join(' · '),
             options?.eventType === 'recovery' ? 'emerald' : 'gold'
           );
         }
 
-        const nowLabel = formatNow();
-        const outcomeKind: ActionOutcomeCard['kind'] =
-          options?.outcomeKind ??
-          (options?.eventType === 'recovery'
-            ? 'recovery'
-            : options?.eventType === 'finance'
-              ? 'finance'
-              : options?.eventType === 'stat'
-                ? 'stat'
-                : 'quest');
-
-        const resolvedArtifactUrl =
-          normalizeArtifactUrl(options?.artifactUrl) ?? extractArtifactUrlFromText(proofCheck.trimmed);
+        const gateHint =
+          nextLevelInfo.gateBlocked && nextLevelInfo.nextLevelGate
+            ? `XP накоплен, но Ур. ${nextLevel + 1} ждёт ворота: ${nextLevelInfo.nextLevelGate.missingRequirements
+                .map((m) => m.label)
+                .join(' · ')}`
+            : undefined;
 
         const outcomeCard: ActionOutcomeCard = {
           id: `out_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
           timestamp: nowLabel,
           kind: outcomeKind,
           title,
-          factSummary: `${autoResult.factSummary} · Авто-C ${autoResult.c.toFixed(1)}× (${autoResult.tierLabel})`,
-          proofText: proofCheck.trimmed,
+          factSummary: `${autoResult.factSummary} · Авто-C ${autoResult.c.toFixed(1)}× (${autoResult.tierLabel}) · ${score.cascadeReason}`,
+          proofText: trimmedProof,
+          proofTierLabel: score.proofTierLabel,
           xpDelta: score.finalXp,
-          multiplierText: `Множитель ×${score.totalMultiplier}`,
+          multiplierText: score.hardCappedToZero
+            ? '0 XP · анти-фарм повторов'
+            : `Множитель ×${score.totalMultiplier}`,
           statDeltas: score.statDeltas,
+          resourceDeltas: appliedResDeltas,
+          formulaText: score.formulaText,
           highlightText:
             options?.highlightText ??
-            (nextLevel > prevLevel
-              ? `Новый уровень: Ур. ${prevLevel} → Ур. ${nextLevel}!`
-              : undefined),
+            (score.hardCappedToZero
+              ? score.antiFarmSummary
+              : nextLevel > prevLevel
+                ? `Ворота пройдены! Новый уровень: Ур. ${prevLevel} → Ур. ${nextLevel}!`
+                : gateHint ?? score.restrictionHint),
           ...(resolvedArtifactUrl ? { artifactUrl: resolvedArtifactUrl } : {}),
           beforeAfter: options?.beforeAfter,
         };
 
-        const todayKeyNow = getTodayIso();
-        const nextGoalArtifacts = resolvedArtifactUrl
-          ? upsertGoalArtifactList(prev.goalArtifacts, {
-              id: `art_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-              url: resolvedArtifactUrl,
-              title,
-              dateKey: todayKeyNow,
-              timestamp: nowLabel,
-            })
-          : prev.goalArtifacts;
-
-        let next: PlayerState = {
-          ...prev,
-          totalXp: nextTotalXp,
-          baseStats: nextBaseStats,
+        return {
+          ...next,
           lastOutcomeCard: outcomeCard,
-          goalArtifacts: nextGoalArtifacts,
-          lastAutoDifficulty: {
-            factSummary: autoResult.factSummary,
-            c: autoResult.c,
-            tierLabel: autoResult.tierLabel,
-            category,
-            formulaText: score.formulaText,
-          },
-          todayCategoryCounts: {
-            ...prev.todayCategoryCounts,
-            [category]: (prev.todayCategoryCounts[category] ?? 0) + 1,
-          },
-          resources: {
-            hp: Math.min(100, prev.resources.hp + (category === 'yoga_stretch' ? 4 : 1)),
-            mana: Math.min(100, prev.resources.mana + (category === 'meditation_thoughts' ? 6 : 1)),
-            spirit: Math.min(100, prev.resources.spirit + 2),
-          },
-          eventLog: [
-            {
-              id: `ev_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-              timestamp: nowLabel,
-              isoDate: todayKeyNow,
-              title,
-              detail: `Факт: ${autoResult.factSummary} → Авто-C ${autoResult.c.toFixed(1)}× (${autoResult.tierLabel}) · Множитель ×${score.totalMultiplier}`,
-              proofText: proofCheck.trimmed,
-              ...(resolvedArtifactUrl
-                ? {
-                    artifactUrl: resolvedArtifactUrl,
-                    artifactLabel: formatArtifactLabel(resolvedArtifactUrl),
-                  }
-                : {}),
-              formula: score.formulaText,
-              xpDelta: score.finalXp,
-              statDeltas: score.statDeltas,
-              type: options?.eventType ?? 'quest',
-            },
-            ...prev.eventLog.slice(0, 249),
-          ],
-          lastSavedAt: new Date().toISOString(),
         };
-
-        if (options?.extraUpdater) {
-          next = options.extraUpdater(next, score.finalXp);
-        }
-        return next;
       });
     },
     [spawnParticle]
@@ -1553,17 +1715,22 @@ export default function App() {
     const nowIso = new Date().toISOString();
 
     setState((prev) => {
+      const resolvedUrlPreview =
+        normalizeArtifactUrl(payload.artifactUrl) ??
+        extractArtifactUrlFromText(payload.note ?? payload.title);
       const evalResult = evaluateQuickActionOutcome(prev, {
         title: cleanTitle,
+        note: payload.note,
+        artifactUrl: resolvedUrlPreview,
         classification: payload.classification,
         manualOverride: payload.manualOverride,
         todayDateKey: todayKey,
       });
 
       const isNegative = evalResult.polarity === 'negative';
-      const prevLevel = getLevelInfo(prev.totalXp).level;
+      const prevLevel = getLevelInfo(prev.totalXp, prev).level;
       const nextTotalXp = prev.totalXp + (isNegative ? 0 : evalResult.xpDelta);
-      const nextLevel = getLevelInfo(nextTotalXp).level;
+      const nextLevel = getLevelInfo(nextTotalXp, { ...prev, totalXp: nextTotalXp }).level;
 
       const nextBaseStats = { ...prev.baseStats };
       for (const [k, delta] of Object.entries(evalResult.statDeltas) as [StatKey, number][]) {
@@ -1663,10 +1830,11 @@ export default function App() {
         title: `${isNegative ? '−' : '+'} ${evalResult.title}`,
         factSummary: `${classificationTag} · Повтор #${evalResult.repeatTodayCount}${!isNegative ? ` · Серия ${evalResult.actionStreak} дн.` : ''}`,
         proofText: payload.note ? payload.note : `${evalResult.title} (${evalResult.classificationReason})`,
+        proofTierLabel: evalResult.proofTierLabel,
         xpDelta: evalResult.xpDelta,
         multiplierText: isNegative
           ? '0 XP · вредная привычка'
-          : `Анти-накрутка ×${evalResult.antiFarmMultiplier.toFixed(2)}`,
+          : `Анти-фарм ×${evalResult.antiFarmMultiplier.toFixed(2)}`,
         statDeltas: evalResult.statDeltas,
         resourceDeltas: evalResult.resourceDeltas,
         formulaText: evalResult.causalFormula,
@@ -1714,9 +1882,13 @@ export default function App() {
             id: `ev_${recordId}`,
             timestamp: nowLabel,
             isoDate: todayKey,
+            recordedAt: nowIso,
+            semanticActionTag: evalResult.semanticActionTag,
             title: `${isNegative ? '−' : '+'} ${evalResult.title}`,
             detail: detailParts.join(' · '),
             proofText: payload.note,
+            proofTier: evalResult.proofTier,
+            proofTierMultiplier: evalResult.proofTierMult,
             ...(resolvedArtifactUrl
               ? {
                   artifactUrl: resolvedArtifactUrl,
@@ -1730,7 +1902,7 @@ export default function App() {
             resourceDeltas: evalResult.resourceDeltas,
             type: 'quick_action',
           },
-          ...prev.eventLog.slice(0, 249),
+          ...prev.eventLog,
         ],
         lastSavedAt: nowIso,
       };
@@ -1763,6 +1935,7 @@ export default function App() {
       proofText,
       {
         eventType: 'quest',
+        hasTimerOrStructuredLog: true,
         extraUpdater: (draft) => ({
           ...draft,
           todayWalkingMinutes: draft.todayWalkingMinutes + safeMin,
@@ -1790,6 +1963,7 @@ export default function App() {
         proofCheck.trimmed,
         {
           eventType: 'thought',
+          hasTimerOrStructuredLog: true,
           extraUpdater: (draft, earnedXp) => ({
             ...draft,
             moraleBoostActive: true,
@@ -1837,11 +2011,12 @@ export default function App() {
       whatLost: lost.trimmed,
       recoveryQuest: quest.trimmed,
       resolved: false,
+      recoveryProgress: createInitialRecoveryProgress(2),
     };
 
     setState((prev) => ({
       ...prev,
-      // Honest penalty: reset active streak & morale boost, activate 0.75x debuff, KEEP ALL totalXp & history!
+      // Honest penalty: reset active streak & morale boost, activate 0.75x debuff + 0% sets + 3-step Recovery Quest, KEEP ALL totalXp & history!
       streakDays: 0,
       moraleBoostActive: false,
       resources: {
@@ -1866,79 +2041,247 @@ export default function App() {
         factSummary: `Потери: ${lost.trimmed} · Накопленный XP (${prev.totalXp}) и Хроника сохранены`,
         proofText: happened.trimmed,
         xpDelta: 0,
-        multiplierText: 'Дебафф 0.75× до закрытия Квеста возврата',
-        highlightText: `Квест возврата: ${quest.trimmed}`,
+        multiplierText: 'Дебафф 0.75× · Сеты 0% · Запущен 3-шаговый Квест возврата',
+        highlightText: `Обязательный Квест возврата (0/3): ${quest.trimmed}`,
       },
-      eventLog: [
-        {
-          id: `ev_rel_${Date.now()}`,
-          timestamp: record.timestamp,
-          isoDate: record.isoDate,
-          title: `Срыв зафиксирован: ${categoryLabel}`,
-          detail: `Потеряно: ${lost.trimmed} · Серия сброшена до 0, активен дебафф 0.75× (накопленный XP и история сохранены). Квест возврата: ${quest.trimmed}`,
-          proofText: happened.trimmed,
-          type: 'relapse',
-        },
-        ...prev.eventLog.slice(0, 249),
-      ],
+      eventLog: appendEventToLog(prev.eventLog, {
+        id: createEventId('ev_rel'),
+        timestamp: record.timestamp,
+        isoDate: record.isoDate,
+        recordedAt: new Date().toISOString(),
+        title: `Срыв зафиксирован: ${categoryLabel}`,
+        detail: `Потеряно: ${lost.trimmed} · Серия сброшена до 0, активен дебафф 0.75×, сет-бонусы 0%, запущен обязательный 3-шаговый Квест возврата (накопленный XP сохранён).`,
+        proofText: happened.trimmed,
+        formula: 'Срыв → множитель 0.75× · сеты 0% · ворота уровней закрыты до 3/3 шагов Квеста возврата',
+        type: 'relapse',
+      }),
       lastSavedAt: new Date().toISOString(),
     }));
   };
 
-  const handleResolveRecoveryQuest = (recoveryProof: string, coords: { x: number; y: number }) => {
-    const proofCheck = validateProofText(recoveryProof);
-    if (!proofCheck.valid || !state.relapseControl.debuffActive) {
+  const handleAdvanceRecoveryQuestStep = (
+    step: 1 | 2 | 3,
+    proofText: string,
+    coords: { x: number; y: number }
+  ): { ok: boolean; message?: string } => {
+    const proofEval = evaluateProofEvidence({
+      proofText,
+      minRequiredTier: 'log_timer',
+      minLength: 12,
+    });
+    const currState = latestStateRef.current;
+    if (!proofEval.meetsRequirement || !currState.relapseControl.debuffActive) {
       soundEngine.playError();
-      return;
+      return {
+        ok: false,
+        message:
+          proofEval.rejectionReason ??
+          'Для шага Квеста возврата нужен факт уровня T2+ (конкретные цифры, время сна, минуты разряда или ссылка).',
+      };
+    }
+    const proofCheck = { valid: true, trimmed: proofText.trim() };
+
+    const activeRelapse = currState.relapseControl.history.find(
+      (r) => r.id === currState.relapseControl.activeRelapseId && !r.resolved
+    );
+    if (!activeRelapse) {
+      soundEngine.playError();
+      return { ok: false, message: 'Активная запись срыва не найдена.' };
     }
 
-    const activeRelapse = state.relapseControl.history.find(
-      (r) => r.id === state.relapseControl.activeRelapseId
-    );
-    const title = activeRelapse
-      ? `Квест возврата закрыт (${activeRelapse.categoryLabel})`
-      : 'Квест возврата закрыт · Дебафф снят';
+    const progress = normalizeRelapseRecoveryProgress(activeRelapse);
+    const todayIso = getTodayIso();
+    const nowStr = formatNow();
 
-    applyScoredAction(
-      title,
-      'meditation_thoughts',
-      45,
-      coords,
-      { c: 1.0, tierLabel: 'Возврат в строй', factSummary: 'Выполнен Квест возврата' },
-      proofCheck.trimmed,
-      {
-        eventType: 'recovery',
-        extraUpdater: (draft) => {
-          const nowStr = formatNow();
-          return {
+    if (step === 1) {
+      if (progress.step1DigitalSilenceSleep.completed) {
+        return { ok: false, message: 'Шаг 1 уже выполнен.' };
+      }
+      applyScoredAction(
+        `Квест возврата · Шаг 1/3: цифровая тишина и режим сна (${activeRelapse.categoryLabel})`,
+        'meditation_thoughts',
+        20,
+        coords,
+        { c: 1.0, tierLabel: 'Возврат · Шаг 1/3', factSummary: 'Отсечение триггера + режим сна' },
+        proofCheck.trimmed,
+        {
+          eventType: 'recovery',
+          actionKey: `recovery_step:${activeRelapse.id}:step1`,
+          highlightText: 'Шаг 1/3 закрыт! Откройте Шаг 2: жёсткий разбор причин + физический разряд.',
+          extraUpdater: (draft) => ({
             ...draft,
-            streakDays: Math.max(1, draft.streakDays),
             resources: {
               ...draft.resources,
-              mana: Math.min(100, draft.resources.mana + 12),
-              spirit: Math.min(100, draft.resources.spirit + 12),
+              mana: Math.min(100, draft.resources.mana + 5),
+              spirit: Math.min(100, draft.resources.spirit + 4),
             },
             relapseControl: {
               ...draft.relapseControl,
-              debuffActive: false,
-              activeRelapseId: null,
-              cleanDaysStreak: draft.relapseControl.cleanDaysStreak + 1,
-              lastCleanDayDate: getTodayIso(),
-              history: draft.relapseControl.history.map((item) =>
-                item.id === draft.relapseControl.activeRelapseId
-                  ? {
-                      ...item,
-                      resolved: true,
-                      resolvedAt: nowStr,
-                      recoveryProof: proofCheck.trimmed,
-                    }
-                  : item
-              ),
+              history: draft.relapseControl.history.map((item) => {
+                if (item.id !== activeRelapse.id) return item;
+                const p = normalizeRelapseRecoveryProgress(item);
+                return {
+                  ...item,
+                  recoveryProgress: {
+                    ...p,
+                    step1DigitalSilenceSleep: {
+                      completed: true,
+                      proofText: proofCheck.trimmed,
+                      completedAt: nowStr,
+                      isoDate: todayIso,
+                    },
+                  },
+                };
+              }),
             },
-          };
-        },
+          }),
+        }
+      );
+      return { ok: true, message: 'Шаг 1/3 закрыт — открыт Шаг 2.' };
+    }
+
+    if (step === 2) {
+      if (!progress.step1DigitalSilenceSleep.completed) {
+        soundEngine.playError();
+        return { ok: false, message: 'Сначала закройте Шаг 1 (цифровая тишина + режим сна).' };
+      }
+      if (progress.step2RootCausePhysical.completed) {
+        return { ok: false, message: 'Шаг 2 уже выполнен.' };
+      }
+      applyScoredAction(
+        `Квест возврата · Шаг 2/3: разбор причин и физ. разряд (${activeRelapse.categoryLabel})`,
+        'strength_workout',
+        25,
+        coords,
+        { c: 1.0, tierLabel: 'Возврат · Шаг 2/3', factSummary: 'Разбор триггера + физ. разряд' },
+        proofCheck.trimmed,
+        {
+          eventType: 'recovery',
+          actionKey: `recovery_step:${activeRelapse.id}:step2`,
+          highlightText: `Шаг 2/3 закрыт! Остался Шаг 3: серия из ${progress.step3AnchorStreak.targetDays} календарных дней базовой привычки/якоря.`,
+          extraUpdater: (draft) => ({
+            ...draft,
+            resources: {
+              ...draft.resources,
+              hp: Math.min(100, draft.resources.hp + 4),
+              spirit: Math.min(100, draft.resources.spirit + 5),
+            },
+            relapseControl: {
+              ...draft.relapseControl,
+              history: draft.relapseControl.history.map((item) => {
+                if (item.id !== activeRelapse.id) return item;
+                const p = normalizeRelapseRecoveryProgress(item);
+                return {
+                  ...item,
+                  recoveryProgress: {
+                    ...p,
+                    step2RootCausePhysical: {
+                      completed: true,
+                      proofText: proofCheck.trimmed,
+                      completedAt: nowStr,
+                      isoDate: todayIso,
+                    },
+                  },
+                };
+              }),
+            },
+          }),
+        }
+      );
+      return { ok: true, message: 'Шаг 2/3 закрыт — открыт Шаг 3 (серия якоря).' };
+    }
+
+    // Step 3: Anchor habit / baseline streak across distinct calendar days (anti-same-day-burst)
+    if (!progress.step1DigitalSilenceSleep.completed || !progress.step2RootCausePhysical.completed) {
+      soundEngine.playError();
+      return { ok: false, message: 'Сначала закройте Шаг 1 и Шаг 2 Квеста возврата.' };
+    }
+    if (progress.step3AnchorStreak.completedDates.includes(todayIso)) {
+      soundEngine.playError();
+      return {
+        ok: false,
+        message: `День якоря за сегодня (${todayIso}) уже засчитан (${progress.step3AnchorStreak.completedDates.length}/${progress.step3AnchorStreak.targetDays}). Следующий день откроется после 00:00.`,
+      };
+    }
+
+    const nextDates = Array.from(new Set([...progress.step3AnchorStreak.completedDates, todayIso])).sort();
+    const isFinalStepDone = nextDates.length >= progress.step3AnchorStreak.targetDays;
+
+    applyScoredAction(
+      isFinalStepDone
+        ? `Квест возврата 3/3 закрыт (${activeRelapse.categoryLabel}) · Дебафф снят`
+        : `Квест возврата · Шаг 3/3: день якоря ${nextDates.length}/${progress.step3AnchorStreak.targetDays}`,
+      'meditation_thoughts',
+      isFinalStepDone ? 45 : 20,
+      coords,
+      {
+        c: 1.0,
+        tierLabel: isFinalStepDone ? 'Возврат завершён (3/3)' : `Якорь ${nextDates.length}/${progress.step3AnchorStreak.targetDays}`,
+        factSummary: isFinalStepDone
+          ? `Закрыты все 3 шага Квеста возврата (${nextDates.length} дн. якоря)`
+          : `Засчитан календарный день якоря (${todayIso})`,
+      },
+      proofCheck.trimmed,
+      {
+        eventType: 'recovery',
+        actionKey: `recovery_step:${activeRelapse.id}:step3:${todayIso}`,
+        highlightText: isFinalStepDone
+          ? '3-шаговый Квест возврата полностью закрыт! Дебафф 0.75× снят, сет-бонусы и ворота уровней разблокированы.'
+          : `День якоря ${nextDates.length}/${progress.step3AnchorStreak.targetDays} зафиксирован. Закройте следующий календарный день, чтобы снять дебафф 0.75× и блок сетов.`,
+        extraUpdater: (draft) => ({
+          ...draft,
+          streakDays: isFinalStepDone ? Math.max(nextDates.length, draft.streakDays) : draft.streakDays,
+          resources: {
+            ...draft.resources,
+            mana: Math.min(100, draft.resources.mana + (isFinalStepDone ? 12 : 4)),
+            spirit: Math.min(100, draft.resources.spirit + (isFinalStepDone ? 12 : 5)),
+          },
+          relapseControl: {
+            ...draft.relapseControl,
+            debuffActive: isFinalStepDone ? false : draft.relapseControl.debuffActive,
+            activeRelapseId: isFinalStepDone ? null : draft.relapseControl.activeRelapseId,
+            cleanDaysStreak: isFinalStepDone
+              ? Math.max(nextDates.length, draft.relapseControl.cleanDaysStreak + 1)
+              : draft.relapseControl.cleanDaysStreak,
+            lastCleanDayDate: isFinalStepDone ? todayIso : draft.relapseControl.lastCleanDayDate,
+            history: draft.relapseControl.history.map((item) => {
+              if (item.id !== activeRelapse.id) return item;
+              const p = normalizeRelapseRecoveryProgress(item);
+              const updatedDates = Array.from(
+                new Set([...p.step3AnchorStreak.completedDates, todayIso])
+              ).sort();
+              const done = updatedDates.length >= p.step3AnchorStreak.targetDays;
+              return {
+                ...item,
+                resolved: done ? true : item.resolved,
+                resolvedAt: done ? nowStr : item.resolvedAt,
+                recoveryProof: done ? proofCheck.trimmed : item.recoveryProof,
+                recoveryProgress: {
+                  ...p,
+                  step3AnchorStreak: {
+                    ...p.step3AnchorStreak,
+                    completedDates: updatedDates,
+                    proofsByDate: {
+                      ...p.step3AnchorStreak.proofsByDate,
+                      [todayIso]: proofCheck.trimmed,
+                    },
+                    completed: done,
+                    completedAt: done ? nowStr : undefined,
+                  },
+                },
+              };
+            }),
+          },
+        }),
       }
     );
+
+    return {
+      ok: true,
+      message: isFinalStepDone
+        ? 'Квест возврата 3/3 закрыт! Дебафф снят, сеты и ворота уровней разблокированы.'
+        : `День якоря ${nextDates.length}/${progress.step3AnchorStreak.targetDays} засчитан (${todayIso}).`,
+    };
   };
 
   const handleLogCleanDay = (cleanDayProof: string, coords: { x: number; y: number }) => {
@@ -2004,7 +2347,7 @@ export default function App() {
             detail: picked.title,
             type: 'system',
           },
-          ...prev.eventLog.slice(0, 249),
+          ...prev.eventLog,
         ],
         lastSavedAt: new Date().toISOString(),
       };
@@ -2066,34 +2409,70 @@ export default function App() {
     );
   };
 
-  const handleAdvanceDay = () => {
-    soundEngine.playLevelUp();
-    setState((prev) => {
-      const nextStreak = prev.relapseControl.debuffActive ? 0 : prev.streakDays + 1;
+  const handleAdvanceDay = (): { ok: boolean; message: string } => {
+    const todayKey = getTodayIso();
+    const prev = latestStateRef.current;
+    const check = canAdvanceToCalendarDay(prev.lastActiveDate, todayKey, prev.eventLog);
+
+    if (!check.allowed) {
+      soundEngine.playError();
       return {
-        ...prev,
-        streakDays: nextStreak,
+        ok: false,
+        message:
+          check.reason ??
+          `Текущие календарные сутки (${todayKey}) уже активны — переход на новый день откроется после 00:00.`,
+      };
+    }
+
+    soundEngine.playLevelUp();
+    const nowIso = new Date().toISOString();
+    const prevDate = prev.lastActiveDate;
+    const nextStreak = prev.relapseControl.debuffActive
+      ? 0
+      : check.isConsecutiveDay
+        ? prev.streakDays + 1
+        : 1;
+
+    setState((curr) => {
+      const innerCheck = canAdvanceToCalendarDay(curr.lastActiveDate, todayKey, curr.eventLog);
+      if (!innerCheck.allowed) return curr;
+      const calcStreak = curr.relapseControl.debuffActive
+        ? 0
+        : innerCheck.isConsecutiveDay
+          ? curr.streakDays + 1
+          : 1;
+      return {
+        ...curr,
+        lastActiveDate: todayKey,
+        streakDays: calcStreak,
         todayWalkingMinutes: 0,
         todayCategoryCounts: createInitialState().todayCategoryCounts,
-        quests: prev.quests.map((q) => ({ ...q, completedToday: false })),
-        eventLog: [
-          {
-            id: `ev_${Date.now()}`,
-            timestamp: formatNow(),
-            isoDate: getTodayIso(),
-            title: prev.relapseControl.debuffActive
-              ? 'Новый день (активен дебафф срыва)'
-              : `Новый игровой день · Серия ${nextStreak}`,
-            detail: prev.relapseControl.debuffActive
-              ? 'Дневные счётчики сброшены, но серия не растёт, пока не закрыт активный Квест возврата.'
-              : 'Дневные счётчики анти-накрутки и ходьбы (DEC-8) сброшены, бонус серийности увеличен.',
-            type: 'system',
-          },
-          ...prev.eventLog.slice(0, 249),
-        ],
-        lastSavedAt: new Date().toISOString(),
+        quests: curr.quests.map((q) => ({ ...q, completedToday: false })),
+        eventLog: appendEventToLog(curr.eventLog, {
+          id: createEventId('ev_day'),
+          timestamp: formatNow(),
+          isoDate: todayKey,
+          recordedAt: nowIso,
+          actionKey: `day_advance:${todayKey}`,
+          title: curr.relapseControl.debuffActive
+            ? `Новый день (${todayKey} · активен дебафф срыва)`
+            : `Новый календарный день (${todayKey}) · Серия ${calcStreak}`,
+          detail: curr.relapseControl.debuffActive
+            ? `Календарный переход ${curr.lastActiveDate} → ${todayKey}: дневные счётчики сброшены, серия на паузе до закрытия Квеста возврата.`
+            : `Календарный переход ${curr.lastActiveDate} → ${todayKey} (Δ ${innerCheck.daysDelta} дн.): дневные счётчики анти-фарма и DEC-8 сброшены.`,
+          formula: `Календарь: ${curr.lastActiveDate} → ${todayKey} (Δ=${innerCheck.daysDelta}д) · Серия=${calcStreak}`,
+          type: 'system',
+        }),
+        lastSavedAt: nowIso,
       };
     });
+
+    return {
+      ok: true,
+      message: prev.relapseControl.debuffActive
+        ? `Переход ${prevDate} → ${todayKey} выполнен (серия 0 до закрытия Квеста возврата).`
+        : `Переход ${prevDate} → ${todayKey} выполнен · Серия: ${nextStreak}.`,
+    };
   };
 
   // Inventory Handlers
@@ -2148,7 +2527,7 @@ export default function App() {
             detail: 'Предмет добавлен в арсенал и автоматически экипирован.',
             type: 'item',
           },
-          ...prev.eventLog.slice(0, 249),
+          ...prev.eventLog,
         ],
         lastSavedAt: new Date().toISOString(),
       };
@@ -2172,7 +2551,7 @@ export default function App() {
           detail: `Цвет: ${item.colorName} · Предмет надет, статы пересчитаны.`,
           type: 'item',
         },
-        ...prev.eventLog.slice(0, 249),
+        ...prev.eventLog,
       ],
       lastSavedAt: new Date().toISOString(),
     }));
@@ -2212,7 +2591,7 @@ export default function App() {
                   : 'Фото удалено; центральный блок честно покажет отсутствие фото.',
                 type: 'item',
               },
-              ...prev.eventLog.slice(0, 249),
+              ...prev.eventLog,
             ]
           : prev.eventLog,
         lastSavedAt: new Date().toISOString(),
@@ -2264,7 +2643,7 @@ export default function App() {
             detail: 'Реальное фото формы сохранено в историю замеров и отображается в блоке «Реальная форма и замеры».',
             type: 'stat',
           },
-          ...prev.eventLog.slice(0, 249),
+          ...prev.eventLog,
         ],
         lastSavedAt: new Date().toISOString(),
       };
@@ -2357,7 +2736,7 @@ export default function App() {
           : b
       );
 
-    // 1. Newly completed full book/article -> award completion XP + unlock permanent stat buffs
+    // 1. Newly completed full book/article -> award completion XP once (guarded by ledger actionKey)
     if (nextStatus === 'completed' && prevStatus !== 'completed') {
       const autoResult = calculateFocusAutoC(60);
       applyScoredAction(
@@ -2369,6 +2748,7 @@ export default function App() {
         cleanTakeaway,
         {
           eventType: 'quest',
+          actionKey: `book_completed:${bookId}`,
           highlightText: 'Постоянные баффы характеристик активированы (100%)',
           extraUpdater: (draft) => ({
             ...draft,
@@ -2379,7 +2759,7 @@ export default function App() {
       return;
     }
 
-    // 2. Newly logged summary / notes -> award XP only (permanent stat buffs remain locked until full reading)
+    // 2. Newly logged summary / notes -> award XP once (guarded by ledger actionKey)
     if (nextStatus === 'summary' && prevStatus !== 'summary') {
       const autoResult = calculateFocusAutoC(25);
       applyScoredAction(
@@ -2391,6 +2771,7 @@ export default function App() {
         cleanTakeaway,
         {
           eventType: 'quest',
+          actionKey: `book_summary:${bookId}`,
           highlightText: `Статус «Конспект» · прогресс полной книги ${nextProgress}% (баффы откроются при 100%)`,
           extraUpdater: (draft) => ({
             ...draft,
@@ -2401,47 +2782,92 @@ export default function App() {
       return;
     }
 
-    // 3. Honest reading progress advance in 'in_progress' status
+    // 3. Honest reading progress advance in 'in_progress' status (never re-awards below highest active ledger progress)
     if (nextStatus === 'in_progress' && nextProgress > target.progress) {
-      const delta = Math.max(5, nextProgress - target.progress);
-      const autoResult = calculateFocusAutoC(Math.min(90, delta * 2));
-      applyScoredAction(
-        `Чтение: ${target.title} (${target.progress}% → ${nextProgress}%)`,
-        'english',
-        25,
-        coords,
-        autoResult,
-        cleanTakeaway,
-        {
-          eventType: 'quest',
-          extraUpdater: (draft) => ({
-            ...draft,
-            books: updateBooksList(draft.books),
-          }),
-        }
-      );
-      return;
+      const maxRewardedPct = getMaxActiveNumericMilestone(state.eventLog, `book_progress:${bookId}:`) ?? 0;
+      if (nextProgress > maxRewardedPct) {
+        const delta = Math.max(5, nextProgress - Math.max(target.progress, maxRewardedPct));
+        const autoResult = calculateFocusAutoC(Math.min(90, delta * 2));
+        applyScoredAction(
+          `Чтение: ${target.title} (${target.progress}% → ${nextProgress}%)`,
+          'english',
+          25,
+          coords,
+          autoResult,
+          cleanTakeaway,
+          {
+            eventType: 'quest',
+            actionKey: `book_progress:${bookId}:${nextProgress}`,
+            extraUpdater: (draft) => ({
+              ...draft,
+              books: updateBooksList(draft.books),
+            }),
+          }
+        );
+        return;
+      }
     }
 
-    // 4. Honest status reset, takeaway edit, or non-increasing progress update (no fake XP farm)
+    // 4. Honest status rollback, takeaway edit, or non-increasing progress update (writes reversal if rolling back rewarded status)
     soundEngine.playClick();
-    setState((prev) => ({
-      ...prev,
-      books: updateBooksList(prev.books),
-      eventLog: [
-        {
-          id: `ev_book_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-          timestamp: formatNow(),
-          isoDate: getTodayIso(),
+    const nowLabel = formatNow();
+    const todayKey = getTodayIso();
+    const nowIso = new Date().toISOString();
+    setState((prev) => {
+      let draft: PlayerState = {
+        ...prev,
+        books: updateBooksList(prev.books),
+        lastSavedAt: nowIso,
+      };
+      const addedEvents: EventLogEntry[] = [];
+
+      if (prevStatus === 'completed' && nextStatus !== 'completed') {
+        const activeComp = findActiveLedgerEntry(draft.eventLog, `book_completed:${bookId}`);
+        if (activeComp) {
+          const rev = buildReversalEvent(activeComp, {
+            title: `Откат статуса источника: ${target.title}`,
+            detail: `Статус изменён (${BOOK_STATUS_META[prevStatus].label} → ${BOOK_STATUS_META[nextStatus].label}, ${nextProgress}%): начисленный XP/статы за прочтение скорректированы.`,
+            isoDate: todayKey,
+            timestamp: nowLabel,
+            proofText: cleanTakeaway,
+          });
+          draft = { ...draft, ...applyLedgerAdjustmentToState(draft, rev) };
+          addedEvents.push(rev);
+        }
+      }
+      if (prevStatus === 'summary' && nextStatus === 'not_started') {
+        const activeSum = findActiveLedgerEntry(draft.eventLog, `book_summary:${bookId}`);
+        if (activeSum) {
+          const rev = buildReversalEvent(activeSum, {
+            title: `Откат конспекта источника: ${target.title}`,
+            detail: `Статус сброшен в «Не начато»: начисленный XP/статы за конспект скорректированы.`,
+            isoDate: todayKey,
+            timestamp: nowLabel,
+            proofText: cleanTakeaway,
+          });
+          draft = { ...draft, ...applyLedgerAdjustmentToState(draft, rev) };
+          addedEvents.push(rev);
+        }
+      }
+
+      if (addedEvents.length === 0) {
+        addedEvents.push({
+          id: createEventId('ev_book'),
+          timestamp: nowLabel,
+          isoDate: todayKey,
+          recordedAt: nowIso,
           title: `Обновлён источник: ${target.title}`,
-          detail: `Статус: ${BOOK_STATUS_META[nextStatus].label} · Прогресс: ${nextProgress}%`,
+          detail: `Статус: ${BOOK_STATUS_META[nextStatus].label} · Прогресс: ${nextProgress}% (без повторного XP)`,
           proofText: cleanTakeaway,
           type: 'system',
-        },
-        ...prev.eventLog.slice(0, 249),
-      ],
-      lastSavedAt: new Date().toISOString(),
-    }));
+        });
+      }
+
+      return {
+        ...draft,
+        eventLog: appendEventToLog(draft.eventLog, addedEvents),
+      };
+    });
   };
 
   const handleAddBook = (book: Omit<BookItem, 'id' | 'status' | 'progress' | 'completed'>) => {
@@ -2551,7 +2977,7 @@ export default function App() {
             proofText: noteCheck.trimmed,
             type: 'stat',
           },
-          ...prev.eventLog.slice(0, 249),
+          ...prev.eventLog,
         ],
         lastSavedAt: new Date().toISOString(),
       };
@@ -2583,7 +3009,7 @@ export default function App() {
           detail: `Дней в программе: ${program.length}. Изменения сохранены локально.`,
           type: 'system',
         },
-        ...prev.eventLog.slice(0, 249),
+        ...prev.eventLog,
       ],
       lastSavedAt: new Date().toISOString(),
     }));
@@ -2595,19 +3021,52 @@ export default function App() {
     proofText: string,
     coords: { x: number; y: number }
   ) => {
+    const fieldTitle =
+      field === 'pullups'
+        ? 'подтягиваниях'
+        : field === 'pushups'
+          ? 'отжиманиях'
+          : 'приседаниях за 60с';
+
     if (delta > 0) {
-      const proofCheck = validateProofText(proofText);
-      if (!proofCheck.valid) {
+      const proofEval = evaluateProofEvidence({
+        proofText,
+        minRequiredTier: 'log_timer',
+        minLength: 12,
+      });
+      if (!proofEval.meetsRequirement) {
         soundEngine.playError();
         return;
       }
+      const proofCheck = { valid: true, trimmed: proofText.trim() };
       const nextVal = state.benchmarks[field] + delta;
+      const maxRewarded = getMaxActiveNumericMilestone(state.eventLog, `benchmark:${field}:`);
+      if (maxRewarded !== null && nextVal <= maxRewarded) {
+        soundEngine.playClick();
+        const nowIso = new Date().toISOString();
+        setState((prev) => ({
+          ...prev,
+          benchmarks: {
+            ...prev.benchmarks,
+            [field]: Math.max(0, prev.benchmarks[field] + delta),
+          },
+          eventLog: appendEventToLog(prev.eventLog, {
+            id: createEventId('ev_bm'),
+            timestamp: formatNow(),
+            isoDate: getTodayIso(),
+            recordedAt: nowIso,
+            title: `Корректировка базы в ${fieldTitle} (→ ${nextVal})`,
+            detail: `Значение ≤ ранее зачтённого рекорда (${maxRewarded}) — повторный XP не начисляется.`,
+            proofText: proofCheck.trimmed,
+            type: 'stat',
+          }),
+          lastSavedAt: nowIso,
+        }));
+        return;
+      }
+
       applyScoredAction(
-        field === 'pullups'
-          ? `Рекорд в подтягиваниях (→ ${nextVal})`
-          : field === 'pushups'
-            ? `Рекорд в отжиманиях (→ ${nextVal})`
-            : `Рекорд в приседаниях за 60с (→ ${nextVal})`,
+        `Рекорд в ${fieldTitle} (→ ${nextVal})`,
         'strength_workout',
         field === 'pullups' ? 50 : 25,
         coords,
@@ -2621,6 +3080,8 @@ export default function App() {
         {
           eventType: 'stat',
           outcomeKind: 'workout',
+          minRequiredTier: 'log_timer',
+          actionKey: `benchmark:${field}:${nextVal}`,
           extraUpdater: (draft) => ({
             ...draft,
             benchmarks: {
@@ -2630,16 +3091,46 @@ export default function App() {
           }),
         }
       );
-    } else {
+    } else if (delta < 0) {
       soundEngine.playClick();
-      setState((prev) => ({
-        ...prev,
-        benchmarks: {
-          ...prev.benchmarks,
-          [field]: Math.max(0, prev.benchmarks[field] + delta),
-        },
-        lastSavedAt: new Date().toISOString(),
-      }));
+      const nowLabel = formatNow();
+      const todayKey = getTodayIso();
+      const nowIso = new Date().toISOString();
+      setState((prev) => {
+        const prevVal = prev.benchmarks[field];
+        const nextVal = Math.max(0, prevVal + delta);
+        if (nextVal === prevVal) return prev;
+
+        const activeReward = findActiveLedgerEntry(prev.eventLog, `benchmark:${field}:${prevVal}`);
+        const adjEvent: EventLogEntry = activeReward
+          ? buildReversalEvent(activeReward, {
+              title: `Откат рекорда в ${fieldTitle} (${prevVal} → ${nextVal})`,
+              detail: `Снята отметка рекорда ${prevVal}: XP и статы за эту ступень скорректированы.`,
+              isoDate: todayKey,
+              timestamp: nowLabel,
+            })
+          : {
+              id: createEventId('ev_bm_adj'),
+              timestamp: nowLabel,
+              isoDate: todayKey,
+              recordedAt: nowIso,
+              title: `Корректировка базы в ${fieldTitle} (${prevVal} → ${nextVal})`,
+              detail: 'Значение скорректировано вручную.',
+              type: 'adjustment',
+            };
+
+        const adjusted = activeReward ? applyLedgerAdjustmentToState(prev, adjEvent) : {};
+        return {
+          ...prev,
+          ...adjusted,
+          benchmarks: {
+            ...prev.benchmarks,
+            [field]: nextVal,
+          },
+          eventLog: appendEventToLog(prev.eventLog, adjEvent),
+          lastSavedAt: nowIso,
+        };
+      });
     }
   };
 
@@ -2689,6 +3180,7 @@ export default function App() {
       {
         eventType: 'quest',
         outcomeKind: 'workout',
+        hasTimerOrStructuredLog: true,
         highlightText: `Тренер: ${coachRec.headline} — ${coachRec.nextStep}`,
         extraUpdater: (draft, earnedXp) => {
           const record: WorkoutSessionRecord = {
@@ -2815,7 +3307,7 @@ export default function App() {
       const next: PlayerState = {
         ...prev,
         foodLog: nextFoodLog,
-        eventLog: [...createdEvents, ...prev.eventLog].slice(0, 250),
+        eventLog: appendEventToLog(prev.eventLog, createdEvents),
         lastSavedAt: new Date().toISOString(),
       };
       if (!storageWriteBlockedRef.current && isIdbHydratedRef.current) {
@@ -2856,7 +3348,7 @@ export default function App() {
           proofText: proofCheck.trimmed,
           type: 'finance',
         },
-        ...prev.eventLog.slice(0, 249),
+        ...prev.eventLog,
       ],
       lastSavedAt: new Date().toISOString(),
     }));
@@ -3026,7 +3518,7 @@ export default function App() {
           detail: `Приоритетов: ${profile.priorities.length} · Ограничений: ${profile.constraints.length} · Маяков: ${profile.beacons.length}`,
           type: 'system',
         },
-        ...prev.eventLog.slice(0, 249),
+        ...prev.eventLog,
       ],
       lastSavedAt: new Date().toISOString(),
     }));
@@ -3195,7 +3687,7 @@ export default function App() {
           artifactLabel: formatArtifactLabel(cleanUrl),
           type: 'system',
         },
-        ...prev.eventLog.slice(0, 249),
+        ...prev.eventLog,
       ],
       lastSavedAt: new Date().toISOString(),
     }));
@@ -3219,6 +3711,8 @@ export default function App() {
   }) => {
     const dk = payload.dateKey || getTodayIso();
     const cleanUrl = normalizeArtifactUrl(payload.artifactUrl);
+    const actionKey = `main_step:${dk}`;
+
     if (payload.completed) {
       const coords = payload.coords ?? {
         x: typeof window !== 'undefined' ? window.innerWidth / 2 : 240,
@@ -3240,6 +3734,8 @@ export default function App() {
         {
           eventType: 'pillar_completion',
           outcomeKind: 'quest',
+          actionKey,
+          isoDateOverride: dk,
           artifactUrl: cleanUrl,
           highlightText: 'Главный шаг дня (Деньги / Продукт) выполнен · Приоритет 1.2×',
           extraUpdater: (draft) => {
@@ -3266,35 +3762,53 @@ export default function App() {
       return;
     }
 
+    soundEngine.playClick();
     const nowIso = new Date().toISOString();
-    setState((prev) => ({
-      ...prev,
-      dailyRecordedAtByDate: {
-        ...(prev.dailyRecordedAtByDate ?? {}),
-        [dk]: nowIso,
-      },
-      mainStepByDate: {
-        ...(prev.mainStepByDate ?? {}),
-        [dk]: {
-          text: payload.text,
-          completed: false,
-          ...(cleanUrl ? { artifactUrl: cleanUrl } : {}),
-          recordedAt: nowIso,
+    const nowLabel = formatNow();
+    setState((prev) => {
+      const activeOriginal = findActiveLedgerEntry(prev.eventLog, actionKey);
+      const reversalEvent: EventLogEntry = activeOriginal
+        ? buildReversalEvent(activeOriginal, {
+            title: 'Снята отметка Главного шага дня',
+            detail: `${payload.text} · Обратная корректировка XP и статов по журналу`,
+            isoDate: dk,
+            timestamp: nowLabel,
+            type: 'pillar_completion',
+          })
+        : {
+            id: createEventId('ev_main_step_undo'),
+            timestamp: nowLabel,
+            isoDate: dk,
+            recordedAt: nowIso,
+            actionKey,
+            isReversal: true,
+            title: 'Снята отметка Главного шага дня',
+            detail: payload.text,
+            type: 'pillar_completion',
+          };
+
+      const adjusted = activeOriginal ? applyLedgerAdjustmentToState(prev, reversalEvent) : {};
+
+      return {
+        ...prev,
+        ...adjusted,
+        dailyRecordedAtByDate: {
+          ...(prev.dailyRecordedAtByDate ?? {}),
+          [dk]: nowIso,
         },
-      },
-      eventLog: [
-        {
-          id: `ev_main_step_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          timestamp: formatNow(),
-          isoDate: dk,
-          title: 'Снята отметка Главного шага дня',
-          detail: payload.text,
-          type: 'pillar_completion',
+        mainStepByDate: {
+          ...(prev.mainStepByDate ?? {}),
+          [dk]: {
+            text: payload.text,
+            completed: false,
+            ...(cleanUrl ? { artifactUrl: cleanUrl } : {}),
+            recordedAt: nowIso,
+          },
         },
-        ...prev.eventLog.slice(0, 249),
-      ],
-      lastSavedAt: nowIso,
-    }));
+        eventLog: appendEventToLog(prev.eventLog, reversalEvent),
+        lastSavedAt: nowIso,
+      };
+    });
   };
 
   const handleCompleteBlackoutAction = (payload: {
@@ -3415,6 +3929,8 @@ export default function App() {
       `Главный шаг на ${tomorrowKey}: ${tomorrowStep}`,
     ].filter(Boolean);
 
+    const actionKey = `evening_review:${todayKey}`;
+
     applyScoredAction(
       'Вечерний разбор дня (18:30–23:00)',
       'meditation_thoughts',
@@ -3429,6 +3945,7 @@ export default function App() {
       {
         eventType: 'thought',
         outcomeKind: 'quest',
+        actionKey,
         highlightText: `День закрыт · Главный шаг на завтра (${tomorrowKey}) установлен`,
         extraUpdater: (draft) => ({
           ...draft,
@@ -3483,34 +4000,63 @@ export default function App() {
 
       const prevDates = normalizeUniqueSortedDates(target.completedDates);
       const alreadyDoneToday = prevDates.includes(todayKey);
+      const habitActionKey = `habit:${todayKey}:${habitId}`;
 
       if (alreadyDoneToday) {
         soundEngine.playClick();
         const nextDates = prevDates.filter((d) => d !== todayKey);
-        const updatedHabit: HabitItem = {
+        const tempAfterUndo: HabitItem = {
           ...target,
           completedDates: nextDates,
           totalCompletedAllTime: Math.max(0, target.totalCompletedAllTime - 1),
         };
-        return {
-          ...prev,
-          habits: habits.map((h) => (h.id === habitId ? updatedHabit : h)),
-          eventLog: [
-            {
-              id: `ev_hab_undo_${Date.now()}`,
+        const metricsAfterUndo = computeHabitCycleMetrics(tempAfterUndo, todayKey);
+        const retainedAwardedWeeks = (target.streakBonusWeeksAwarded ?? []).filter(
+          (w) => w <= Math.floor(metricsAfterUndo.totalCycleDays / 7)
+        );
+        const updatedHabit: HabitItem = {
+          ...tempAfterUndo,
+          streakBonusWeeksAwarded: retainedAwardedWeeks,
+        };
+
+        const activeOriginal = findActiveLedgerEntry(prev.eventLog, habitActionKey);
+        const reversalEvent: EventLogEntry = activeOriginal
+          ? buildReversalEvent(activeOriginal, {
+              title: `Снята отметка привычки: ${target.title}`,
+              detail: `Цикл #${target.cycleNumber} (${nextDates.length}/21) · Начисленный XP/статы/ресурсы за эту отметку отменены.`,
+              isoDate: todayKey,
+              timestamp: nowLabel,
+            })
+          : {
+              id: createEventId('ev_hab_undo'),
               timestamp: nowLabel,
               isoDate: todayKey,
+              recordedAt: nowIso,
+              actionKey: habitActionKey,
+              isReversal: true,
               title: `Снята отметка привычки: ${target.title}`,
               detail: `Цикл #${target.cycleNumber} (${nextDates.length}/21)`,
-              type: 'system',
-            },
-            ...prev.eventLog.slice(0, 249),
-          ],
+              type: 'adjustment',
+            };
+
+        const adjusted = activeOriginal ? applyLedgerAdjustmentToState(prev, reversalEvent) : {};
+
+        return {
+          ...prev,
+          ...adjusted,
+          habits: habits.map((h) => (h.id === habitId ? updatedHabit : h)),
+          eventLog: appendEventToLog(prev.eventLog, reversalEvent),
           lastSavedAt: nowIso,
         };
       }
 
       if (prevDates.length >= 21) {
+        soundEngine.playClick();
+        return prev;
+      }
+
+      const alreadyRewardedActive = Boolean(findActiveLedgerEntry(prev.eventLog, habitActionKey));
+      if (alreadyRewardedActive) {
         soundEngine.playClick();
         return prev;
       }
@@ -3561,9 +4107,14 @@ export default function App() {
         spirit: Math.min(100, Math.max(0, Math.round(prev.resources.spirit + appliedRes.spirit))),
       };
 
-      const prevLevel = getLevelInfo(prev.totalXp).level;
+      const prevLevel = getLevelInfo(prev.totalXp, prev).level;
       const nextTotalXp = prev.totalXp + totalAwardXp;
-      const nextLevel = getLevelInfo(nextTotalXp).level;
+      const nextLevel = getLevelInfo(nextTotalXp, {
+        ...prev,
+        totalXp: nextTotalXp,
+        baseStats: nextBaseStats,
+        resources: nextResources,
+      }).level;
 
       if (nextLevel > prevLevel || streakMilestone !== null) {
         soundEngine.playLevelUp();
@@ -3620,20 +4171,24 @@ export default function App() {
         resources: nextResources,
         habits: habits.map((h) => (h.id === habitId ? finalHabit : h)),
         lastOutcomeCard: outcomeCard,
-        eventLog: [
-          {
-            id: `ev_hab_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-            timestamp: nowLabel,
-            isoDate: todayKey,
-            title: evTitle,
-            detail: evDetail,
-            xpDelta: totalAwardXp,
-            statDeltas,
-            resourceDeltas: appliedRes,
-            type: 'quest',
-          },
-          ...prev.eventLog.slice(0, 249),
-        ],
+        eventLog: appendEventToLog(prev.eventLog, {
+          id: createEventId('ev_hab'),
+          timestamp: nowLabel,
+          isoDate: todayKey,
+          recordedAt: nowIso,
+          actionKey: habitActionKey,
+          title: evTitle,
+          detail: evDetail,
+          proofText: `Отметка привычки «${target.title}» за ${todayKey} (${metrics.totalCycleDays}/21)`,
+          formula:
+            streakMilestone !== null
+              ? `Привычка +${baseDailyXp} XP + бонус стрика 7/7 (+${streakBonusXp} XP) = +${totalAwardXp} XP`
+              : `Привычка (день ${metrics.totalCycleDays}/21) = +${totalAwardXp} XP`,
+          xpDelta: totalAwardXp,
+          statDeltas,
+          resourceDeltas: appliedRes,
+          type: 'quest',
+        }),
         lastSavedAt: nowIso,
       };
     });
@@ -3695,7 +4250,7 @@ export default function App() {
           detail: newHabit.description,
           type: 'system',
         },
-        ...prev.eventLog.slice(0, 249),
+        ...prev.eventLog,
       ],
       lastSavedAt: new Date().toISOString(),
     }));
@@ -3736,10 +4291,29 @@ export default function App() {
           detail: `Привычка переведена в следующий цикл 3×7 с сохранением общей истории отметок.`,
           type: 'system',
         },
-        ...prev.eventLog.slice(0, 249),
+        ...prev.eventLog,
       ],
       lastSavedAt: new Date().toISOString(),
     }));
+  };
+
+  const handleReorderComboPriority = (comboId: string, direction: 'up' | 'down') => {
+    soundEngine.playClick();
+    setState((prev) => {
+      const currentOrder = getOrderedSynergyCombos(prev.habitComboPriorityOrder).map((c) => c.id);
+      const idx = currentOrder.indexOf(comboId);
+      if (idx < 0) return prev;
+      const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
+      if (targetIdx < 0 || targetIdx >= currentOrder.length) return prev;
+      const nextOrder = [...currentOrder];
+      const [moved] = nextOrder.splice(idx, 1);
+      nextOrder.splice(targetIdx, 0, moved);
+      return {
+        ...prev,
+        habitComboPriorityOrder: nextOrder,
+        lastSavedAt: new Date().toISOString(),
+      };
+    });
   };
 
   const handleClaimSynergyCombo = (
@@ -3747,74 +4321,103 @@ export default function App() {
     weekKey: string,
     coords: { x: number; y: number }
   ) => {
-    const combo = HABIT_SYNERGY_COMBOS.find((c) => c.id === comboId);
-    if (!combo) return;
-
     const todayKey = getTodayIso();
     const nowLabel = formatNow();
     const nowIso = new Date().toISOString();
 
     setState((prev) => {
       if (prev.habitComboClaims?.[weekKey]) return prev;
+      const evaluatedList = evaluateSynergyCombos(prev, todayKey);
+      const evaluated = evaluatedList.find((item) => item.combo.id === comboId);
+      if (
+        !evaluated ||
+        evaluated.relapseBlocked ||
+        !evaluated.readyToClaimWeekKey ||
+        evaluated.readyToClaimWeekKey !== weekKey ||
+        evaluated.effectiveBonusXp <= 0
+      ) {
+        soundEngine.playError();
+        return prev;
+      }
+
+      const { combo, effectiveBonusXp, effectiveBonusStats, effectiveBonusResources } = evaluated;
 
       const nextBaseStats = { ...prev.baseStats };
-      for (const [k, delta] of Object.entries(combo.bonusStats) as [StatKey, number][]) {
+      for (const [k, delta] of Object.entries(effectiveBonusStats) as [StatKey, number][]) {
         if (typeof delta === 'number' && delta !== 0) {
           nextBaseStats[k] = Math.min(100, Number((nextBaseStats[k] + delta).toFixed(2)));
         }
       }
 
       const nextResources = {
-        hp: Math.min(100, Math.round(prev.resources.hp + (combo.bonusResources.hp ?? 0))),
-        mana: Math.min(100, Math.round(prev.resources.mana + (combo.bonusResources.mana ?? 0))),
-        spirit: Math.min(100, Math.round(prev.resources.spirit + (combo.bonusResources.spirit ?? 0))),
+        hp: Math.min(100, Math.round(prev.resources.hp + (effectiveBonusResources.hp ?? 0))),
+        mana: Math.min(100, Math.round(prev.resources.mana + (effectiveBonusResources.mana ?? 0))),
+        spirit: Math.min(100, Math.round(prev.resources.spirit + (effectiveBonusResources.spirit ?? 0))),
       };
 
-      soundEngine.playLevelUp();
-      spawnParticle(
-        coords.x,
-        coords.y - 20,
-        `СЕТ-БОНУС +${combo.bonusXp} XP`,
-        combo.name,
-        'emerald'
-      );
+      const formulaLine = `База ${combo.bonusXp} XP × Вес приоритета ${Math.round(evaluated.priorityWeightFactor * 100)}% × Контур ${evaluated.contourMultiplier.toFixed(2)}× × ${evaluated.evidenceTier.label} (${evaluated.evidenceTier.multiplier.toFixed(2)}×) = +${effectiveBonusXp} XP`;
 
-      return {
+      const prevLevel = getLevelInfo(prev.totalXp, prev).level;
+      const nextTotalXp = prev.totalXp + effectiveBonusXp;
+      const nextDraft: PlayerState = {
         ...prev,
-        totalXp: prev.totalXp + combo.bonusXp,
+        totalXp: nextTotalXp,
         baseStats: nextBaseStats,
         resources: nextResources,
         habitComboClaims: {
           ...(prev.habitComboClaims ?? {}),
           [weekKey]: nowIso,
         },
+        eventLog: appendEventToLog(prev.eventLog, {
+          id: createEventId('ev_combo'),
+          timestamp: nowLabel,
+          isoDate: todayKey,
+          recordedAt: nowIso,
+          actionKey: `synergy_combo:${weekKey}`,
+          title: `Сет-бонус синергии (окно 7д): «${combo.name}»`,
+          detail: `${combo.subtitle} · Приоритет #${evaluated.priorityIndex + 1} (${Math.round(evaluated.priorityWeightFactor * 100)}%) · ${evaluated.evidenceTier.label}`,
+          proofText: `Окно 7д закрыто 7/7 по всем 3 привычкам · ${evaluated.evidenceTier.detail}`,
+          formula: formulaLine,
+          xpDelta: effectiveBonusXp,
+          statDeltas: effectiveBonusStats,
+          resourceDeltas: effectiveBonusResources,
+          type: 'quest',
+        }),
+        lastSavedAt: nowIso,
+      };
+
+      const nextLevelInfo = getLevelInfo(nextTotalXp, nextDraft);
+      soundEngine.playLevelUp();
+      spawnParticle(
+        coords.x,
+        coords.y - 20,
+        nextLevelInfo.level > prevLevel
+          ? `УРОВЕНЬ ${nextLevelInfo.level}! +${effectiveBonusXp} XP`
+          : `СЕТ-БОНУС +${effectiveBonusXp} XP`,
+        `${combo.name} · ${evaluated.evidenceTier.label}`,
+        'emerald'
+      );
+
+      return {
+        ...nextDraft,
         lastOutcomeCard: {
           id: `out_combo_${Date.now()}`,
           timestamp: nowLabel,
           kind: 'quest',
-          title: `Синергия привычек 7/7: «${combo.name}»`,
-          factSummary: combo.bonusSummary,
+          title: `Синергия привычек (окно 7д): «${combo.name}»`,
+          factSummary: `Приоритет #${evaluated.priorityIndex + 1} (${Math.round(evaluated.priorityWeightFactor * 100)}%) · ${evaluated.evidenceTier.label} · Масштаб ×${evaluated.effectiveScaleMultiplier.toFixed(2)}`,
           proofText: combo.subtitle,
-          xpDelta: combo.bonusXp,
-          statDeltas: combo.bonusStats,
-          resourceDeltas: combo.bonusResources,
-          highlightText: 'Сет-бонус за 3 совместимые привычки (7/7) зачислен!',
+          xpDelta: effectiveBonusXp,
+          statDeltas: effectiveBonusStats,
+          resourceDeltas: effectiveBonusResources,
+          formulaText: formulaLine,
+          highlightText:
+            nextLevelInfo.level > prevLevel
+              ? `Сет-бонус зачислен и открыл Уровень ${nextLevelInfo.level}!`
+              : nextLevelInfo.gateBlocked && nextLevelInfo.nextLevelGate
+                ? `Сет-бонус зачислен (+${effectiveBonusXp} XP в запас до ворот Ур. ${nextLevelInfo.level + 1})`
+                : 'Сет-бонус за скользящие 7/7 зачислен в Хронику!',
         },
-        eventLog: [
-          {
-            id: `ev_combo_${Date.now()}`,
-            timestamp: nowLabel,
-            isoDate: todayKey,
-            title: `Сет-бонус синергии: «${combo.name}» (7/7)`,
-            detail: `${combo.subtitle} · ${combo.bonusSummary}`,
-            xpDelta: combo.bonusXp,
-            statDeltas: combo.bonusStats,
-            resourceDeltas: combo.bonusResources,
-            type: 'quest',
-          },
-          ...prev.eventLog.slice(0, 249),
-        ],
-        lastSavedAt: nowIso,
       };
     });
   };
@@ -3866,7 +4469,7 @@ export default function App() {
           detail: `Перенесено до ${tomorrowKey} · Причина: ${cleanReason}`,
           type: 'system',
         },
-        ...prev.eventLog.slice(0, 249),
+        ...prev.eventLog,
       ],
       lastSavedAt: new Date().toISOString(),
     }));
@@ -3931,6 +4534,8 @@ export default function App() {
       };
     };
 
+    const actionKey = `pillar:${dk}:${payload.pillarId}`;
+
     if (payload.completed) {
       const category: ActionCategory = pillarCategoryMap[payload.pillarId] ?? 'strength_workout';
       const coords = payload.coords ?? {
@@ -3955,6 +4560,8 @@ export default function App() {
         {
           eventType: 'pillar_completion',
           outcomeKind: 'quest',
+          actionKey,
+          isoDateOverride: dk,
           artifactUrl: cleanArtifactUrl,
           highlightText: `4 Столпа дня: ${payload.completedCount}/${payload.totalCount}`,
           extraUpdater: (draft) => ({
@@ -3970,27 +4577,45 @@ export default function App() {
       return;
     }
 
+    soundEngine.playClick();
     const nowIso = new Date().toISOString();
-    setState((prev) => ({
-      ...prev,
-      dailyPillarsByDate: withUpdatedPillarMap(prev),
-      dailyRecordedAtByDate: {
-        ...(prev.dailyRecordedAtByDate ?? {}),
-        [dk]: nowIso,
-      },
-      eventLog: [
-        {
-          id: `ev_pillar_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          timestamp: formatNow(),
-          isoDate: dk,
-          title: `Снята отметка Столпа: ${payload.time} · ${payload.title}`,
-          detail: `${payload.task} · Прогресс дня: ${payload.completedCount}/${payload.totalCount}`,
-          type: 'pillar_completion',
+    const nowLabel = formatNow();
+    setState((prev) => {
+      const activeOriginal = findActiveLedgerEntry(prev.eventLog, actionKey);
+      const reversalEvent: EventLogEntry = activeOriginal
+        ? buildReversalEvent(activeOriginal, {
+            title: `Снята отметка Столпа: ${payload.time} · ${payload.title}`,
+            detail: `${payload.task} · Прогресс дня: ${payload.completedCount}/${payload.totalCount} · Начисленный XP/статы скорректированы`,
+            isoDate: dk,
+            timestamp: nowLabel,
+            type: 'pillar_completion',
+          })
+        : {
+            id: createEventId('ev_pillar_undo'),
+            timestamp: nowLabel,
+            isoDate: dk,
+            recordedAt: nowIso,
+            actionKey,
+            isReversal: true,
+            title: `Снята отметка Столпа: ${payload.time} · ${payload.title}`,
+            detail: `${payload.task} · Прогресс дня: ${payload.completedCount}/${payload.totalCount}`,
+            type: 'pillar_completion',
+          };
+
+      const adjusted = activeOriginal ? applyLedgerAdjustmentToState(prev, reversalEvent) : {};
+
+      return {
+        ...prev,
+        ...adjusted,
+        dailyPillarsByDate: withUpdatedPillarMap(prev),
+        dailyRecordedAtByDate: {
+          ...(prev.dailyRecordedAtByDate ?? {}),
+          [dk]: nowIso,
         },
-        ...prev.eventLog.slice(0, 249),
-      ],
-      lastSavedAt: nowIso,
-    }));
+        eventLog: appendEventToLog(prev.eventLog, reversalEvent),
+        lastSavedAt: nowIso,
+      };
+    });
   };
 
   const handleUpdateYoutube = (
@@ -4356,40 +4981,32 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            <button
-              type="button"
-              disabled={isRestoringData}
-              onClick={() => void handleRestoreLatestData()}
-              className="btn-3d-navy min-h-[38px] px-2.5 sm:px-3 rounded-lg text-xs text-emerald-200 hover:text-emerald-100 flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-60"
-              title="Принудительно подтянуть и объединить последний актуальный снимок из IndexedDB, резервной копии и Google Диска"
-            >
-              <RefreshCw
-                className={`w-3.5 h-3.5 text-emerald-300 ${isRestoringData ? 'animate-spin' : ''}`}
-              />
-              <span className="hidden md:inline">
-                {isRestoringData ? 'Восстанавливаем...' : 'Восстановить данные'}
-              </span>
-              <span className="md:hidden">
-                {isRestoringData ? '...' : 'Восстановить'}
-              </span>
-            </button>
-
+            {/* Compact Save & Sync Status Indicator (opens unified Data & Settings modal) */}
             <button
               type="button"
               onClick={() => {
                 soundEngine.playClick();
-                setActiveTab('goals_lore');
-                window.setTimeout(() => {
-                  document
-                    .getElementById('google-drive-panel')
-                    ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                }, 60);
+                setShowDataSettingsModal(true);
               }}
               className="btn-3d-navy min-h-[38px] px-2.5 sm:px-3 rounded-lg text-xs text-slate-200 hover:text-[#f5d77f] flex items-center gap-1.5 whitespace-nowrap shrink-0"
-              title="Открыть Google Drive (облачные бэкапы и автосинхронизация)"
+              title="Статус сохранения · Открыть единое окно данных, восстановления, JSON-бэкапов и Google Drive"
             >
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  driveAutoSyncInfo.status === 'syncing' ||
+                  driveAutoSyncInfo.status === 'checking' ||
+                  isRestoringData
+                    ? 'bg-[#f5d77f] animate-pulse'
+                    : storageWarning ||
+                        driveAutoSyncInfo.status === 'error' ||
+                        driveAutoSyncInfo.status === 'needs_reauth'
+                      ? 'bg-amber-400'
+                      : 'bg-emerald-400'
+                }`}
+                aria-hidden="true"
+              />
               <Cloud
-                className={`w-4 h-4 ${
+                className={`w-3.5 h-3.5 shrink-0 ${
                   driveAutoSyncInfo.status === 'syncing' || driveAutoSyncInfo.status === 'checking'
                     ? 'text-[#f5d77f] animate-pulse'
                     : driveAutoSyncInfo.status === 'error' ||
@@ -4400,19 +5017,33 @@ export default function App() {
                         : 'text-[#d4af37]'
                 }`}
               />
-              <span className="hidden sm:inline">
-                {driveAutoSyncInfo.status === 'checking'
-                  ? 'Сверка...'
-                  : driveAutoSyncInfo.status === 'syncing'
-                    ? 'Синхр...'
-                    : driveAutoSyncInfo.status === 'needs_reauth'
-                      ? 'Drive: вход'
-                      : driveAutoSyncInfo.status === 'error'
-                        ? 'Drive: !'
-                        : driveAutoSyncInfo.confirmedInSession &&
-                            driveAutoSyncInfo.initialSyncComplete
-                          ? 'Drive ✓'
-                          : 'Локально'}
+              <span className="font-mono tabular-nums text-[11px]">
+                {isRestoringData
+                  ? 'Восст...'
+                  : driveAutoSyncInfo.status === 'checking'
+                    ? 'Сверка...'
+                    : driveAutoSyncInfo.status === 'syncing'
+                      ? 'Синхр...'
+                      : driveAutoSyncInfo.status === 'needs_reauth'
+                        ? 'Drive: вход'
+                        : driveAutoSyncInfo.status === 'error'
+                          ? 'Drive: !'
+                          : (() => {
+                              const d = state.lastSavedAt ? new Date(state.lastSavedAt) : null;
+                              const hhmm =
+                                d && !Number.isNaN(d.getTime())
+                                  ? d.toLocaleTimeString('ru-RU', {
+                                      hour: '2-digit',
+                                      minute: '2-digit',
+                                    })
+                                  : '';
+                              const cloudTag =
+                                driveAutoSyncInfo.confirmedInSession &&
+                                driveAutoSyncInfo.initialSyncComplete
+                                  ? 'Drive ✓'
+                                  : 'IDB ✓';
+                              return hhmm ? `${hhmm} · ${cloudTag}` : cloudTag;
+                            })()}
               </span>
             </button>
 
@@ -4491,24 +5122,19 @@ export default function App() {
         </div>
       )}
 
-      {/* Startup Google Drive Sync Banner (automatic merge & background sync with Hydration Lock) */}
-      <StartupDriveSyncBanner
-        localLastSavedAt={state.lastSavedAt}
-        autoSyncInfo={driveAutoSyncInfo}
-        onImportBackup={handleImportBackup}
-        onPushLocalToDrive={(opts) => pushLocalToDriveNow(latestStateRef.current, opts)}
-        onAutoPullAndMerge={() => pullAndMergeFromDrive({ pushIfChanged: true, silent: false })}
-        onRestoreLatestData={handleRestoreLatestData}
+      {/* Unified Data, Sync & Backups Modal */}
+      <DataSettingsModal
+        open={showDataSettingsModal}
+        onClose={() => setShowDataSettingsModal(false)}
+        state={state}
+        driveAutoSyncInfo={driveAutoSyncInfo}
         isRestoringData={isRestoringData}
+        restoreNotice={restoreNotice}
         onConfirmSessionAutoSync={handleConfirmSessionAutoSync}
-        onOpenDriveSettings={() => {
-          setActiveTab('goals_lore');
-          window.setTimeout(() => {
-            document
-              .getElementById('google-drive-panel')
-              ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-          }, 60);
-        }}
+        onRestoreLatestData={handleRestoreLatestData}
+        onExportBackup={handleExportBackup}
+        onImportBackup={handleImportBackup}
+        onResetToPointA={handleResetToPointA}
       />
 
       {restoreNotice && (
@@ -4680,7 +5306,7 @@ export default function App() {
                 onToggleBlackoutMode={handleToggleBlackoutMode}
                 onAdvanceDay={handleAdvanceDay}
                 onLogRelapse={handleLogRelapse}
-                onResolveRecoveryQuest={handleResolveRecoveryQuest}
+                onAdvanceRecoveryQuestStep={handleAdvanceRecoveryQuestStep}
                 onLogCleanDay={handleLogCleanDay}
                 onCloseDayEveningReview={handleCloseDayEveningReview}
                 onSelectTab={handleSelectTab}
@@ -4688,8 +5314,6 @@ export default function App() {
                 onSetTaskImportance={handleSetTaskImportance}
                 onDeferBlindSpotItem={handleDeferBlindSpotItem}
                 onConfirmMediaPermission={handleConfirmMediaPermission}
-                onRestoreLatestData={handleRestoreLatestData}
-                isRestoringData={isRestoringData}
               />
             )}
 
@@ -4702,6 +5326,7 @@ export default function App() {
                 onSetHabitStatus={handleSetHabitStatus}
                 onStartNextHabitCycle={handleStartNextHabitCycle}
                 onClaimSynergyCombo={handleClaimSynergyCombo}
+                onReorderComboPriority={handleReorderComboPriority}
               />
             )}
 
@@ -4830,7 +5455,7 @@ export default function App() {
                         detail: `${sleepMeta.label} · Множитель сна ${sleepMeta.multiplier}×`,
                         type: 'stat',
                       },
-                      ...prev.eventLog.slice(0, 249),
+                      ...prev.eventLog,
                     ],
                     lastSavedAt: nowIso,
                   };
@@ -4849,7 +5474,9 @@ export default function App() {
                     };
                   }
 
-                  void persistStateToIdb(next);
+                  if (isIdbHydratedRef.current) {
+                    void persistStateToIdb(next);
+                  }
 
                   return {
                     ok: true,
@@ -4911,8 +5538,6 @@ export default function App() {
                 onPlayScanSound={() => soundEngine.playScan()}
                 onPlayErrorSound={() => soundEngine.playError()}
                 onConfirmMediaPermission={handleConfirmMediaPermission}
-                onRestoreLatestData={handleRestoreLatestData}
-                isRestoringData={isRestoringData}
                 driveAutoSyncActive={driveAutoSyncInfo.confirmedInSession}
               />
             )}
@@ -4935,14 +5560,11 @@ export default function App() {
               <GoalsLoreTab
                 state={state}
                 driveAutoSyncInfo={driveAutoSyncInfo}
-                onConfirmSessionAutoSync={handleConfirmSessionAutoSync}
+                onOpenDataSettings={() => setShowDataSettingsModal(true)}
                 onUpdatePersonalProfile={handleUpdatePersonalProfile}
                 onUpdateYoutube={handleUpdateYoutube}
                 onAddGoalArtifact={handleAddGoalArtifact}
                 onRemoveGoalArtifact={handleRemoveGoalArtifact}
-                onExportBackup={handleExportBackup}
-                onImportBackup={handleImportBackup}
-                onResetToPointA={handleResetToPointA}
               />
             )}
 
@@ -4951,8 +5573,6 @@ export default function App() {
                 state={state}
                 onSaveFavorite={handleSaveAiHqFavorite}
                 onRemoveFavorite={handleRemoveAiHqFavorite}
-                onRestoreLatestData={handleRestoreLatestData}
-                isRestoringData={isRestoringData}
               />
             )}
 

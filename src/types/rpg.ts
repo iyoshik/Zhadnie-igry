@@ -77,6 +77,27 @@ export interface PersonalProfile {
   beacons: PersonalBeacon[];
 }
 
+export interface RelapseRecoveryStepState {
+  completed: boolean;
+  proofText?: string;
+  completedAt?: string;
+  isoDate?: string;
+}
+
+export interface RelapseRecoveryAnchorStepState {
+  targetDays: number;
+  completedDates: string[]; // unique YYYY-MM-DD calendar days
+  proofsByDate: Record<string, string>;
+  completed: boolean;
+  completedAt?: string;
+}
+
+export interface RelapseRecoveryQuestProgress {
+  step1DigitalSilenceSleep: RelapseRecoveryStepState;
+  step2RootCausePhysical: RelapseRecoveryStepState;
+  step3AnchorStreak: RelapseRecoveryAnchorStepState;
+}
+
 export interface RelapseRecord {
   id: string;
   timestamp: string;
@@ -89,6 +110,7 @@ export interface RelapseRecord {
   resolved: boolean;
   resolvedAt?: string;
   recoveryProof?: string;
+  recoveryProgress?: RelapseRecoveryQuestProgress;
 }
 
 export interface RelapseControlState {
@@ -238,13 +260,27 @@ export interface QuickActionRecord {
   artifactUrl?: string;
 }
 
+export type ProofTierId =
+  | 'text_note'
+  | 'log_timer'
+  | 'photo_screen'
+  | 'link_artifact'
+  | 'video_voice_verified';
+
 export interface EventLogEntry {
   id: string;
   timestamp: string;
   isoDate?: string;
+  recordedAt?: string;
+  actionKey?: string;
+  semanticActionTag?: string;
+  reversesEventId?: string;
+  isReversal?: boolean;
   title: string;
   detail: string;
   proofText?: string;
+  proofTier?: ProofTierId;
+  proofTierMultiplier?: number;
   artifactUrl?: string;
   artifactLabel?: string;
   formula?: string;
@@ -263,6 +299,7 @@ export interface EventLogEntry {
     | 'thought'
     | 'relapse'
     | 'recovery'
+    | 'adjustment'
     | 'system';
 }
 
@@ -339,6 +376,7 @@ export interface ActionOutcomeCard {
   statDeltas?: Partial<Record<StatKey, number>>;
   resourceDeltas?: ResourceDeltas;
   formulaText?: string;
+  proofTierLabel?: string;
   highlightText?: string;
   artifactUrl?: string;
   beforeAfter?: { label: string; before: string; after: string }[];
@@ -573,6 +611,7 @@ export interface PlayerState {
   financeWeeklyFunnel?: FinanceWeeklyFunnelState;
   habits?: HabitItem[];
   habitComboClaims?: Record<string, string>;
+  habitComboPriorityOrder?: string[];
   taskImportanceById?: Record<string, TaskImportance>;
   deferredItems?: DeferredTaskItem[];
   mediaPermissions?: MediaPermissionsState;
