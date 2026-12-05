@@ -1,13 +1,18 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Calendar,
   Clapperboard,
   Cloud,
   CloudDownload,
   Download,
+  Dumbbell,
+  Flame,
+  LayoutGrid,
   ShieldCheck,
   Volume2,
   VolumeX,
+  Wallet,
   X,
 } from 'lucide-react';
 import type {
@@ -675,6 +680,7 @@ export default function App() {
   } | null>(null);
   const [isRestoringData, setIsRestoringData] = useState(false);
   const [showDataSettingsModal, setShowDataSettingsModal] = useState(false);
+  const [mobileMoreTabsOpen, setMobileMoreTabsOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<TabId>('day_season');
   const [particles, setParticles] = useState<XpParticle[]>([]);
   const [driveAutoSyncInfo, setDriveAutoSyncInfo] = useState<DriveAutoSyncInfo>(() => ({
@@ -4993,13 +4999,13 @@ export default function App() {
 
   return (
     <div
-      className={`min-h-screen bg-[#060a14] text-slate-100 relative overflow-x-hidden ${
+      className={`min-h-screen bg-[#081711] text-[#F4EFE6] relative overflow-x-hidden ${
         state.recordingMode ? 'recording-mode' : ''
       }`}
     >
-      {/* Subtle Art Deco Radial Ambient Background */}
+      {/* Subtle Emerald-Bronze Stitch Radial Ambient Background */}
       <div
-        className="pointer-events-none fixed inset-0 bg-[radial-gradient(ellipse_at_top,rgba(212,175,55,0.09),transparent_55%),radial-gradient(ellipse_at_bottom_right,rgba(15,23,42,0.85),#060a14_70%)] recording-hide"
+        className="pointer-events-none fixed inset-0 bg-[radial-gradient(ellipse_at_top,rgba(200,138,59,0.12),transparent_55%),radial-gradient(ellipse_at_bottom_right,rgba(14,41,30,0.9),#081711_72%)] recording-hide"
         aria-hidden="true"
       />
 
@@ -5007,10 +5013,17 @@ export default function App() {
       <XpParticles particles={particles} />
 
       {/* Compact Sticky Top HUD Bar (<= 52px mobile sticky height) */}
-      <header className="sticky top-0 z-30 h-[52px] border-b border-[#d4af37]/30 bg-[#060a14]/92 backdrop-blur-md">
+      <header className="sticky top-0 z-30 h-[52px] border-b border-[#C88A3B]/40 bg-[#081711]/94 backdrop-blur-md">
         <div className="max-w-[1440px] mx-auto h-full px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-4">
-          <div className="font-display text-base sm:text-xl font-bold tracking-wide text-[#f5d77f] whitespace-nowrap shrink-0">
-            Жадные Игры — RPG OS
+          <div className="flex items-center gap-2 min-w-0 shrink-0">
+            <img
+              src="/logo-zhif-coin.png"
+              alt="Усатый ЖИФ"
+              className="w-7 h-7 sm:w-8 sm:h-8 rounded-full border border-[#C88A3B] object-cover bg-[#0E291E] shrink-0"
+            />
+            <span className="font-display text-base sm:text-xl font-bold tracking-wide text-[#E6B566] whitespace-nowrap">
+              Жадные Игры — RPG OS
+            </span>
           </div>
 
           <div className="hidden lg:flex items-center gap-3.5 text-xs text-slate-300 font-mono tabular-nums whitespace-nowrap">
@@ -5310,7 +5323,7 @@ export default function App() {
       )}
 
       {/* Main Adaptive Workspace: Mobile-First (iPhone SE 2020) & Full 1440px Desktop */}
-      <main className="relative z-10 max-w-[1440px] mx-auto px-3 sm:px-6 py-4 sm:py-6">
+      <main className="relative z-10 max-w-[1440px] mx-auto px-3 sm:px-6 py-4 sm:py-6 pb-24 lg:pb-8">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
           {/* Classic Art Deco Illustrated Avatar Pedestal & 7-Tab Navigation */}
           <div className="lg:col-span-5 xl:col-span-5 lg:sticky lg:top-[68px]">
@@ -5650,6 +5663,95 @@ export default function App() {
           </div>
         </div>
       </main>
+
+      {/* Unified Mobile Bottom HUD Tab Bar (iPhone SE 2020 thumb-level navigation, Stitch pattern) */}
+      <div className="lg:hidden fixed bottom-0 inset-x-0 z-30 px-2 pb-[max(0.45rem,env(safe-area-inset-bottom))] pt-1 bg-gradient-to-t from-[#081711] via-[#081711]/95 to-transparent">
+        {mobileMoreTabsOpen && (
+          <div className="mb-1.5 rounded-xl bg-[#0E291E]/98 border border-[#C88A3B]/60 hud-bevel p-2 grid grid-cols-3 gap-1.5 text-[11px]">
+            {(
+              [
+                { id: 'tree_stats', label: 'Дерево' },
+                { id: 'inventory', label: 'Инвентарь' },
+                { id: 'profession_books', label: 'Профессия' },
+                { id: 'goals_lore', label: 'Цели / Лог' },
+                { id: 'ai_hq', label: 'AI-Штаб' },
+                { id: 'avatar_3d', label: '3D-Аватар' },
+              ] as Array<{ id: TabId; label: string }>
+            ).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  handleSelectTab(item.id);
+                  setMobileMoreTabsOpen(false);
+                }}
+                className={`min-h-[36px] px-2 rounded-lg font-semibold border transition-colors ${
+                  activeTab === item.id
+                    ? 'bg-[#C88A3B] text-[#081711] border-[#E6B566]'
+                    : 'bg-[#081711]/85 text-[#F4EFE6] border-[#5C4018] hover:border-[#C88A3B]'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+        )}
+        <nav
+          aria-label="Мобильная нижняя навигация"
+          className="grid grid-cols-5 gap-1 rounded-xl bg-[#0E291E]/96 border border-[#C88A3B]/55 hud-bevel p-1"
+        >
+          {(
+            [
+              { id: 'day_season' as TabId, label: 'День', Icon: Calendar },
+              { id: 'habits_streaks' as TabId, label: 'Связки', Icon: Flame },
+              { id: 'trainer_food' as TabId, label: 'Тело', Icon: Dumbbell },
+              { id: 'finance' as TabId, label: 'Финансы', Icon: Wallet },
+            ] as const
+          ).map(({ id, label, Icon }) => {
+            const isActive = activeTab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => {
+                  handleSelectTab(id);
+                  setMobileMoreTabsOpen(false);
+                }}
+                className={`flex flex-col items-center justify-center py-1 px-0.5 rounded-lg text-[10.5px] font-semibold transition-colors ${
+                  isActive
+                    ? 'bg-[#143528] border border-[#C88A3B] text-[#E6B566]'
+                    : 'text-[#CFE2D7]/80 hover:text-[#F4EFE6]'
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                <span className="truncate max-w-full mt-0.5">{label}</span>
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => {
+              soundEngine.playClick();
+              setMobileMoreTabsOpen((v) => !v);
+            }}
+            aria-expanded={mobileMoreTabsOpen}
+            className={`flex flex-col items-center justify-center py-1 px-0.5 rounded-lg text-[10.5px] font-semibold transition-colors ${
+              mobileMoreTabsOpen ||
+              activeTab === 'tree_stats' ||
+              activeTab === 'inventory' ||
+              activeTab === 'profession_books' ||
+              activeTab === 'goals_lore' ||
+              activeTab === 'ai_hq' ||
+              activeTab === 'avatar_3d'
+                ? 'bg-[#143528] border border-[#C88A3B] text-[#E6B566]'
+                : 'text-[#CFE2D7]/80 hover:text-[#F4EFE6]'
+            }`}
+          >
+            <LayoutGrid className="w-4 h-4 shrink-0" />
+            <span className="truncate max-w-full mt-0.5">Ещё</span>
+          </button>
+        </nav>
+      </div>
     </div>
   );
 }

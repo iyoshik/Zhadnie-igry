@@ -7,4 +7,5 @@ coverage/
 .env*
 !.env.example
 assets/refs/
+stitch-refs/
 data/field-inbox.jsonl

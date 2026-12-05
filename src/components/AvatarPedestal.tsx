@@ -438,6 +438,9 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
   onSavePillarArtifact,
 }) => {
   const [mobileExpanded, setMobileExpanded] = useState(true);
+  const [pillarsDrawerOpen, setPillarsDrawerOpen] = useState(false);
+  const [outfitDrawerOpen, setOutfitDrawerOpen] = useState(false);
+  const [resourcesDrawerOpen, setResourcesDrawerOpen] = useState(true);
   const [activeBuffDetail, setActiveBuffDetail] = useState<string | null>(null);
   const [selectedProgressIdx, setSelectedProgressIdx] = useState(0);
   const [showReportPreview, setShowReportPreview] = useState(false);
@@ -1412,27 +1415,34 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
         </div>
       )}
 
-      {/* Header Row: Owner Identity + Mobile Collapse Toggle */}
+      {/* Header Row: Local Coin Emblem + Owner Identity + Mobile Collapse Toggle */}
       <div className="flex items-center justify-between gap-2">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <h2
-              className={`font-display font-bold tracking-wide text-[#f5d77f] truncate ${
-                state.recordingMode ? 'text-2xl sm:text-3xl' : 'text-xl sm:text-2xl'
-              }`}
-            >
-              {state.owner.name}
-            </h2>
-            <span className="text-xs sm:text-sm font-mono text-slate-200 tabular-nums whitespace-nowrap font-bold">
-              Ур. {levelInfo.level}
-            </span>
+        <div className="flex items-center gap-2.5 min-w-0">
+          <img
+            src="/logo-zhif-coin.png"
+            alt="Эмблема Усатый ЖИФ"
+            className="w-10 h-10 sm:w-11 sm:h-11 rounded-full border-2 border-[#C88A3B] shadow-md object-cover bg-[#0B2017] shrink-0"
+          />
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <h2
+                className={`font-display font-bold tracking-wide text-[#E6B566] truncate ${
+                  state.recordingMode ? 'text-2xl sm:text-3xl' : 'text-xl sm:text-2xl'
+                }`}
+              >
+                {state.owner.name}
+              </h2>
+              <span className="text-xs sm:text-sm font-mono text-[#F4EFE6] tabular-nums whitespace-nowrap font-bold">
+                Ур. {levelInfo.level}
+              </span>
+            </div>
+            <p className="text-xs text-[#CFE2D7]/80 truncate">
+              {state.owner.age} лет · {state.owner.heightCm} см · {state.owner.weightKg.toFixed(1)} кг · Факт{' '}
+              <span className="font-mono text-[#E6B566] tabular-nums">
+                {effective.confirmedAverageRating}/100
+              </span>
+            </p>
           </div>
-          <p className="text-xs text-slate-400 truncate">
-            {state.owner.age} лет · {state.owner.heightCm} см · {state.owner.weightKg.toFixed(1)} кг · Факт{' '}
-            <span className="font-mono text-[#f5d77f] tabular-nums">
-              {effective.confirmedAverageRating}/100
-            </span>
-          </p>
         </div>
 
         <button
@@ -1490,16 +1500,29 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
         </div>
       )}
 
-      {/* 4 Pillars · Daily Minimum & 06:30–23:00 Schedule Card */}
-      <div className="rounded-lg bg-[#060a14]/90 border border-[#d4af37]/35 p-2.5 space-y-2">
+      {/* 4 Pillars · Collapsible HUD Drawer (Daily Minimum & 06:30–23:00 Schedule) */}
+      <div className="rounded-lg bg-[#0B2017]/92 border border-[#C88A3B]/45 hud-bevel p-2.5 space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-1.5">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <span className="text-xs font-semibold tracking-wide text-[#f5d77f] truncate">
+          <button
+            type="button"
+            onClick={() => {
+              soundEngine.playClick();
+              setPillarsDrawerOpen((v) => !v);
+            }}
+            aria-expanded={pillarsDrawerOpen}
+            className="flex items-center gap-1.5 min-w-0 text-left group"
+          >
+            {pillarsDrawerOpen ? (
+              <ChevronUp className="w-3.5 h-3.5 text-[#E6B566] shrink-0" />
+            ) : (
+              <ChevronDown className="w-3.5 h-3.5 text-[#E6B566] shrink-0" />
+            )}
+            <span className="text-xs font-semibold tracking-wide text-[#E6B566] group-hover:text-[#F4EFE6] truncate">
               {pillarsPanelTab === 'pillars'
                 ? '4 Столпа · Минимум дня'
                 : 'Распорядок 06:30–23:00'}
             </span>
-          </div>
+          </button>
           <div className="flex flex-wrap items-center gap-1 shrink-0">
             <button
               type="button"
@@ -1629,7 +1652,7 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
               className={`px-2 py-0.5 rounded border text-[11px] font-mono font-bold tabular-nums shrink-0 ${
                 completedPillarsCount === DAILY_PILLARS.length
                   ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200'
-                  : 'bg-[#d4af37]/15 border-[#d4af37]/45 text-[#f5d77f]'
+                  : 'bg-[#C88A3B]/15 border-[#C88A3B]/50 text-[#E6B566]'
               }`}
             >
               {completedPillarsCount}/{DAILY_PILLARS.length}
@@ -1637,6 +1660,26 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
           </div>
         </div>
 
+        {!pillarsDrawerOpen && (
+          <button
+            type="button"
+            onClick={() => {
+              soundEngine.playClick();
+              setPillarsDrawerOpen(true);
+            }}
+            className="w-full text-left rounded bg-[#081711]/85 border border-[#5C4018]/70 hover:border-[#C88A3B]/70 px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px] text-[#CFE2D7]"
+          >
+            <span className="truncate">
+              <strong className="text-[#E6B566]">Шаг дня:</strong>{' '}
+              {mainStep.completed ? '✓ ' : ''}
+              {displayedMainStepText}
+            </span>
+            <span className="text-[10px] font-mono text-[#E6B566] shrink-0">Открыть ящик</span>
+          </button>
+        )}
+
+        {pillarsDrawerOpen && (
+          <div className="space-y-2">
         {/* Compact Switcher: 4 Pillars | Daily Schedule 06:30–23:00 */}
         <div className="grid grid-cols-2 gap-1">
           <button
@@ -2322,6 +2365,8 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
             </div>
           </div>
         )}
+          </div>
+        )}
       </div>
 
       {/* Collapsible Avatar Core */}
@@ -2444,19 +2489,32 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
                 />
               </div>
 
-              {/* Expanded Avatar Outfit & Quick Actions Menu (cleanly below the pedestal) */}
-              <div className="border-t border-[#d4af37]/30 bg-[#070d1c] p-3 space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-1.5">
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-[#f5d77f]">
-                    Облик и меню аватара
+              {/* Collapsible Avatar Outfit & Quick Actions Drawer (cleanly below unobstructed portrait) */}
+              <div className="border-t border-[#C88A3B]/35 bg-[#0B2017] p-2.5 space-y-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playClick();
+                    setOutfitDrawerOpen((v) => !v);
+                  }}
+                  aria-expanded={outfitDrawerOpen}
+                  className="w-full flex flex-wrap items-center justify-between gap-1.5 text-left"
+                >
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-[#E6B566] flex items-center gap-1.5">
+                    {outfitDrawerOpen ? (
+                      <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    <span>Облик и меню аватара</span>
                   </span>
-                  <span className="text-[10px] text-slate-400">
-                    {state.avatarMode === 'starter'
-                      ? 'Сейчас видна форма тела — выберите «В костюме» для смены образа'
-                      : 'Сейчас образ в костюме — выберите «Форма тела» для сравнения'}
+                  <span className="text-[10px] font-mono text-[#CFE2D7]/80">
+                    {state.avatarMode === 'starter' ? 'Форма тела' : `Костюм (${equippedItems.length})`} · 3D · Сила 75
                   </span>
-                </div>
+                </button>
 
+                {outfitDrawerOpen && (
+                  <div className="space-y-2.5 pt-1">
                 {/* Clear 2-Way Outfit Switcher */}
                 <div className="grid grid-cols-2 gap-2">
                   <button
@@ -2568,6 +2626,8 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
                     <span className="truncate">Полный рост</span>
                   </button>
                 </div>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -2881,9 +2941,9 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
                   <strong className="text-[#f5d77f]">{levelInfo.progressPct}%</strong>
                 </span>
               </div>
-              <div className="relative h-2.5 w-full rounded-sm bg-[#04070f] border border-[#d4af37]/50 overflow-hidden p-[1px]">
+              <div className="relative h-2.5 w-full rounded-sm bg-[#081711] border border-[#C88A3B]/55 overflow-hidden p-[1px]">
                 <div
-                  className="h-full rounded-[2px] bg-gradient-to-r from-[#8f6b00] via-[#d4af37] to-[#fff1b8] transition-[width] duration-700 ease-out"
+                  className="h-full rounded-[2px] bar-glow-terracotta transition-[width] duration-700 ease-out"
                   style={{ width: `${Math.max(2, levelInfo.progressPct)}%` }}
                 />
               </div>
@@ -2989,8 +3049,87 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
           )}
         </div>
 
-        {/* Resource Bars: HP (Тело), Фокус (Mana), Дух (Spirit) + XP Level */}
-        <div className="space-y-2.5 pt-1">
+        {/* 4 Compact Peripheral HUD Quick-Jump Cards (Stitch MMORPG HUD pattern, never covers avatar) */}
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => onSelectTab('trainer_food')}
+            className="rounded-lg bg-[#0E291E]/90 border border-[#C88A3B]/45 hover:border-[#E6B566] hud-bevel px-2.5 py-2 text-left transition-colors"
+          >
+            <div className="text-[11px] font-display font-bold text-[#E6B566] flex items-center gap-1">
+              <Dumbbell className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Состояние</span>
+            </div>
+            <div className="text-[10px] font-mono text-[#CFE2D7] tabular-nums truncate mt-0.5">
+              {state.owner.weightKg.toFixed(1)} кг · Сон {state.owner.sleepHours.toFixed(1)}ч
+            </div>
+          </button>
+          <button
+            type="button"
+            onClick={() => onSelectTab('finance')}
+            className="rounded-lg bg-[#0E291E]/90 border border-[#C88A3B]/45 hover:border-[#E6B566] hud-bevel px-2.5 py-2 text-left transition-colors"
+          >
+            <div className="text-[11px] font-display font-bold text-[#E6B566] flex items-center gap-1">
+              <Wallet className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Трекеры</span>
+            </div>
+            <div className="text-[10px] font-mono text-[#CFE2D7] tabular-nums truncate mt-0.5">
+              Долг: {remainingDebt} ₴ · AI ${state.finance.monthlyIncomeUsd}
+            </div>
+          </button>
+          <button
+            type="button"
+            onClick={() => onSelectTab('tree_stats')}
+            className="rounded-lg bg-[#0E291E]/90 border border-[#C88A3B]/45 hover:border-[#E6B566] hud-bevel px-2.5 py-2 text-left transition-colors"
+          >
+            <div className="text-[11px] font-display font-bold text-[#E6B566] flex items-center gap-1">
+              <Brain className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Статы и Дерево</span>
+            </div>
+            <div className="text-[10px] font-mono text-emerald-300 tabular-nums truncate mt-0.5">
+              Факт {effective.confirmedAverageRating}/100 · {state.totalXp} XP
+            </div>
+          </button>
+          <button
+            type="button"
+            onClick={() => onSelectTab('goals_lore')}
+            className="rounded-lg bg-[#0E291E]/90 border border-[#C88A3B]/45 hover:border-[#E6B566] hud-bevel px-2.5 py-2 text-left transition-colors"
+          >
+            <div className="text-[11px] font-display font-bold text-[#E6B566] flex items-center gap-1">
+              <Target className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Прогресс и Лог</span>
+            </div>
+            <div className="text-[10px] font-mono text-[#E6B566] tabular-nums truncate mt-0.5">
+              YT {state.youtube.subscribers}/{state.youtube.subscribersGoal} · Лог {state.eventLog.length}
+            </div>
+          </button>
+        </div>
+
+        {/* Collapsible Resource & Contour Drawer: HP, Mana, Spirit + XP Level */}
+        <div className="rounded-lg bg-[#0B2017]/85 border border-[#C88A3B]/35 p-2.5 space-y-2.5">
+          <button
+            type="button"
+            onClick={() => {
+              soundEngine.playClick();
+              setResourcesDrawerOpen((v) => !v);
+            }}
+            aria-expanded={resourcesDrawerOpen}
+            className="w-full flex items-center justify-between gap-2 text-left"
+          >
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-[#E6B566] flex items-center gap-1.5">
+              {resourcesDrawerOpen ? (
+                <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span>Ресурсы и контур</span>
+            </span>
+            <span className="text-[10px] font-mono text-[#CFE2D7] tabular-nums">
+              HP {hpDisplay} · M {manaDisplay} · Д {spiritDisplay}
+            </span>
+          </button>
+          {resourcesDrawerOpen && (
+          <div className="space-y-2.5 pt-0.5">
           <ResourceGauge
             label="HP · Тело"
             value={hpDisplay}
@@ -3094,9 +3233,9 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
                 {levelInfo.currentLevelXp} / {levelInfo.xpForNextLevel} XP
               </span>
             </div>
-            <div className="h-2.5 w-full rounded-sm bg-[#060a14] border border-[#d4af37]/35 overflow-hidden p-[1px]">
+            <div className="h-2.5 w-full rounded-sm bg-[#081711] border border-[#C88A3B]/45 overflow-hidden p-[1px]">
               <div
-                className="h-full rounded-[2px] bg-gradient-to-r from-[#a67c00] via-[#d4af37] to-[#f5d77f] transition-all duration-300"
+                className="h-full rounded-[2px] bar-glow-terracotta transition-all duration-300"
                 style={{ width: `${levelInfo.progressPct}%` }}
               />
             </div>
@@ -3105,6 +3244,8 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
               <span>Множитель: ×{combinedMult.toFixed(2)}</span>
             </div>
           </div>
+          </div>
+          )}
         </div>
       </div>
 

@@ -55,6 +55,7 @@ export interface FieldInboxRecord {
   category?: ActionCategory;
   tags?: string[];
   source?: string;
+  mediaType?: 'text' | 'photo' | 'voice' | 'video_note' | 'video' | 'document';
   artifactUrl?: string;
   hasPhoto?: boolean;
   hasVoiceOrVideo?: boolean;
@@ -328,19 +329,52 @@ function normalizeRawFieldRecord(
   }
   const raw = rawObj as Record<string, unknown>;
 
-  const rawTags = raw.tags;
-  const tags: string[] = Array.isArray(rawTags)
-    ? rawTags
+  const rawTags = raw.tags ?? raw.tags_json;
+  let parsedTagsSource: unknown = rawTags;
+  if (typeof rawTags === 'string' && rawTags.trim().startsWith('[')) {
+    try {
+      parsedTagsSource = JSON.parse(rawTags);
+    } catch {
+      parsedTagsSource = rawTags;
+    }
+  }
+  const tags: string[] = Array.isArray(parsedTagsSource)
+    ? parsedTagsSource
         .map((t) => (typeof t === 'string' ? t.trim() : ''))
         .filter((t) => t.length > 0)
         .slice(0, 10)
-    : typeof rawTags === 'string'
-      ? rawTags
+    : typeof parsedTagsSource === 'string'
+      ? parsedTagsSource
           .split(/[\s,;]+/)
           .map((t) => t.trim())
           .filter((t) => t.length > 0)
           .slice(0, 10)
       : [];
+
+  const rawMediaType = String(raw.mediaType ?? raw.media_type ?? '').trim().toLowerCase();
+  const mediaType: FieldInboxRecord['mediaType'] =
+    rawMediaType === 'photo' ||
+    rawMediaType === 'voice' ||
+    rawMediaType === 'video_note' ||
+    rawMediaType === 'video' ||
+    rawMediaType === 'document' ||
+    rawMediaType === 'text'
+      ? rawMediaType
+      : undefined;
+
+  const hasPhoto = Boolean(
+    raw.hasPhoto ?? raw.has_photo ?? raw.photo_file_id ?? (mediaType === 'photo')
+  );
+  const hasVoiceOrVideo = Boolean(
+    raw.hasVoiceOrVideo ??
+      raw.has_voice_or_video ??
+      raw.has_voice ??
+      raw.has_video ??
+      raw.voice_file_id ??
+      raw.video_note_file_id ??
+      raw.video_file_id ??
+      (mediaType === 'voice' || mediaType === 'video_note' || mediaType === 'video')
+  );
 
   const proofText = String(
     raw.proofText ?? raw.proof_text ?? raw.text ?? raw.body ?? raw.caption ?? raw.note ?? ''
@@ -348,8 +382,16 @@ function normalizeRawFieldRecord(
   const titleCandidate = String(raw.title ?? raw.headline ?? raw.name ?? '').trim();
   const artifactUrlRaw = String(raw.artifactUrl ?? raw.artifact_url ?? raw.url ?? '').trim();
 
-  if (!titleCandidate && !proofText && !artifactUrlRaw && coerceOptionalNumber(raw.sleepHours ?? raw.sleep_hours) === undefined && coerceOptionalNumber(raw.weightKg ?? raw.weight_kg) === undefined) {
-    return { error: `Запись #${index + 1}: нет текста, заголовка, ссылки или числового замера.` };
+  if (
+    !titleCandidate &&
+    !proofText &&
+    !artifactUrlRaw &&
+    !hasPhoto &&
+    !hasVoiceOrVideo &&
+    coerceOptionalNumber(raw.sleepHours ?? raw.sleep_hours) === undefined &&
+    coerceOptionalNumber(raw.weightKg ?? raw.weight_kg) === undefined
+  ) {
+    return { error: `Запись #${index + 1}: нет текста, заголовка, ссылки, медиа-улики или числового замера.` };
   }
 
   const kind = inferFieldKind(raw, tags, proofText || titleCandidate);
@@ -363,8 +405,15 @@ function normalizeRawFieldRecord(
           ? 'Замер веса (полевой лог)'
           : kind === 'artifact'
             ? 'Полевой артефакт'
-            : proofText.slice(0, 68));
+            : mediaType === 'video_note'
+              ? 'Видеокружок (Telegram)'
+              : mediaType === 'voice'
+                ? 'Голосовая улика (Telegram)'
+                : hasPhoto
+                  ? 'Фото-улика (Telegram)'
+                  : proofText.slice(0, 68));
 
+  const rawUnixTs = coerceOptionalNumber(raw.unix_ts ?? raw.message_date ?? raw.date);
   const recordedAt =
     typeof raw.recordedAt === 'string' && raw.recordedAt.trim()
       ? raw.recordedAt.trim()
@@ -372,7 +421,9 @@ function normalizeRawFieldRecord(
         ? raw.recorded_at.trim()
         : typeof raw.created_at === 'string' && raw.created_at.trim()
           ? raw.created_at.trim()
-          : undefined;
+          : rawUnixTs !== undefined && rawUnixTs > 1_000_000_000
+            ? new Date(rawUnixTs < 10_000_000_000 ? rawUnixTs * 1000 : rawUnixTs).toISOString()
+            : undefined;
 
   const isoDateRaw =
     typeof raw.isoDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.isoDate.trim())
@@ -422,11 +473,10 @@ function normalizeRawFieldRecord(
       typeof raw.source === 'string' && raw.source.trim()
         ? raw.source.trim().slice(0, 48)
         : defaultSource ?? 'telegram_tgcloud',
+    ...(mediaType ? { mediaType } : {}),
     ...(artifactUrlRaw ? { artifactUrl: artifactUrlRaw } : {}),
-    ...(Boolean(raw.hasPhoto ?? raw.has_photo ?? raw.photo_file_id) ? { hasPhoto: true } : {}),
-    ...(Boolean(raw.hasVoiceOrVideo ?? raw.has_voice ?? raw.has_video ?? raw.voice_file_id ?? raw.video_file_id)
-      ? { hasVoiceOrVideo: true }
-      : {}),
+    ...(hasPhoto ? { hasPhoto: true } : {}),
+    ...(hasVoiceOrVideo ? { hasVoiceOrVideo: true } : {}),
     ...(proofTierHint ? { proofTierHint } : {}),
     ...(coerceOptionalNumber(raw.minutes) !== undefined ? { minutes: coerceOptionalNumber(raw.minutes) } : {}),
     ...(coerceOptionalNumber(raw.reps) !== undefined ? { reps: coerceOptionalNumber(raw.reps) } : {}),
@@ -1203,18 +1253,24 @@ export function buildFieldBridgeExportSnapshot(state: PlayerState): FieldBridgeC
   };
 }
 
-export const FIELD_SQLITE_EXPORT_SNIPPET = `# Экспорт из SQLite на tgcloud в JSONL (формат ${FIELD_BRIDGE_SCHEMA_VERSION})
+export const FIELD_SQLITE_EXPORT_SNIPPET = `# Вариант 1 — Telegram Serverless (tgcloud, шаблон в ./tgcloud-field-bot/):
+# В боте с iPhone SE отправь команду /export -> скопируй JSON-блок сюда
+# или вызови endpoint exportFieldEvents (формат ${FIELD_BRIDGE_SCHEMA_VERSION}).
+
+# Вариант 2 — Прямой экспорт из локальной SQLite в JSON:
 sqlite3 -json tgcloud.db "SELECT
-  'tg_' || id AS externalId,
-  created_at AS recordedAt,
+  external_id AS externalId,
+  recorded_at AS recordedAt,
   kind,
   title,
   proof_text AS proofText,
   category,
-  tags,
+  tags_json AS tags,
   artifact_url AS artifactUrl,
+  media_type AS mediaType,
   has_photo AS hasPhoto,
-  has_voice AS hasVoiceOrVideo,
+  has_voice_or_video AS hasVoiceOrVideo,
+  proof_tier_hint AS proofTierHint,
   minutes,
   reps,
   sleep_hours AS sleepHours,
@@ -1222,6 +1278,6 @@ sqlite3 -json tgcloud.db "SELECT
   'telegram_tgcloud' AS source
 FROM field_events WHERE synced = 0 ORDER BY id ASC;" > tgcloud_export.json
 
-# Или отправка напрямую в локальный буфер Zhadnie-igry:
+# Отправка JSON или JSONL напрямую в локальный буфер Zhadnie-igry:
 # curl -X POST http://localhost:3000/api/field/inbox \\
 #   -H "Content-Type: application/json" --data @tgcloud_export.json`;

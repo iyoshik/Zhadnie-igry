@@ -228,6 +228,7 @@ const NUTRITION_ITEMS_SCHEMA = {
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '12mb' }));
+  app.use(express.text({ type: ['text/plain', 'application/x-ndjson', 'application/jsonl'], limit: '4mb' }));
 
   // Health check
   app.get('/api/health', (_req: Request, res: Response) => {
@@ -315,7 +316,34 @@ async function startServer() {
     try {
       const body = req.body as unknown;
       let incoming: unknown[] = [];
-      if (Array.isArray(body)) {
+      if (typeof body === 'string') {
+        const trimmed = body.trim();
+        if (trimmed) {
+          try {
+            const parsed = JSON.parse(trimmed) as unknown;
+            if (Array.isArray(parsed)) {
+              incoming = parsed;
+            } else if (parsed && typeof parsed === 'object') {
+              const obj = parsed as Record<string, unknown>;
+              incoming = Array.isArray(obj.records)
+                ? obj.records
+                : Array.isArray(obj.events)
+                  ? obj.events
+                  : [obj];
+            }
+          } catch {
+            for (const rawLine of trimmed.split(/\r?\n/)) {
+              const line = rawLine.trim();
+              if (!line) continue;
+              try {
+                incoming.push(JSON.parse(line));
+              } catch {
+                // Skip invalid JSONL line
+              }
+            }
+          }
+        }
+      } else if (Array.isArray(body)) {
         incoming = body;
       } else if (body && typeof body === 'object') {
         const obj = body as Record<string, unknown>;

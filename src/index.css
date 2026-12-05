@@ -4,17 +4,21 @@
   --font-display: "Cormorant Garamond", Georgia, serif;
   --font-sans: "Manrope", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
-  --color-obsidian: #060a14;
-  --color-hud: #0f172a;
-  --color-gold: #d4af37;
-  --color-gold-light: #f5d77f;
+  --color-obsidian: #081711;
+  --color-hud: #0E291E;
+  --color-hud-container: #143528;
+  --color-hud-variant: #0B2017;
+  --color-gold: #C88A3B;
+  --color-gold-light: #E6B566;
+  --color-terracotta: #B85A1E;
+  --color-parchment: #F4EFE6;
 }
 
 @layer base {
   html,
   body {
-    background-color: #060a14;
-    color: #f1f5f9;
+    background-color: #081711;
+    color: #F4EFE6;
     font-family: var(--font-sans);
     overflow-x: hidden;
     -webkit-tap-highlight-color: transparent;
@@ -25,15 +29,26 @@
   }
 }
 
-/* Art Deco Geometric HUD Frame */
+/* Stitch Emerald-Bronze Art Deco HUD Frame */
 .deco-panel {
   position: relative;
-  background: linear-gradient(180deg, rgba(15, 23, 42, 0.88) 0%, rgba(8, 13, 27, 0.94) 100%);
-  border: 1px solid rgba(212, 175, 55, 0.32);
+  background: linear-gradient(180deg, rgba(14, 41, 30, 0.92) 0%, rgba(8, 23, 17, 0.96) 100%);
+  border: 1px solid rgba(200, 138, 59, 0.42);
   box-shadow:
-    inset 0 1px 0 rgba(245, 215, 127, 0.14),
-    0 12px 32px rgba(0, 0, 0, 0.45);
+    inset 0 1px 0 rgba(230, 181, 102, 0.22),
+    0 12px 30px rgba(8, 23, 17, 0.72);
   backdrop-filter: blur(12px);
+}
+
+.hud-bevel {
+  box-shadow:
+    inset 0 1px 0 rgba(230, 181, 102, 0.28),
+    0 10px 28px rgba(8, 23, 17, 0.78);
+}
+
+.bar-glow-terracotta {
+  background: linear-gradient(90deg, #B85A1E 0%, #C88A3B 58%, #E6B566 100%);
+  box-shadow: 0 0 10px rgba(184, 90, 30, 0.55);
 }
 
 .deco-panel::before,
@@ -43,39 +58,39 @@
   width: 12px;
   height: 12px;
   pointer-events: none;
-  border-color: #d4af37;
+  border-color: #C88A3B;
 }
 
 .deco-panel::before {
   top: -1px;
   left: -1px;
-  border-top: 2px solid #f5d77f;
-  border-left: 2px solid #f5d77f;
+  border-top: 2px solid #E6B566;
+  border-left: 2px solid #E6B566;
 }
 
 .deco-panel::after {
   bottom: -1px;
   right: -1px;
-  border-bottom: 2px solid #f5d77f;
-  border-right: 2px solid #f5d77f;
+  border-bottom: 2px solid #E6B566;
+  border-right: 2px solid #E6B566;
 }
 
 .deco-divider {
   height: 1px;
-  background: linear-gradient(90deg, transparent 0%, rgba(212, 175, 55, 0.55) 50%, transparent 100%);
+  background: linear-gradient(90deg, transparent 0%, rgba(200, 138, 59, 0.6) 50%, transparent 100%);
 }
 
-/* Tactile 3D Art Deco Buttons */
+/* Tactile 3D Bronze-Gold & Emerald Buttons */
 .btn-3d-gold {
   position: relative;
-  background: linear-gradient(180deg, #f5d77f 0%, #d4af37 55%, #b38b22 100%);
-  color: #060a14;
+  background: linear-gradient(180deg, #E6B566 0%, #C88A3B 55%, #B85A1E 100%);
+  color: #081711;
   font-weight: 700;
-  border: 1px solid #fae39c;
+  border: 1px solid #f0cb88;
   box-shadow:
-    0 4px 0 #7a5c11,
-    0 8px 18px rgba(212, 175, 55, 0.24),
-    inset 0 1px 0 rgba(255, 255, 255, 0.55);
+    0 4px 0 #663E00,
+    0 8px 18px rgba(200, 138, 59, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.45);
   transition: transform 90ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 90ms cubic-bezier(0.16, 1, 0.3, 1), filter 120ms ease;
 }
 
@@ -86,34 +101,34 @@
 .btn-3d-gold:active:not(:disabled) {
   transform: translateY(3px);
   box-shadow:
-    0 1px 0 #7a5c11,
-    0 2px 6px rgba(212, 175, 55, 0.22),
-    inset 0 1px 0 rgba(255, 255, 255, 0.35);
+    0 1px 0 #663E00,
+    0 2px 6px rgba(200, 138, 59, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.3);
 }
 
 .btn-3d-navy {
   position: relative;
-  background: linear-gradient(180deg, #1b2a4a 0%, #101b33 100%);
-  color: #f1f5f9;
+  background: linear-gradient(180deg, #143528 0%, #0E291E 100%);
+  color: #F4EFE6;
   font-weight: 600;
-  border: 1px solid rgba(212, 175, 55, 0.4);
+  border: 1px solid rgba(200, 138, 59, 0.45);
   box-shadow:
-    0 4px 0 #04070f,
-    0 6px 14px rgba(0, 0, 0, 0.45),
-    inset 0 1px 0 rgba(245, 215, 127, 0.18);
+    0 4px 0 #050f0b,
+    0 6px 14px rgba(8, 23, 17, 0.55),
+    inset 0 1px 0 rgba(230, 181, 102, 0.2);
   transition: transform 90ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 90ms cubic-bezier(0.16, 1, 0.3, 1), border-color 120ms ease;
 }
 
 .btn-3d-navy:hover:not(:disabled) {
-  border-color: rgba(245, 215, 127, 0.75);
+  border-color: rgba(230, 181, 102, 0.8);
 }
 
 .btn-3d-navy:active:not(:disabled) {
   transform: translateY(3px);
   box-shadow:
-    0 1px 0 #04070f,
-    0 2px 6px rgba(0, 0, 0, 0.4),
-    inset 0 1px 0 rgba(245, 215, 127, 0.12);
+    0 1px 0 #050f0b,
+    0 2px 6px rgba(8, 23, 17, 0.45),
+    inset 0 1px 0 rgba(230, 181, 102, 0.14);
 }
 
 .btn-3d-emerald {
@@ -222,14 +237,14 @@ input[type="range"].deco-slider::-moz-range-thumb {
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: #060a14;
+  background: #081711;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(212, 175, 55, 0.35);
+  background: rgba(200, 138, 59, 0.55);
   border-radius: 3px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(245, 215, 127, 0.6);
+  background: rgba(230, 181, 102, 0.8);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -242,9 +257,9 @@ input[type="range"].deco-slider::-moz-range-thumb {
 
 /* YouTube Recording Mode (high contrast, enlarged typography, reduced noise for 16:9 & 9:16 screen capture) */
 .recording-mode .deco-panel {
-  background: #070c18;
-  border-color: rgba(245, 215, 127, 0.65);
-  box-shadow: 0 0 0 1px rgba(212, 175, 55, 0.2);
+  background: #081711;
+  border-color: rgba(230, 181, 102, 0.75);
+  box-shadow: 0 0 0 1px rgba(200, 138, 59, 0.3);
   backdrop-filter: none;
 }
 

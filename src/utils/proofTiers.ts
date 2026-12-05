@@ -100,7 +100,7 @@ export function evaluateProofEvidence(input: ProofEvaluationInput): ProofEvaluat
   let tier: ProofTierId = 'text_note';
   if (
     hasVideoUrl ||
-    (input.hasVoiceInput && cleanText.length >= minLength) ||
+    input.hasVoiceInput ||
     (resolvedArtifactUrl && (input.hasPhoto || input.hasTimerOrStructuredLog) && hasQuantitativeDetail)
   ) {
     tier = 'video_voice_verified';
@@ -114,8 +114,9 @@ export function evaluateProofEvidence(input: ProofEvaluationInput): ProofEvaluat
 
   const meta = PROOF_TIER_META[tier];
 
-  // Basic anti-filler check
-  if (cleanText.length < minLength && !resolvedArtifactUrl && !input.hasPhoto) {
+  // Basic anti-filler check (verified media/voice/video-note or artifact URL satisfies evidence presence)
+  const hasVerifiedMediaOrLink = Boolean(resolvedArtifactUrl || input.hasPhoto || input.hasVoiceInput);
+  if (cleanText.length < minLength && !hasVerifiedMediaOrLink) {
     return {
       tier,
       meta,
@@ -126,7 +127,7 @@ export function evaluateProofEvidence(input: ProofEvaluationInput): ProofEvaluat
     };
   }
 
-  if (FILLER_PHRASE_RE.test(cleanText) && !resolvedArtifactUrl && !input.hasPhoto) {
+  if (FILLER_PHRASE_RE.test(cleanText) && !hasVerifiedMediaOrLink) {
     return {
       tier,
       meta,

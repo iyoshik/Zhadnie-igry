@@ -1,0 +1,12 @@
+{
+  // Конфигурация Telegram Serverless (tgcloud) для полевого пульта «Жадные Игры — RPG OS»
+  // ВАЖНО: токен Telegram-бота из @BotFather НИКОГДА не хранится в этом файле и в git.
+  // Включите режим Serverless для бота в @BotFather и привяжите проект через `npx tgcloud login` / `npx tgcloud init`.
+  // Опциональные переменные окружения в панели/конфиге tgcloud (задаются через CLI, не в коде):
+  //   OWNER_CHAT_ID       — числовой Telegram ID владельца (защита бота от чужих сообщений)
+  //   BRIDGE_INBOX_URL    — опциональный HTTPS URL до /api/field/inbox (для команды /push)
+  //   FIELD_BRIDGE_TOKEN  — опциональный секрет заголовка X-Field-Token (совпадает с сервером)
+  "name": "zhadnie-igry-field-bot",
+  "runtime": "tgcloud-js-v8",
+  "src": "./tgcloud"
+}
