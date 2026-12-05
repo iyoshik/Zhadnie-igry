@@ -9,6 +9,8 @@ coverage/
 !.env.example
 assets/refs/
 stitch-refs/
-data/
+/data/
+!/src/data/
+!/src/data/**
 .tgcloud/
 tgcloud-field-bot/.tgcloud/
