@@ -1,16 +1,16 @@
 import { db, EndpointError } from 'sdk';
-import { and, desc, eq } from 'sdk/db';
+import { and, asc, desc, eq } from 'sdk/db';
 import { fieldEvents } from '../schema.js';
 import { buildBridgeEnvelope } from '../lib/classifier.js';
 
 /**
  * Telegram Serverless endpoint: возвращает накопленные полевые записи
- * в формате zhadnie-igry.field-bridge.v1 (для Mini App или `npx tgcloud run`).
+ * в формате zhadnie-igry.field-bridge.v1 (для Mini App или `npx @tgcloud/cli run`).
  */
 export default async function exportFieldEvents(input = {}, ctx = {}) {
   const userId = ctx?.initData?.user?.id ?? input.chatId;
   if (typeof userId !== 'number') {
-    throw new EndpointError('Не определён chatId / initData.user.id', { code: 401 });
+    throw new EndpointError('Не определён chatId / initData.user.id', { code: 'UNAUTHORIZED' });
   }
 
   const includeSynced = Boolean(input.includeSynced);
@@ -23,14 +23,14 @@ export default async function exportFieldEvents(input = {}, ctx = {}) {
         .where(eq(fieldEvents.chatId, userId))
         .orderBy(desc(fieldEvents.id))
         .limit(limit)
-        .run()
+        .all()
     : await db
         .select()
         .from(fieldEvents)
         .where(and(eq(fieldEvents.chatId, userId), eq(fieldEvents.synced, 0)))
-        .orderBy(fieldEvents.id)
+        .orderBy(asc(fieldEvents.id))
         .limit(limit)
-        .run();
+        .all();
 
   const ordered = includeSynced ? [...rows].reverse() : rows;
   return buildBridgeEnvelope(ordered);

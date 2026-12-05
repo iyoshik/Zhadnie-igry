@@ -1,6 +1,6 @@
-import { api, db } from 'sdk';
-import { and, desc, eq } from 'sdk/db';
-import { fieldEvents } from '../schema.js';
+import { api, db, fetch, InputFile } from 'sdk';
+import { and, asc, desc, eq } from 'sdk/db';
+import { botConfig, fieldEvents } from '../schema.js';
 import {
   buildBridgeEnvelope,
   classifyTelegramMessage,
@@ -14,21 +14,31 @@ const TIER_SHORT = {
   video_voice_verified: 'T5',
 };
 
-function getEnv(name) {
-  try {
-    if (typeof globalThis.process !== 'undefined' && globalThis.process.env) {
-      return String(globalThis.process.env[name] || '').trim();
-    }
-  } catch {
-    // ignore in restricted V8 isolates
-  }
-  return '';
+async function getConfigValue(key) {
+  const row = await db.select().from(botConfig).where(eq(botConfig.key, key)).get();
+  return row ? String(row.value) : '';
 }
 
-function isOwnerAllowed(chatId) {
-  const ownerIdRaw = getEnv('OWNER_CHAT_ID');
-  if (!ownerIdRaw) return true;
-  return String(chatId) === ownerIdRaw;
+async function setConfigValue(key, value) {
+  const now = new Date().toISOString();
+  await db
+    .insert(botConfig)
+    .values({ key, value: String(value), updatedAt: now })
+    .onConflictDoUpdate({
+      target: botConfig.key,
+      set: { value: String(value), updatedAt: now },
+    })
+    .run();
+}
+
+async function ensureOwnerAccess(chatId) {
+  const savedOwner = await getConfigValue('owner_chat_id');
+  if (!savedOwner) {
+    // Первый чат, запустивший личного бота, фиксируется владельцем в облачной SQLite
+    await setConfigValue('owner_chat_id', String(chatId));
+    return { allowed: true, claimedNow: true };
+  }
+  return { allowed: savedOwner === String(chatId), claimedNow: false };
 }
 
 async function sendChunkedText(chatId, text) {
@@ -42,9 +52,9 @@ async function sendChunkedText(chatId, text) {
 }
 
 /**
- * Основной обработчик входящих сообщений Telegram Serverless (tgcloud).
+ * Основной обработчик входящих сообщений Telegram Serverless (@tgcloud/cli 0.2.0).
  * Принимает текст, фото, голосовые, видеокружки (video_note) и ссылки с iPhone SE 2020,
- * сохраняет их во встроенную SQLite и отдаёт пакеты zhadnie-igry.field-bridge.v1.
+ * сохраняет во встроенную SQLite и отдаёт пакеты zhadnie-igry.field-bridge.v1 (файлом и текстом).
  */
 export default async function handleMessage(message) {
   if (!message || !message.chat || typeof message.chat.id !== 'number') {
@@ -52,58 +62,86 @@ export default async function handleMessage(message) {
   }
 
   const chatId = message.chat.id;
-  if (!isOwnerAllowed(chatId)) {
+  const access = await ensureOwnerAccess(chatId);
+  if (!access.allowed) {
     await api.sendMessage({
       chat_id: chatId,
-      text: 'Доступ закрыт: бот привязан к личному контуру владельца.',
+      text: 'Доступ закрыт: бот закреплён за личным контуром владельца.',
     });
     return;
   }
 
   const text = String(message.text || '').trim();
-  const cmd = text.startsWith('/') ? text.split(/\s+/)[0].toLowerCase() : '';
+  const cmd = text.startsWith('/') ? text.split(/\s+/)[0].toLowerCase().split('@')[0] : '';
 
   if (cmd === '/start' || cmd === '/help') {
+    const ownerNote = access.claimedNow
+      ? `Чат ${chatId} закреплён как владелец в облачной SQLite.\n\n`
+      : '';
     await api.sendMessage({
       chat_id: chatId,
-      text: [
-        'Полевой пульт «Жадные Игры — RPG OS» (tgcloud v1)',
-        '',
-        'Отправляй прямо с iPhone SE:',
-        '• Текст + цифры (T2): "Турник 4х6 повт 25 мин #турник"',
-        '• Фото + подпись (T3) — замер, площадка, скрин',
-        '• Ссылку (T4) — GitHub / Docs / демо #артефакт',
-        '• Голосовое или кружок (T5) — полевой отчёт',
-        '• Сон: "#сон 7.5 ч 23:10-06:40"',
-        '• Еда: "#еда Курица 220г 320 ккал Б:52 Ж:6 У:2"',
-        '• Вес: "#вес 75.8 кг утром натощак"',
-        '',
-        'Команды:',
-        '/status — сколько записей ждут импорта',
-        '/export — выдать JSON (zhadnie-igry.field-bridge.v1) для вставки в «Данные»',
-        '/export_all — последние 20 записей (включая уже выгруженные)',
-        '/ack — пометить несинхронизированные записи как принятые',
-        '/push — отправить буфер на BRIDGE_INBOX_URL (если задан в env)',
-      ].join('\n'),
+      text:
+        ownerNote +
+        [
+          'Полевой пульт «Жадные Игры — RPG OS» (tgcloud · field-bridge.v1)',
+          '',
+          'Отправляй прямо с iPhone SE 2020:',
+          '• Текст + цифры (T2): "Турник 4х6 повт 25 мин #турник"',
+          '• Фото + подпись (T3) — площадка, замер, скрин',
+          '• Ссылку (T4) — GitHub / Docs / демо #артефакт',
+          '• Голосовое или кружок (T5) — полевая улика',
+          '• Сон: "#сон 7.5 ч 23:10-06:40"',
+          '• Еда: "#еда Курица 220г 320 ккал Б:52 Ж:6 У:2"',
+          '• Вес: "#вес 75.8 кг утром натощак"',
+          '',
+          'Команды:',
+          '/status — сколько записей ждут импорта',
+          '/export — прислать готовый .json файл + текст (zhadnie-igry.field-bridge.v1)',
+          '/export_all — последние 20 записей (включая уже синхронизированные)',
+          '/ack [externalId] — пометить записи как принятые в Zhadnie-igry',
+          '/set_bridge <https-url> [token] — сохранить URL /api/field/inbox в SQLite',
+          '/push — отправить очередь на сохранённый /api/field/inbox',
+        ].join('\n'),
     });
     return;
   }
 
   if (cmd === '/status') {
-    const pending = await db
-      .select()
-      .from(fieldEvents)
-      .where(and(eq(fieldEvents.chatId, chatId), eq(fieldEvents.synced, 0)))
-      .run();
-    const allRows = await db
-      .select()
-      .from(fieldEvents)
-      .where(eq(fieldEvents.chatId, chatId))
-      .run();
+    const pendingCount = await db.$count(
+      fieldEvents,
+      and(eq(fieldEvents.chatId, chatId), eq(fieldEvents.synced, 0))
+    );
+    const totalCount = await db.$count(fieldEvents, eq(fieldEvents.chatId, chatId));
+    const bridgeUrl = await getConfigValue('bridge_inbox_url');
 
     await api.sendMessage({
       chat_id: chatId,
-      text: `Полевой буфер (SQLite): ожидают импорта ${pending.length} · всего сохранено ${allRows.length}. Команда /export выдаст JSON для Zhadnie-igry.`,
+      text: [
+        `Полевой буфер (SQLite): ожидают импорта ${pendingCount} · всего ${totalCount}.`,
+        bridgeUrl ? `Мост /push: ${bridgeUrl}` : 'Мост /push: не задан (используй /export → .json файл).',
+      ].join('\n'),
+    });
+    return;
+  }
+
+  if (cmd === '/set_bridge') {
+    const parts = text.split(/\s+/).slice(1);
+    const url = (parts[0] || '').trim();
+    const token = (parts[1] || '').trim();
+    if (!url || !/^https?:\/\//i.test(url)) {
+      await api.sendMessage({
+        chat_id: chatId,
+        text: 'Формат: /set_bridge https://<host>/api/field/inbox [опциональный_токен]',
+      });
+      return;
+    }
+    await setConfigValue('bridge_inbox_url', url);
+    if (token) {
+      await setConfigValue('field_bridge_token', token);
+    }
+    await api.sendMessage({
+      chat_id: chatId,
+      text: `Адрес /api/field/inbox сохранён в облачной SQLite${token ? ' (с токеном)' : ''}. Команда /push отправит очередь.`,
     });
     return;
   }
@@ -117,19 +155,19 @@ export default async function handleMessage(message) {
             .where(eq(fieldEvents.chatId, chatId))
             .orderBy(desc(fieldEvents.id))
             .limit(20)
-            .run()
+            .all()
         : await db
             .select()
             .from(fieldEvents)
             .where(and(eq(fieldEvents.chatId, chatId), eq(fieldEvents.synced, 0)))
-            .orderBy(fieldEvents.id)
+            .orderBy(asc(fieldEvents.id))
             .limit(50)
-            .run();
+            .all();
 
     if (!rows || rows.length === 0) {
       await api.sendMessage({
         chat_id: chatId,
-        text: 'Новых несинхронизированных записей нет. Для просмотра истории отправь /export_all.',
+        text: 'Новых несинхронизированных записей нет. Для последних 20 записей отправь /export_all.',
       });
       return;
     }
@@ -137,12 +175,21 @@ export default async function handleMessage(message) {
     const ordered = cmd === '/export_all' ? [...rows].reverse() : rows;
     const envelope = buildBridgeEnvelope(ordered);
     const json = JSON.stringify(envelope, null, 2);
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    const filename = `tgcloud-field-${dateStamp}.json`;
 
-    await sendChunkedText(chatId, json);
-    await api.sendMessage({
+    // 1. Отправляем готовый .json файл (удобно сохранить в Telegram Desktop и загрузить в DataSettingsModal)
+    const bytes = new TextEncoder().encode(json);
+    await api.sendDocument({
       chat_id: chatId,
-      text: `Выгружено записей: ${ordered.length}. Вставь JSON в «Жадные Игры → Данные → Полевой контур», затем отправь /ack.`,
+      document: new InputFile(bytes, filename, { type: 'application/json' }),
+      caption: `Выгружено записей: ${ordered.length} (${envelope.schema}). Загрузи файл в «Жадные Игры → Данные → Импорт .json / .jsonl», затем отправь /ack.`,
     });
+
+    // 2. Если пакет компактный — дублируем текстом для быстрой вставки с iPhone SE
+    if (json.length <= 3600) {
+      await sendChunkedText(chatId, json);
+    }
     return;
   }
 
@@ -161,11 +208,10 @@ export default async function handleMessage(message) {
       return;
     }
 
-    const pending = await db
-      .select()
-      .from(fieldEvents)
-      .where(and(eq(fieldEvents.chatId, chatId), eq(fieldEvents.synced, 0)))
-      .run();
+    const pendingCount = await db.$count(
+      fieldEvents,
+      and(eq(fieldEvents.chatId, chatId), eq(fieldEvents.synced, 0))
+    );
 
     await db
       .update(fieldEvents)
@@ -175,17 +221,17 @@ export default async function handleMessage(message) {
 
     await api.sendMessage({
       chat_id: chatId,
-      text: `Помечено как принятые в Zhadnie-igry: ${pending.length}.`,
+      text: `Помечено как принятые в Zhadnie-igry: ${pendingCount}.`,
     });
     return;
   }
 
   if (cmd === '/push') {
-    const inboxUrl = getEnv('BRIDGE_INBOX_URL');
+    const inboxUrl = await getConfigValue('bridge_inbox_url');
     if (!inboxUrl) {
       await api.sendMessage({
         chat_id: chatId,
-        text: 'BRIDGE_INBOX_URL не задан в переменных окружения tgcloud. Используй /export для ручной вставки JSON.',
+        text: 'URL не задан. Настрой через /set_bridge https://<host>/api/field/inbox или используй /export (пришлёт готовый .json файл).',
       });
       return;
     }
@@ -194,9 +240,9 @@ export default async function handleMessage(message) {
       .select()
       .from(fieldEvents)
       .where(and(eq(fieldEvents.chatId, chatId), eq(fieldEvents.synced, 0)))
-      .orderBy(fieldEvents.id)
+      .orderBy(asc(fieldEvents.id))
       .limit(100)
-      .run();
+      .all();
 
     if (!pending || pending.length === 0) {
       await api.sendMessage({ chat_id: chatId, text: 'Очередь пуста — отправлять нечего.' });
@@ -205,7 +251,7 @@ export default async function handleMessage(message) {
 
     const envelope = buildBridgeEnvelope(pending);
     const headers = { 'Content-Type': 'application/json' };
-    const token = getEnv('FIELD_BRIDGE_TOKEN');
+    const token = await getConfigValue('field_bridge_token');
     if (token) headers['X-Field-Token'] = token;
 
     try {
@@ -217,7 +263,7 @@ export default async function handleMessage(message) {
       if (!resp.ok) {
         await api.sendMessage({
           chat_id: chatId,
-          text: `Ошибка доставки в ${inboxUrl}: HTTP ${resp.status}. Записи сохранены в SQLite, используй /export.`,
+          text: `Ошибка доставки в ${inboxUrl}: HTTP ${resp.status}. Записи остались в SQLite — используй /export.`,
         });
         return;
       }
@@ -228,18 +274,18 @@ export default async function handleMessage(message) {
         .run();
       await api.sendMessage({
         chat_id: chatId,
-        text: `Доставлено в /api/field/inbox: ${pending.length} записей. Открой «Данные → Забрать из /api/field/inbox» в приложении.`,
+        text: `Доставлено в /api/field/inbox: ${pending.length} записей. Открой «Данные → Забрать из /api/field/inbox» в Zhadnie-igry.`,
       });
     } catch (err) {
       await api.sendMessage({
         chat_id: chatId,
-        text: `Не удалось подключиться к BRIDGE_INBOX_URL (${err instanceof Error ? err.message : 'сеть'}). Используй /export.`,
+        text: `Нет соединения с ${inboxUrl} (${err instanceof Error ? err.message : 'сеть'}). Используй /export.`,
       });
     }
     return;
   }
 
-  // Сохранение обычной полевой записи (текст, фото, голосовое, кружок, видео, ссылка)
+  // Сохранение обычной полевой записи (текст, фото, голосовое, кружок video_note, видео, ссылка)
   const record = classifyTelegramMessage(message);
 
   await db

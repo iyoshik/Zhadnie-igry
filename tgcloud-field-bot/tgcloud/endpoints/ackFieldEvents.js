@@ -8,7 +8,7 @@ import { fieldEvents } from '../schema.js';
 export default async function ackFieldEvents(input = {}, ctx = {}) {
   const userId = ctx?.initData?.user?.id ?? input.chatId;
   if (typeof userId !== 'number') {
-    throw new EndpointError('Не определён chatId / initData.user.id', { code: 401 });
+    throw new EndpointError('Не определён chatId / initData.user.id', { code: 'UNAUTHORIZED' });
   }
 
   const externalIds = Array.isArray(input.externalIds)

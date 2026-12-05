@@ -9,3 +9,5 @@ coverage/
 assets/refs/
 stitch-refs/
 data/field-inbox.jsonl
+.tgcloud/
+tgcloud-field-bot/.tgcloud/
