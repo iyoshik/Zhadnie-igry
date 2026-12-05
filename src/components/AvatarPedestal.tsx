@@ -51,6 +51,7 @@ import {
   computeEffectiveStats,
   evaluateSystemCascade,
   getLevelInfo,
+  getRecoveryQuestProgressSummary,
   getRelapseMultiplier,
   getSleepMultiplier,
   STAT_META,
@@ -1127,6 +1128,7 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
   const activeRelapse = state.relapseControl.history.find(
     (r) => r.id === state.relapseControl.activeRelapseId && !r.resolved
   );
+  const recoverySummary = activeRelapse ? getRecoveryQuestProgressSummary(activeRelapse) : null;
 
   // Equipped owned items
   const equippedItems = state.inventory.filter((i) => i.owned && i.equipped);
@@ -1230,10 +1232,10 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
       `Главный шаг дня (${mainStep.completed ? '✓ выполнен' : 'в работе'} · ${pillarsDateKey}): ${displayedMainStepText}${mainStep.artifactUrl ? ` · Артефакт: ${mainStep.artifactUrl}` : ''}`,
       `4 Столпа · Минимум дня (${completedPillarsCount}/${DAILY_PILLARS.length} · ${pillarsDateKey}): ${pillarsSummary}`,
       `Фото формы: ${progressPhotos.length} шт · Надето вещей: ${equippedItems.length}${featuredEquippedItem ? ` (фокус: ${featuredEquippedItem.name}${featuredEquippedItem.photoDataUrl ? ', реальное фото' : ', без фото'})` : ''}`,
-      `Прогресс: Ур. ${levelInfo.level} (${state.totalXp} XP · до Ур. ${levelInfo.level + 1}: ${levelInfo.progressPct}%) · Общий рейтинг: ${effective.confirmedAverageRating}/100`,
+      `Прогресс: Ур. ${levelInfo.level} (${state.totalXp} XP · до Ур. ${levelInfo.level + 1}: ${levelInfo.progressPct}%${levelInfo.gateBlocked ? ` · ВОРОТА ЗАКРЫТЫ, запас +${levelInfo.overflowXp} XP` : ''}) · Общий рейтинг: ${effective.confirmedAverageRating}/100`,
       `Статы: ${statsLine}`,
       `База тела: Подтягивания ${state.benchmarks.pullups}/${state.benchmarks.pullupsGoal} · Отжимания ${state.benchmarks.pushups} · Приседания 60с ${state.benchmarks.squats60s} · Ходьба сегодня ${state.todayWalkingMinutes} мин`,
-      `Состояние: Сон ${state.owner.sleepHours.toFixed(1)} ч (${sleepInfo.multiplier}×) · Серия ${state.streakDays} дн · Чистых дней ${state.relapseControl.cleanDaysStreak} · Срыв: ${relapseInfo.isDebuff ? 'ДЕБАФФ 0.75×' : 'Чистый 1.00×'}`,
+      `Контур и ресурсы: ${systemCascade.contourLabel} · HP ${systemCascade.effectiveHp} / Mana ${systemCascade.effectiveMana} / Дух ${systemCascade.effectiveSpirit} · Сон ${state.owner.sleepHours.toFixed(1)} ч (${sleepInfo.multiplier}×) · Серия ${state.streakDays} дн (${streakMult.toFixed(2)}×) · Мораль ${moraleMult.toFixed(2)}× · Срыв/возврат: ${relapseInfo.label}`,
       `Финансы и YouTube: Долги ${remainingDebt} грн (старт ${START_DEBT_UAH} грн) · Доход AI $${state.finance.monthlyIncomeUsd}/$${state.finance.monthlyIncomeGoalUsd} · «${state.youtube.channelName}»: ${state.youtube.subscribers}/${state.youtube.subscribersGoal} подп., ${state.youtube.watchHours}/${state.youtube.watchHoursGoal} ч`,
       recentEvents ? `Последние записи Хроники:\n${recentEvents}` : '',
     ]
@@ -1263,40 +1265,58 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
     window.setTimeout(() => setReportCopied(false), 2400);
   };
 
+  const moralePctLabel = Math.round((moraleMult - 1) * 100);
+  const moraleCappedByCascade = state.moraleBoostActive && moraleMult < 1.15;
+  const rawStreakMult = Number((1 + Math.min(0.35, Math.max(0, state.streakDays) * 0.05)).toFixed(2));
+  const streakCappedByCascade = streakMult < rawStreakMult;
+
   const buffs = [
     {
       id: 'relapse',
-      isDebuff: relapseInfo.isDebuff,
+      isDebuff: relapseInfo.isDebuff || relapseInfo.isStabilizing,
       label: relapseInfo.isDebuff
-        ? `Срыв ${relapseInfo.multiplier.toFixed(2)}×`
-        : `Чистый · ${state.relapseControl.cleanDaysStreak}д`,
+        ? `Срыв ${relapseInfo.multiplier.toFixed(2)}×${recoverySummary ? ` (${recoverySummary.completedSteps}/3)` : ''}`
+        : relapseInfo.isStabilizing
+          ? `Стабилизация ${relapseInfo.multiplier.toFixed(2)}× (${state.relapseControl.cleanDaysStreak}/3д)`
+          : `Чистый · ${state.relapseControl.cleanDaysStreak}д`,
       detail: relapseInfo.isDebuff
-        ? `Активен дебафф срыва (${relapseInfo.multiplier.toFixed(2)}×). Прошлый XP и история сохранены. Квест возврата: «${activeRelapse?.recoveryQuest ?? 'Закройте квест возврата во вкладке День и Сезон'}».`
-        : `Чистый контур (множитель срыва 1.00×). Серия чистых дней: ${state.relapseControl.cleanDaysStreak}.`,
-      icon: relapseInfo.isDebuff ? AlertTriangle : ShieldCheck,
+        ? `Активен дебафф срыва (${relapseInfo.multiplier.toFixed(2)}× · сеты 0% · ворота закрыты). Прошлый XP и история сохранены. 3-шаговый Квест возврата: шаг ${recoverySummary ? `${recoverySummary.completedSteps}/3` : '1/3'} — «${activeRelapse?.recoveryQuest ?? 'Закройте 3 шага возврата во вкладке День и Сезон'}».`
+        : relapseInfo.isStabilizing
+          ? `${relapseInfo.label}. После закрытия 3-шагового возврата контур плавно разгоняется: 0.92× и сеты 50% до 3 чистых дней подряд.`
+          : `Чистый контур (множитель срыва 1.00× · сеты 100%). Серия чистых дней: ${state.relapseControl.cleanDaysStreak}.`,
+      icon: relapseInfo.isDebuff || relapseInfo.isStabilizing ? AlertTriangle : ShieldCheck,
     },
     {
       id: 'sleep',
       isDebuff: sleepInfo.isDebuff,
       label: sleepInfo.isDebuff ? `Недосып ${sleepInfo.multiplier}×` : `Сон ${sleepInfo.multiplier}×`,
-      detail: `${state.owner.sleepHours.toFixed(1)} ч (${state.owner.sleepWindow}) · ${sleepInfo.label}`,
+      detail: `${state.owner.sleepHours.toFixed(1)} ч (${state.owner.sleepWindow}) · ${sleepInfo.label}${sleepInfo.isDebuff ? ' · потолок Mana снижен до 72, HP −10.' : ''}`,
       icon: Moon,
     },
     {
       id: 'morale',
-      isDebuff: false,
-      label: state.moraleBoostActive ? 'Мораль +15%' : 'Мораль 1.0×',
-      detail: state.moraleBoostActive
-        ? 'Бафф «Поднятый моральный дух»: +15% к обучению и росту статов (нажмите, чтобы переключить)'
-        : 'Нейтральный настрой (1.0×). Нажмите, чтобы активировать бафф морали.',
+      isDebuff: moraleCappedByCascade,
+      label:
+        moralePctLabel > 0
+          ? `Мораль +${moralePctLabel}%${moraleCappedByCascade ? ' (кап)' : ''}`
+          : state.moraleBoostActive
+            ? 'Мораль 1.0× (снята)'
+            : 'Мораль 1.0×',
+      detail: moraleCappedByCascade
+        ? `Бафф морали включён, но каскад ограничил его до ${moraleMult.toFixed(2)}× (срыв, Дух < 35 или тяжёлый недосып < 6 ч).`
+        : state.moraleBoostActive
+          ? 'Бафф «Поднятый моральный дух»: +15% к обучению и росту статов (нажмите, чтобы переключить).'
+          : 'Нейтральный настрой (1.0×). Нажмите, чтобы активировать бафф морали.',
       icon: Flame,
       clickable: true,
     },
     {
       id: 'streak',
-      isDebuff: false,
-      label: `Серия ${state.streakDays} дн (${streakMult}×)`,
-      detail: `Бонус серийности: +${Math.round((streakMult - 1) * 100)}% к опыту (максимум +35% за 7+ дней)`,
+      isDebuff: streakCappedByCascade,
+      label: `Серия ${state.streakDays} дн (${streakMult.toFixed(2)}×)`,
+      detail: streakCappedByCascade
+        ? `Серия ${state.streakDays} дн. (база ${rawStreakMult.toFixed(2)}×) ограничена каскадом до ${streakMult.toFixed(2)}× (срыв или низкий Дух < 35).`
+        : `Бонус серийности: +${Math.round((streakMult - 1) * 100)}% к опыту (максимум +35% за 7+ дней).`,
       icon: TrendingUp,
     },
     ...(state.owner.blackoutMode
@@ -1304,10 +1324,21 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
           {
             id: 'season',
             isDebuff: true,
-            label: 'Зима · Свет',
+            label: 'Блэкаут · План Б',
             detail:
-              'Зимний режим: короткий световой день и возможные отключения света. Держите iPhone SE и пауэрбанк заряженными.',
+              'Каскад Блэкаут / План Б активен: автономные блоки (тело, дорога 3 км, медитация) ×1.12 и +2 Дух; онлайн/экранные задачи ×0.88 и повышенный расход Mana.',
             icon: Zap,
+          },
+        ]
+      : []),
+    ...(levelInfo.gateBlocked
+      ? [
+          {
+            id: 'level_gate',
+            isDebuff: true,
+            label: `Ворота Ур.${levelInfo.level + 1} (+${levelInfo.overflowXp} XP)`,
+            detail: `XP для Ур. ${levelInfo.level + 1} уже набран (запас +${levelInfo.overflowXp} XP), но переход закрыт воротами. Не хватает: ${(levelInfo.nextLevelGate?.missingRequirements ?? []).map((r) => r.label).join('; ')}.`,
+            icon: Shield,
           },
         ]
       : []),
@@ -2375,14 +2406,20 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
 
               {/* Full-Body Avatar Stage — 100% visible from head to pedestal base */}
               <div className="relative w-full bg-[#050914] px-2 pt-2 pb-1 flex items-center justify-center">
-                {/* Ambient Pedestal Aura Behind Image */}
+                {/* Ambient Pedestal Aura Behind Image (reflects real engine contourMode) */}
                 <div
                   className={`pointer-events-none absolute inset-0 transition-opacity duration-500 ${
                     state.goalPreviewStr75
                       ? 'goal-aura-glow bg-[radial-gradient(circle_at_50%_46%,rgba(16,185,129,0.24),transparent_68%)]'
-                      : relapseInfo.isDebuff
-                        ? 'bg-[radial-gradient(circle_at_50%_46%,rgba(244,63,94,0.18),transparent_68%)]'
-                        : 'bg-[radial-gradient(circle_at_50%_46%,rgba(212,175,55,0.14),transparent_68%)]'
+                      : systemCascade.contourMode === 'relapse_lock'
+                        ? 'bg-[radial-gradient(circle_at_50%_46%,rgba(244,63,94,0.22),transparent_68%)]'
+                        : systemCascade.contourMode === 'plan_b_blackout'
+                          ? 'bg-[radial-gradient(circle_at_50%_46%,rgba(245,158,11,0.20),transparent_68%)]'
+                          : systemCascade.contourMode === 'sleep_deprived'
+                            ? 'bg-[radial-gradient(circle_at_50%_46%,rgba(56,189,248,0.16),transparent_68%)]'
+                            : systemCascade.isStabilizing
+                              ? 'bg-[radial-gradient(circle_at_50%_46%,rgba(251,191,36,0.16),transparent_68%)]'
+                              : 'bg-[radial-gradient(circle_at_50%_46%,rgba(212,175,55,0.14),transparent_68%)]'
                   }`}
                 />
 
@@ -2396,7 +2433,13 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
                   }}
                   title="Нажмите, чтобы раскрыть аватар на весь экран"
                   className={`relative z-10 w-full h-auto max-h-[620px] object-contain block rounded-md cursor-zoom-in transition-all duration-500 ${
-                    state.goalPreviewStr75 ? 'contrast-[1.08] saturate-[1.12]' : ''
+                    state.goalPreviewStr75
+                      ? 'contrast-[1.08] saturate-[1.12]'
+                      : systemCascade.contourMode === 'relapse_lock'
+                        ? 'saturate-[0.75] brightness-[0.92]'
+                        : systemCascade.contourMode === 'sleep_deprived'
+                          ? 'saturate-[0.85] brightness-[0.95]'
+                          : ''
                   }`}
                 />
               </div>
@@ -2952,7 +2995,13 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
             label="HP · Тело"
             value={hpDisplay}
             max={100}
-            status={hpDisplay >= 75 ? 'Тонус' : 'Восстановление'}
+            status={
+              hpDisplay < 40
+                ? 'Перегруз ×0.85'
+                : hpDisplay >= 75
+                  ? 'Тонус ×1.05'
+                  : 'Рабочий'
+            }
             barClass="from-emerald-600 via-emerald-400 to-teal-300"
             textClass="text-emerald-300"
           />
@@ -2963,9 +3012,15 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
             status={
               relapseInfo.isDebuff
                 ? 'Откат срыва'
-                : sleepInfo.isDebuff
-                  ? 'Снижен сном'
-                  : 'Ясность'
+                : manaDisplay < 40
+                  ? 'Перегруз ×0.85'
+                  : state.owner.blackoutMode
+                    ? 'Блэкаут −8'
+                    : sleepInfo.isDebuff
+                      ? 'Потолок 72 (сон)'
+                      : manaDisplay >= 75
+                        ? 'Ясность ×1.05'
+                        : 'Рабочий'
             }
             barClass="from-sky-600 via-sky-400 to-cyan-200"
             textClass="text-sky-300"
@@ -2976,10 +3031,16 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
             max={100}
             status={
               relapseInfo.isDebuff
-                ? 'Нужен возврат'
-                : state.moraleBoostActive
-                  ? 'Подъём +15%'
-                  : 'Ровный'
+                ? `Возврат ${recoverySummary ? `${recoverySummary.completedSteps}/3` : '0/3'}`
+                : relapseInfo.isStabilizing
+                  ? `Стабилизация ${state.relapseControl.cleanDaysStreak}/3д`
+                  : spiritDisplay < 35
+                    ? 'Низкий (кап)'
+                    : spiritDisplay >= 80
+                      ? 'Стойкий ×1.04'
+                      : moralePctLabel > 0
+                        ? `Мораль +${moralePctLabel}%`
+                        : 'Ровный'
             }
             barClass="from-amber-600 via-[#d4af37] to-[#f5d77f]"
             textClass="text-[#f5d77f]"
@@ -2993,13 +3054,20 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
                   ? 'bg-amber-950/35 border-amber-500/45 text-amber-100'
                   : systemCascade.contourMode === 'sleep_deprived'
                     ? 'bg-sky-950/35 border-sky-500/40 text-sky-100'
-                    : 'bg-[#060a14]/75 border-slate-800 text-slate-300'
+                    : systemCascade.isStabilizing
+                      ? 'bg-amber-950/25 border-amber-500/35 text-amber-100'
+                      : 'bg-[#060a14]/75 border-slate-800 text-slate-300'
             }`}
           >
             <div className="flex items-center justify-between gap-2 font-semibold">
               <span>Контур: {systemCascade.contourLabel}</span>
               <span className="font-mono text-[10px]">
-                Сеты: {systemCascade.synergyBonusAllowed ? 'активны' : '0% блок'}
+                Сеты:{' '}
+                {systemCascade.synergyRampFactor === 1
+                  ? '100%'
+                  : systemCascade.synergyRampFactor === 0.5
+                    ? '50% (разгон)'
+                    : '0% блок'}
               </span>
             </div>
             <div className="text-[10px] opacity-90 leading-snug">{systemCascade.contourSummary}</div>

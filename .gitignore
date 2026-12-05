@@ -7,3 +7,4 @@ coverage/
 .env*
 !.env.example
 assets/refs/
+data/field-inbox.jsonl

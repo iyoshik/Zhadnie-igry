@@ -235,6 +235,180 @@ async function startServer() {
     res.json({ ok: true, aiProvider: cfg.provider, aiModels: cfg.textModels });
   });
 
+  // Field Bridge Contour (iPhone SE 2020 -> tgcloud SQLite -> Zhadnie-igry)
+  // Lightweight local file inbox (no background polling, explicit pull/ack from UI)
+  const fieldDataDir = path.resolve(__dirname, 'data');
+  const fieldInboxPath = path.join(fieldDataDir, 'field-inbox.jsonl');
+  const FIELD_BRIDGE_TOKEN = (process.env.FIELD_BRIDGE_TOKEN || '').trim();
+
+  const checkFieldBridgeAuth = (req: Request, res: Response): boolean => {
+    if (!FIELD_BRIDGE_TOKEN) return true;
+    const headerToken = String(req.headers['x-field-token'] || '').trim();
+    const authHeader = String(req.headers.authorization || '').trim();
+    const bearer = authHeader.toLowerCase().startsWith('bearer ')
+      ? authHeader.slice(7).trim()
+      : '';
+    if (headerToken === FIELD_BRIDGE_TOKEN || bearer === FIELD_BRIDGE_TOKEN) {
+      return true;
+    }
+    res.status(401).json({ error: 'Неверный токен доступа FIELD_BRIDGE_TOKEN.' });
+    return false;
+  };
+
+  const readFieldInboxLines = (): Record<string, unknown>[] => {
+    if (!fs.existsSync(fieldInboxPath)) return [];
+    const content = fs.readFileSync(fieldInboxPath, 'utf8');
+    const items: Record<string, unknown>[] = [];
+    for (const rawLine of content.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      try {
+        const parsed = JSON.parse(line) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          items.push(parsed as Record<string, unknown>);
+        }
+      } catch {
+        // Skip malformed line safely
+      }
+    }
+    return items;
+  };
+
+  app.get('/api/field/schema', (_req: Request, res: Response) => {
+    res.json({
+      schema: 'zhadnie-igry.field-bridge.v1',
+      transport: ['POST /api/field/inbox', 'GET /api/field/inbox', 'POST /api/field/inbox/ack'],
+      acceptedFormats: ['application/json (object | array | { records: [] })', 'JSONL'],
+      exampleRecord: {
+        externalId: 'tg_1042',
+        recordedAt: new Date().toISOString(),
+        kind: 'action',
+        title: 'Турник 4 подхода',
+        proofText: '4 подхода по 6 повт + вис 40 сек на площадке, фото с iPhone SE',
+        category: 'strength_workout',
+        tags: ['#турник', '#tgcloud'],
+        hasPhoto: true,
+        reps: 6,
+        exercise: 'pullups',
+        source: 'telegram_tgcloud',
+      },
+    });
+  });
+
+  app.get('/api/field/inbox', (req: Request, res: Response) => {
+    if (!checkFieldBridgeAuth(req, res)) return;
+    try {
+      const records = readFieldInboxLines();
+      res.json({
+        schema: 'zhadnie-igry.field-bridge.v1',
+        count: records.length,
+        records,
+      });
+    } catch (err) {
+      console.error('[Field Inbox Read Error]', err);
+      res.status(500).json({ error: 'Не удалось прочитать локальный буфер полевых записей.' });
+    }
+  });
+
+  app.post('/api/field/inbox', (req: Request, res: Response) => {
+    if (!checkFieldBridgeAuth(req, res)) return;
+    try {
+      const body = req.body as unknown;
+      let incoming: unknown[] = [];
+      if (Array.isArray(body)) {
+        incoming = body;
+      } else if (body && typeof body === 'object') {
+        const obj = body as Record<string, unknown>;
+        if (Array.isArray(obj.records)) {
+          incoming = obj.records;
+        } else if (Array.isArray(obj.events)) {
+          incoming = obj.events;
+        } else {
+          incoming = [obj];
+        }
+      }
+
+      const validObjects = incoming
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object' && !Array.isArray(item)))
+        .slice(0, 500);
+
+      if (validObjects.length === 0) {
+        res.status(400).json({ error: 'Передайте хотя бы одну полевую запись (JSON-объект или массив records).' });
+        return;
+      }
+
+      fs.mkdirSync(fieldDataDir, { recursive: true });
+      const existing = readFieldInboxLines();
+      const existingIds = new Set(
+        existing
+          .map((item) => String(item.externalId ?? item.external_id ?? item.tg_msg_id ?? item.id ?? '').trim())
+          .filter(Boolean)
+      );
+
+      const toAppend: string[] = [];
+      let skipped = 0;
+      for (const item of validObjects) {
+        const extId = String(item.externalId ?? item.external_id ?? item.tg_msg_id ?? item.id ?? '').trim();
+        if (extId && existingIds.has(extId)) {
+          skipped += 1;
+          continue;
+        }
+        if (extId) existingIds.add(extId);
+        toAppend.push(
+          JSON.stringify({
+            ...item,
+            _receivedAt: new Date().toISOString(),
+          })
+        );
+      }
+
+      if (toAppend.length > 0) {
+        fs.appendFileSync(fieldInboxPath, `${toAppend.join('\n')}\n`, 'utf8');
+      }
+
+      res.json({
+        ok: true,
+        queued: toAppend.length,
+        skippedDuplicates: skipped,
+        totalPending: existing.length + toAppend.length,
+      });
+    } catch (err) {
+      console.error('[Field Inbox Write Error]', err);
+      res.status(500).json({ error: 'Не удалось сохранить записи в локальный буфер полевого контура.' });
+    }
+  });
+
+  app.post('/api/field/inbox/ack', (req: Request, res: Response) => {
+    if (!checkFieldBridgeAuth(req, res)) return;
+    try {
+      const body = req.body as { externalIds?: unknown } | null;
+      const ackIds = new Set(
+        Array.isArray(body?.externalIds)
+          ? body.externalIds.map((v) => String(v).trim()).filter(Boolean)
+          : []
+      );
+      if (ackIds.size === 0 || !fs.existsSync(fieldInboxPath)) {
+        res.json({ ok: true, removed: 0, remaining: readFieldInboxLines().length });
+        return;
+      }
+      const existing = readFieldInboxLines();
+      const remaining = existing.filter((item) => {
+        const extId = String(item.externalId ?? item.external_id ?? item.tg_msg_id ?? item.id ?? '').trim();
+        return !extId || !ackIds.has(extId);
+      });
+      const serialized = remaining.length > 0 ? `${remaining.map((r) => JSON.stringify(r)).join('\n')}\n` : '';
+      fs.writeFileSync(fieldInboxPath, serialized, 'utf8');
+      res.json({
+        ok: true,
+        removed: existing.length - remaining.length,
+        remaining: remaining.length,
+      });
+    } catch (err) {
+      console.error('[Field Inbox Ack Error]', err);
+      res.status(500).json({ error: 'Не удалось подтвердить очистку буфера.' });
+    }
+  });
+
   // AI Vision: Inventory Item Recognition
   app.post('/api/vision/item', async (req: Request, res: Response) => {
     const abortCtrl = createRequestAbortController(res);

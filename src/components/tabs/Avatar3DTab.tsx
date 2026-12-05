@@ -29,6 +29,7 @@ import {
   AVATAR_MORPH_KEYS,
   AVATAR_MORPH_META,
   bodyFatPctToMorphValue,
+  computeAvatarEngineTelemetry,
   DEFAULT_AVATAR_GLB_PATH,
   normalizeAvatar3DSettings,
   resolveEffectiveAvatarMorphs,
@@ -128,6 +129,8 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
     () => resolveEffectiveAvatarMorphs(state, settings),
     [state, settings]
   );
+
+  const engineTelemetry = useMemo(() => computeAvatarEngineTelemetry(state), [state]);
 
   const [assetPathInput, setAssetPathInput] = useState<string>(settings.assetPath);
   const [modelBuffer, setModelBuffer] = useState<ArrayBuffer | null>(null);
@@ -712,11 +715,53 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
         )}
       </div>
 
+      {/* Live Engine Contour Strip (real evaluateSystemCascade + Level Gate telemetry) */}
+      <div className={`rounded-lg border px-3 py-2.5 text-xs space-y-1.5 ${engineTelemetry.badgeToneClass}`}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="font-semibold flex flex-wrap items-center gap-2">
+            <span>Контур аватара: {engineTelemetry.contourLabel}</span>
+            <span className="font-mono text-[11px] opacity-90">
+              Ур. {engineTelemetry.level}
+              {engineTelemetry.gateBlocked
+                ? ` · Ворота закрыты (${engineTelemetry.missingGatesCount} усл., +${engineTelemetry.overflowXp} XP)`
+                : ''}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] tabular-nums">
+            <span>HP {engineTelemetry.effectiveHp}</span>
+            <span>·</span>
+            <span>Mana {engineTelemetry.effectiveMana}</span>
+            <span>·</span>
+            <span>Дух {engineTelemetry.effectiveSpirit}</span>
+            <span>·</span>
+            <span>Силовые ×{engineTelemetry.bodyTrainingMult.toFixed(2)}</span>
+            <span>·</span>
+            <span>
+              Сеты{' '}
+              {engineTelemetry.synergyRampFactor === 1
+                ? '100%'
+                : engineTelemetry.synergyRampFactor === 0.5
+                  ? '50%'
+                  : '0%'}
+            </span>
+          </div>
+        </div>
+        <div className="text-[11px] opacity-90 leading-snug">
+          {engineTelemetry.contourSummary}
+          {engineTelemetry.recoveryStepsDone !== null
+            ? ` (Квест возврата: ${engineTelemetry.recoveryStepsDone}/3).`
+            : ''}
+          {engineTelemetry.bodyHighStrainRestricted
+            ? ' Внимание: тяжёлые силовые (Авто-C ≥1.5×) сейчас режутся каскадом по HP.'
+            : ''}
+        </div>
+      </div>
+
       {/* Main 2-Column Interactive Area: 3D Stage + Live Morph Controls */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
         {/* Left: 3D Canvas + Playback Controls + Structured Model Status Card */}
         <div className="xl:col-span-6 space-y-2.5">
-          <div className="relative">
+          <div className={`relative rounded-xl ${engineTelemetry.stageBorderClass}`}>
             <Avatar3DCanvas
               modelUrl={activeModelUrl}
               modelBuffer={modelBuffer}

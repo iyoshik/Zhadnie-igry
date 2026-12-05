@@ -65,7 +65,15 @@ import {
   STAT_META,
   validateProofText,
 } from './utils/engine';
-import { buildCoachRecommendation } from './utils/advisors';
+import {
+  applyFieldInboxRecords,
+  buildFieldBridgeExportSnapshot,
+  parseFieldBridgeInput,
+  type FieldImportReport,
+} from './utils/fieldBridge';
+import {
+  buildCoachRecommendation,
+} from './utils/advisors';
 import {
   deepMergePlayerStates,
   downloadDriveFileText,
@@ -4673,6 +4681,51 @@ export default function App() {
     URL.revokeObjectURL(url);
   };
 
+  const handleExportFieldSnapshot = () => {
+    soundEngine.playClick();
+    const snapshot = buildFieldBridgeExportSnapshot(latestStateRef.current);
+    const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `tgcloud-field-context-${getTodayIso()}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportFieldRecords = (
+    rawText: string
+  ): { ok: boolean; report?: FieldImportReport; parseErrors: string[]; error?: string } => {
+    const parsed = parseFieldBridgeInput(rawText);
+    if (parsed.records.length === 0) {
+      soundEngine.playError();
+      return {
+        ok: false,
+        parseErrors: parsed.errors,
+        error: parsed.errors[0] ?? 'Не найдено валидных полевых записей.',
+      };
+    }
+
+    const prev = latestStateRef.current;
+    const { nextState, report } = applyFieldInboxRecords(prev, parsed.records);
+    if (report.importedCount > 0) {
+      latestStateRef.current = nextState;
+      setState(nextState);
+      if (!storageWriteBlockedRef.current && isIdbHydratedRef.current) {
+        void persistStateToIdb(nextState);
+      }
+      soundEngine.playXpGain();
+    } else {
+      soundEngine.playClick();
+    }
+
+    return {
+      ok: true,
+      report,
+      parseErrors: parsed.errors,
+    };
+  };
+
   const handleImportBackup = (
     jsonText: string,
     options?: { fromDrive?: boolean; fallbackTimestamp?: string; mergeWithLocal?: boolean }
@@ -5134,6 +5187,8 @@ export default function App() {
         onRestoreLatestData={handleRestoreLatestData}
         onExportBackup={handleExportBackup}
         onImportBackup={handleImportBackup}
+        onExportFieldSnapshot={handleExportFieldSnapshot}
+        onImportFieldRecords={handleImportFieldRecords}
         onResetToPointA={handleResetToPointA}
       />
 

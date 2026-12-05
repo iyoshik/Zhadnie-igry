@@ -1,9 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
+  Copy,
   Database,
   Download,
   HardDrive,
+  Radio,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
@@ -12,6 +15,12 @@ import {
 } from 'lucide-react';
 import type { PlayerState } from '../types/rpg';
 import { computeEventLedgerSummary } from '../utils/eventLedger';
+import {
+  FIELD_BRIDGE_SCHEMA_VERSION,
+  FIELD_SQLITE_EXPORT_SNIPPET,
+  type FieldImportReport,
+} from '../utils/fieldBridge';
+import { PROOF_TIER_META } from '../utils/proofTiers';
 import {
   getPersistentStorageCachedStatus,
   requestPersistentStorage,
@@ -34,6 +43,10 @@ interface DataSettingsModalProps {
     jsonText: string,
     options?: { fromDrive?: boolean; fallbackTimestamp?: string; mergeWithLocal?: boolean }
   ) => { ok: boolean; error?: string };
+  onExportFieldSnapshot: () => void;
+  onImportFieldRecords: (
+    rawText: string
+  ) => { ok: boolean; report?: FieldImportReport; parseErrors: string[]; error?: string };
   onResetToPointA: () => void;
 }
 
@@ -48,13 +61,26 @@ export const DataSettingsModal: React.FC<DataSettingsModalProps> = ({
   onRestoreLatestData,
   onExportBackup,
   onImportBackup,
+  onExportFieldSnapshot,
+  onImportFieldRecords,
   onResetToPointA,
 }) => {
   const importInputRef = useRef<HTMLInputElement>(null);
+  const fieldFileInputRef = useRef<HTMLInputElement>(null);
   const [backupMessage, setBackupMessage] = useState<{
     kind: 'ok' | 'err';
     text: string;
   } | null>(null);
+  const [fieldPasteText, setFieldPasteText] = useState('');
+  const [fieldBusy, setFieldBusy] = useState(false);
+  const [fieldNotice, setFieldNotice] = useState<{
+    kind: 'ok' | 'info' | 'err';
+    text: string;
+    report?: FieldImportReport;
+    parseErrors?: string[];
+  } | null>(null);
+  const [showFieldSchema, setShowFieldSchema] = useState(false);
+  const [snippetCopied, setSnippetCopied] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const [persistStatus, setPersistStatus] = useState<'granted' | 'denied' | 'unknown'>(() =>
     getPersistentStorageCachedStatus()
@@ -98,6 +124,102 @@ export const DataSettingsModal: React.FC<DataSettingsModalProps> = ({
     reader.readAsText(file);
     e.target.value = '';
   };
+
+  const runFieldImport = (rawText: string, sourceLabel: string) => {
+    const res = onImportFieldRecords(rawText);
+    if (!res.ok || !res.report) {
+      setFieldNotice({
+        kind: 'err',
+        text: res.error ?? 'Не удалось разобрать полевые записи.',
+        parseErrors: res.parseErrors,
+      });
+      return null;
+    }
+    const r = res.report;
+    setFieldNotice({
+      kind: r.importedCount > 0 ? 'ok' : 'info',
+      text: `${sourceLabel}: принято ${r.importedCount} из ${r.totalReceived} (дублей пропущено: ${r.skippedDuplicates}, отклонено: ${r.rejectedCount}${r.totalXpDelta > 0 ? `, +${r.totalXpDelta} XP` : ''}).`,
+      report: r,
+      parseErrors: res.parseErrors,
+    });
+    return r;
+  };
+
+  const handleFieldFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = typeof reader.result === 'string' ? reader.result : '';
+      runFieldImport(text, `Файл ${file.name}`);
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const handlePullServerFieldInbox = async () => {
+    setFieldBusy(true);
+    setFieldNotice(null);
+    try {
+      const res = await fetch('/api/field/inbox');
+      if (!res.ok) {
+        const errPayload = (await res.json().catch(() => null)) as { error?: string } | null;
+        setFieldNotice({
+          kind: 'err',
+          text: errPayload?.error ?? `Локальный буфер недоступен (HTTP ${res.status}). Используйте импорт файла или вставку JSON/JSONL.`,
+        });
+        return;
+      }
+      const data = (await res.json()) as { count?: number; records?: unknown[] };
+      const records = Array.isArray(data.records) ? data.records : [];
+      if (records.length === 0) {
+        setFieldNotice({
+          kind: 'info',
+          text: 'Локальный буфер (/api/field/inbox) пуст — новых полевых записей с tgcloud пока нет.',
+        });
+        return;
+      }
+      const report = runFieldImport(JSON.stringify({ records }), 'Буфер /api/field/inbox');
+      if (report) {
+        const idsToAck = [
+          ...report.importedExternalIds,
+          ...report.items.filter((i) => i.status === 'duplicate').map((i) => i.externalId),
+        ];
+        if (idsToAck.length > 0) {
+          await fetch('/api/field/inbox/ack', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ externalIds: idsToAck }),
+          }).catch(() => undefined);
+        }
+      }
+    } catch {
+      setFieldNotice({
+        kind: 'err',
+        text: 'Сервер /api/field/inbox не отвечает (автономный режим). Загрузите .json/.jsonl файл или вставьте текст вручную.',
+      });
+    } finally {
+      setFieldBusy(false);
+    }
+  };
+
+  const handleCopySqliteSnippet = async () => {
+    try {
+      await navigator.clipboard.writeText(FIELD_SQLITE_EXPORT_SNIPPET);
+      setSnippetCopied(true);
+      window.setTimeout(() => setSnippetCopied(false), 2000);
+    } catch {
+      // ignore clipboard restriction
+    }
+  };
+
+  const tgSyncedCount = useMemo(
+    () =>
+      state.eventLog.filter(
+        (ev) => typeof ev.actionKey === 'string' && ev.actionKey.startsWith('tg_field:') && !ev.isReversal
+      ).length,
+    [state.eventLog]
+  );
 
   const savedAtLabel = (() => {
     if (!state.lastSavedAt) return '—';
@@ -244,6 +366,162 @@ export const DataSettingsModal: React.FC<DataSettingsModalProps> = ({
           onConfirmSessionAutoSync={onConfirmSessionAutoSync}
           onImportBackup={onImportBackup}
         />
+
+        {/* Field Bridge Contour: iPhone SE 2020 -> tgcloud (SQLite) -> Zhadnie-igry */}
+        <div className="rounded-xl bg-[#060a14]/85 border border-sky-500/35 p-4 space-y-3">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h4 className="font-display text-base font-bold text-[#f5d77f] flex items-center gap-2">
+                <Radio className="w-4 h-4 text-sky-300 shrink-0" />
+                <span>Полевой контур · Telegram-пульт / tgcloud</span>
+              </h4>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Приём полевых улик (JSON / JSONL из SQLite на tgcloud) в единый EventLog с проверкой T1–T5, анти-фарма и дедупликацией по ID
+              </p>
+            </div>
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-sky-950/60 border border-sky-500/40 text-sky-200 tabular-nums shrink-0">
+              В Хронике из TG: {tgSyncedCount}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              ref={fieldFileInputRef}
+              type="file"
+              accept=".json,.jsonl,application/json,text/plain"
+              onChange={handleFieldFileSelected}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => fieldFileInputRef.current?.click()}
+              className="btn-3d-gold min-h-[36px] px-3 rounded-lg text-xs flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>Импорт .json / .jsonl</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={fieldBusy}
+              onClick={() => void handlePullServerFieldInbox()}
+              className="btn-3d-emerald min-h-[36px] px-3 rounded-lg text-xs flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${fieldBusy ? 'animate-spin' : ''}`} />
+              <span>{fieldBusy ? 'Проверка буфера...' : 'Забрать из /api/field/inbox'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                onExportFieldSnapshot();
+                setFieldNotice({
+                  kind: 'ok',
+                  text: 'Экспортирован контекст для Telegram-бота (уровень, ворота, контур, квоты 7д, активные привычки и synced IDs).',
+                });
+              }}
+              className="btn-3d-navy min-h-[36px] px-3 rounded-lg text-xs text-sky-200 flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5 text-sky-300" />
+              <span>Экспорт контекста боту</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowFieldSchema((v) => !v)}
+              className="min-h-[36px] px-2.5 rounded-lg bg-[#0b1326] border border-slate-700 text-[11px] text-slate-300 hover:text-[#f5d77f] whitespace-nowrap"
+            >
+              {showFieldSchema ? 'Скрыть схему SQLite' : 'Схема SQLite → JSON'}
+            </button>
+          </div>
+
+          {/* Quick paste box for JSON / JSONL from Telegram / tgcloud */}
+          <div className="space-y-1.5">
+            <textarea
+              rows={3}
+              value={fieldPasteText}
+              onChange={(e) => setFieldPasteText(e.target.value)}
+              placeholder='Вставьте JSON-массив, JSON-конверт или JSONL из tgcloud (например: {"externalId":"tg_1042","kind":"action","title":"Турник 4х6","proofText":"4 подхода по 6 повт, фото","hasPhoto":true,"reps":6,"exercise":"pullups"})'
+              className="w-full rounded-lg bg-[#0b1326] border border-slate-700/90 p-2.5 text-[11px] font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
+            />
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-mono text-slate-500">
+                Схема: {FIELD_BRIDGE_SCHEMA_VERSION} · Без фонового поллинга
+              </span>
+              <button
+                type="button"
+                disabled={!fieldPasteText.trim()}
+                onClick={() => {
+                  const rep = runFieldImport(fieldPasteText, 'Вставка JSON/JSONL');
+                  if (rep && rep.importedCount > 0) {
+                    setFieldPasteText('');
+                  }
+                }}
+                className="btn-3d-navy min-h-[34px] px-3 rounded-md text-xs text-[#f5d77f] disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                Принять в Хронику
+              </button>
+            </div>
+          </div>
+
+          {showFieldSchema && (
+            <div className="rounded-lg bg-[#04070f] border border-slate-800 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-sky-300">
+                  Выгрузка из SQLite на tgcloud (формат v1)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleCopySqliteSnippet()}
+                  className="px-2 py-1 rounded bg-slate-900 border border-slate-700 text-[10px] text-slate-200 hover:text-[#f5d77f] flex items-center gap-1"
+                >
+                  {snippetCopied ? <Check className="w-3 h-3 text-emerald-300" /> : <Copy className="w-3 h-3" />}
+                  <span>{snippetCopied ? 'Скопировано' : 'Копировать'}</span>
+                </button>
+              </div>
+              <pre className="text-[10px] font-mono text-slate-300 whitespace-pre-wrap break-words overflow-x-auto leading-relaxed">
+                {FIELD_SQLITE_EXPORT_SNIPPET}
+              </pre>
+            </div>
+          )}
+
+          {fieldNotice && (
+            <div
+              className={`rounded-lg px-3 py-2 text-xs border space-y-1.5 ${
+                fieldNotice.kind === 'err'
+                  ? 'bg-rose-950/50 border-rose-500/40 text-rose-200'
+                  : fieldNotice.kind === 'ok'
+                    ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-200'
+                    : 'bg-sky-950/45 border-sky-500/40 text-sky-200'
+              }`}
+            >
+              <div>{fieldNotice.text}</div>
+              {fieldNotice.report && fieldNotice.report.items.length > 0 && (
+                <div className="space-y-1 pt-1 border-t border-white/10 max-h-36 overflow-y-auto text-[11px]">
+                  {fieldNotice.report.items.slice(0, 12).map((item) => (
+                    <div key={`${item.externalId}_${item.status}`} className="flex items-center justify-between gap-2">
+                      <span className="truncate">
+                        {item.status === 'imported' ? '✓' : item.status === 'duplicate' ? '↺' : '✕'}{' '}
+                        <span className="font-mono text-[10px] opacity-75">[{item.externalId}]</span>{' '}
+                        {item.title}
+                        {item.reason ? ` — ${item.reason}` : ''}
+                      </span>
+                      <span className="font-mono text-[10px] shrink-0">
+                        {item.proofTier ? `${PROOF_TIER_META[item.proofTier].shortCode} · ` : ''}
+                        {item.xpDelta > 0 ? `+${item.xpDelta} XP` : item.status === 'duplicate' ? 'дубль' : '0 XP'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {fieldNotice.parseErrors && fieldNotice.parseErrors.length > 0 && (
+                <div className="text-[10.5px] text-amber-200/90">
+                  Ошибки разбора: {fieldNotice.parseErrors.slice(0, 3).join(' · ')}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
 
         {/* Local JSON Backup & Safe Reset */}
         <div className="rounded-xl bg-[#060a14]/85 border border-slate-800 p-4 space-y-3">

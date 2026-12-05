@@ -17,7 +17,12 @@ import type {
   FinanceWeeklyFunnelState,
   PlayerState,
 } from '../../types/rpg';
-import { MIN_PROOF_LENGTH, validateProofText } from '../../utils/engine';
+import {
+  evaluateSystemCascade,
+  getLevelInfo,
+  MIN_PROOF_LENGTH,
+  validateProofText,
+} from '../../utils/engine';
 import { buildFinanceStrategist } from '../../utils/advisors';
 import { soundEngine } from '../../utils/sound';
 
@@ -229,9 +234,19 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
   };
 
   const strategist = buildFinanceStrategist(state);
+  const systemCascade = evaluateSystemCascade(state);
+  const salesCascade = systemCascade.getCategoryEffect('sales_finance', 1.0);
+  const levelInfo = getLevelInfo(state.totalXp, state);
+  const financeGateReqs = (levelInfo.nextLevelGate?.requirements ?? []).filter(
+    (r) =>
+      r.id.includes('debt') ||
+      r.id.includes('boss') ||
+      r.id.includes('income')
+  );
 
   const totalDebtInitial = state.finance.debts.reduce((s, d) => s + d.total, 0);
   const totalDebtRemaining = state.finance.debts.reduce((s, d) => s + d.remaining, 0);
+  const totalDebtPaid = Math.max(0, totalDebtInitial - totalDebtRemaining);
   const bossHpPct =
     totalDebtInitial > 0 ? Math.round((totalDebtRemaining / totalDebtInitial) * 100) : 0;
   const bossDefeated = totalDebtRemaining === 0;
@@ -286,7 +301,7 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
               <span>Воронка первых денег без звонков (Неделя)</span>
             </h3>
             <p className="text-xs text-slate-400">
-              Автосброс каждый понедельник (неделя с {funnel.weekStart}) · Спокойные текстовые касания и AI-демо
+              Автосброс каждый понедельник (неделя с {funnel.weekStart}) · База +20/+45 XP масштабируется движком: каскад ×{salesCascade.multiplier.toFixed(2)} · срыв ×{systemCascade.relapseMult.toFixed(2)} ({salesCascade.reason})
             </p>
           </div>
           <button
@@ -597,8 +612,11 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
               </span>
             </div>
             <h3 className="font-display text-2xl font-bold text-[#f5d77f]">
-              Босс «Чистый ноль» — 1 050 грн
+              Босс «Чистый ноль» — {totalDebtInitial.toLocaleString('ru-RU')} грн
             </h3>
+            <p className="text-[11px] text-slate-400 mt-0.5 font-mono tabular-nums">
+              Погашено: {totalDebtPaid.toLocaleString('ru-RU')} грн · Ворота уровней: Ур.3 (≥200 грн) · Ур.4 (≤450 грн) · Ур.5+ (0 грн)
+            </p>
           </div>
           <div className="font-mono text-right tabular-nums">
             <div className="text-lg font-bold text-rose-300">
@@ -619,6 +637,33 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
             style={{ width: `${bossDefeated ? 100 : bossHpPct}%` }}
           />
         </div>
+
+        {financeGateReqs.length > 0 && (
+          <div
+            className={`rounded-lg border px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2 ${
+              financeGateReqs.every((r) => r.passed)
+                ? 'bg-emerald-950/35 border-emerald-500/40 text-emerald-200'
+                : levelInfo.gateBlocked
+                  ? 'bg-amber-950/45 border-amber-500/50 text-amber-100'
+                  : 'bg-[#060a14]/80 border-slate-800 text-slate-300'
+            }`}
+          >
+            <div className="space-y-0.5">
+              <div className="font-semibold">
+                Связка с Воротами Ур. {levelInfo.level + 1}
+                {levelInfo.gateBlocked ? ` (запас +${levelInfo.overflowXp} XP ждёт выполнения)` : ''}
+              </div>
+              {financeGateReqs.map((req) => (
+                <div key={req.id} className="text-[11px] font-mono tabular-nums">
+                  {req.passed ? '✓' : '○'} {req.label}: {req.currentText} / {req.targetText}
+                </div>
+              ))}
+            </div>
+            <span className="text-[11px] font-mono text-slate-300 shrink-0">
+              Контур финансов: ×{salesCascade.multiplier.toFixed(2)}
+            </span>
+          </div>
+        )}
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
           {state.finance.debts.map((debt) => {

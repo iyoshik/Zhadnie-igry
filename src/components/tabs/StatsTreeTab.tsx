@@ -14,6 +14,8 @@ import type { ActionCategory, EventLogEntry, PlayerState, StatKey } from '../../
 import {
   computeEffectiveStats,
   CROSS_INFLUENCE,
+  evaluateSystemCascade,
+  getLevelInfo,
   getStatRankLabel,
   STAT_KEYS,
   STAT_META,
@@ -118,14 +120,16 @@ function buildLast30DaysStatSeries(
     if (!dayKey || !validDaySet.has(dayKey)) continue;
 
     const delta = extractStatDeltaFromEvent(ev, selectedStat);
-    const xp = typeof ev.xpDelta === 'number' && ev.xpDelta > 0 ? ev.xpDelta : 0;
+    const xp = typeof ev.xpDelta === 'number' ? ev.xpDelta : 0;
 
-    if (delta > 0) {
+    if (delta !== 0) {
       dayDeltaMap.set(dayKey, Number(((dayDeltaMap.get(dayKey) ?? 0) + delta).toFixed(2)));
       dayXpMap.set(dayKey, (dayXpMap.get(dayKey) ?? 0) + xp);
-      dayCountMap.set(dayKey, (dayCountMap.get(dayKey) ?? 0) + 1);
-      matchingEventsCount += 1;
-    } else if (xp > 0 && (ev.type === 'quest' || ev.type === 'recovery')) {
+      if (delta > 0) {
+        dayCountMap.set(dayKey, (dayCountMap.get(dayKey) ?? 0) + 1);
+        matchingEventsCount += 1;
+      }
+    } else if (xp !== 0 && (ev.type === 'quest' || ev.type === 'recovery' || ev.type === 'adjustment')) {
       dayXpMap.set(dayKey, (dayXpMap.get(dayKey) ?? 0) + xp);
     }
   }
@@ -165,6 +169,8 @@ export const StatsTreeTab: React.FC<StatsTreeTabProps> = ({ state, onToggleGoalP
   const [selectedStat, setSelectedStat] = useState<StatKey>('strength');
 
   const effective = computeEffectiveStats(state);
+  const systemCascade = useMemo(() => evaluateSystemCascade(state), [state]);
+  const levelInfo = useMemo(() => getLevelInfo(state.totalXp, state), [state]);
   const selectedMeta = STAT_META[selectedStat];
   const selectedConfirmed = effective.confirmedTotal[selectedStat];
   const selectedPreview = effective.previewTotal[selectedStat];
@@ -172,6 +178,28 @@ export const StatsTreeTab: React.FC<StatsTreeTabProps> = ({ state, onToggleGoalP
   const selectedBase = effective.base[selectedStat];
   const selectedGear = effective.gearBonus[selectedStat];
   const selectedBook = effective.bookBonus[selectedStat];
+
+  const branchLiveEffects = useMemo(() => {
+    const bodyEff = systemCascade.getCategoryEffect('strength_workout', 1.5);
+    const mindEff = systemCascade.getCategoryEffect('english', 1.5);
+    const influenceEff = systemCascade.getCategoryEffect('sales_finance', 1.5);
+    return {
+      body: bodyEff,
+      mind: mindEff,
+      influence: influenceEff,
+    };
+  }, [systemCascade]);
+
+  const coreContourStroke =
+    systemCascade.contourMode === 'relapse_lock'
+      ? '#fb7185'
+      : systemCascade.contourMode === 'plan_b_blackout'
+        ? '#f59e0b'
+        : systemCascade.contourMode === 'sleep_deprived'
+          ? '#38bdf8'
+          : systemCascade.isStabilizing
+            ? '#fbbf24'
+            : '#f5d77f';
 
   const branchStrokeColor =
     selectedMeta.branch === 'body'
@@ -182,10 +210,17 @@ export const StatsTreeTab: React.FC<StatsTreeTabProps> = ({ state, onToggleGoalP
 
   const feedingActions = (Object.entries(CROSS_INFLUENCE) as [ActionCategory, (typeof CROSS_INFLUENCE)[ActionCategory]][])
     .filter(([, cfg]) => (cfg.weights[selectedStat] ?? 0) > 0)
-    .map(([, cfg]) => ({
-      label: cfg.label,
-      pct: Math.round((cfg.weights[selectedStat] ?? 0) * 100),
-    }));
+    .map(([cat, cfg]) => {
+      const catEffect = systemCascade.getCategoryEffect(cat, 1.5);
+      return {
+        category: cat,
+        label: cfg.label,
+        pct: Math.round((cfg.weights[selectedStat] ?? 0) * 100),
+        cascadeMult: catEffect.multiplier,
+        highStrainRestricted: catEffect.highStrainRestricted,
+        reason: catEffect.reason,
+      };
+    });
 
   // 30-day chart ALWAYS uses confirmed factual values, never distorted by goal preview
   const history30d = useMemo(
@@ -277,6 +312,51 @@ export const StatsTreeTab: React.FC<StatsTreeTabProps> = ({ state, onToggleGoalP
             <span>Отображаются строго фактические подтверждённые значения (База + Экипировка + Книги).</span>
           </div>
         )}
+
+        {/* Live Engine Contour & Level Gate Binding for Tree & Branches */}
+        <div
+          className={`rounded-lg border px-3 py-2 text-[11px] space-y-1.5 ${
+            systemCascade.contourMode === 'relapse_lock'
+              ? 'bg-rose-950/35 border-rose-500/45 text-rose-100'
+              : systemCascade.contourMode === 'plan_b_blackout'
+                ? 'bg-amber-950/35 border-amber-500/45 text-amber-100'
+                : systemCascade.contourMode === 'sleep_deprived'
+                  ? 'bg-sky-950/35 border-sky-500/40 text-sky-100'
+                  : 'bg-[#060a14]/80 border-slate-800 text-slate-300'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold">
+              Живой контур: {systemCascade.contourLabel} · Ур. {levelInfo.level}
+              {levelInfo.gateBlocked
+                ? ` (Ворота Ур.${levelInfo.level + 1} закрыты · +${levelInfo.overflowXp} XP)`
+                : ''}
+            </span>
+            <span className="font-mono tabular-nums text-[10.5px]">
+              HP {systemCascade.effectiveHp} · Mana {systemCascade.effectiveMana} · Дух{' '}
+              {systemCascade.effectiveSpirit} · Срыв ×{systemCascade.relapseMult.toFixed(2)}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 font-mono text-[10.5px] tabular-nums">
+            <span className="rounded bg-black/30 px-2 py-0.5 border border-emerald-500/35 text-emerald-200">
+              Ветка Тело: ×{branchLiveEffects.body.multiplier.toFixed(2)}
+              {branchLiveEffects.body.highStrainRestricted ? ' (тяж. статы ×0.85)' : ''}
+            </span>
+            <span className="rounded bg-black/30 px-2 py-0.5 border border-sky-500/35 text-sky-200">
+              Ветка Разум: ×{branchLiveEffects.mind.multiplier.toFixed(2)}
+              {branchLiveEffects.mind.highStrainRestricted ? ' (перегруз Mana)' : ''}
+            </span>
+            <span className="rounded bg-black/30 px-2 py-0.5 border border-[#d4af37]/35 text-[#f5d77f]">
+              Ветка Влияние: ×{branchLiveEffects.influence.multiplier.toFixed(2)}
+            </span>
+            {levelInfo.nextLevelGate && (
+              <span className="text-slate-300">
+                Порог ворот Ур.{levelInfo.level + 1}: статы ≥{' '}
+                {Math.min(72, 34 + levelInfo.level * 4)} (сейчас {effective.confirmedAverageRating})
+              </span>
+            )}
+          </div>
+        </div>
       </div>
 
       {viewMode === 'tree' ? (
@@ -348,36 +428,66 @@ export const StatsTreeTab: React.FC<StatsTreeTabProps> = ({ state, onToggleGoalP
                   );
                 })}
 
-                {BRANCH_HUBS.map((hub) => (
-                  <g key={`hub-${hub.id}`}>
-                    <polygon
-                      points={`${hub.x},${hub.y - 16} ${hub.x + 16},${hub.y} ${hub.x},${hub.y + 16} ${hub.x - 16},${hub.y}`}
-                      fill="#0f172a"
-                      stroke={hub.color}
-                      strokeWidth="1.5"
-                    />
-                    <text
-                      x={hub.x}
-                      y={hub.y + 4}
-                      textAnchor="middle"
-                      fill={hub.color}
-                      fontSize="9"
-                      fontWeight="700"
-                    >
-                      {hub.label}
-                    </text>
-                  </g>
-                ))}
+                {BRANCH_HUBS.map((hub) => {
+                  const branchMult =
+                    hub.id === 'body'
+                      ? branchLiveEffects.body.multiplier
+                      : hub.id === 'mind'
+                        ? branchLiveEffects.mind.multiplier
+                        : branchLiveEffects.influence.multiplier;
+                  return (
+                    <g key={`hub-${hub.id}`}>
+                      <polygon
+                        points={`${hub.x},${hub.y - 18} ${hub.x + 18},${hub.y} ${hub.x},${hub.y + 18} ${hub.x - 18},${hub.y}`}
+                        fill="#0f172a"
+                        stroke={hub.color}
+                        strokeWidth="1.5"
+                      />
+                      <text
+                        x={hub.x}
+                        y={hub.y + 1}
+                        textAnchor="middle"
+                        fill={hub.color}
+                        fontSize="8.5"
+                        fontWeight="700"
+                      >
+                        {hub.label}
+                      </text>
+                      <text
+                        x={hub.x}
+                        y={hub.y + 11}
+                        textAnchor="middle"
+                        fill={branchMult < 1 ? '#fda4af' : branchMult > 1 ? '#6ee7b7' : '#cbd5e1'}
+                        fontSize="7.5"
+                        fontFamily="JetBrains Mono, monospace"
+                        fontWeight="700"
+                      >
+                        ×{branchMult.toFixed(2)}
+                      </text>
+                    </g>
+                  );
+                })}
 
-                {/* Core Node — always displays confirmed average rating */}
+                {/* Core Node — displays confirmed average rating & real engine contour ring */}
                 <g>
-                  <circle cx={CORE_POS.x} cy={CORE_POS.y} r="36" fill="#0f172a" stroke="#f5d77f" strokeWidth="2.5" />
-                  <circle cx={CORE_POS.x} cy={CORE_POS.y} r="29" fill="none" stroke="rgba(212,175,55,0.45)" strokeWidth="1" />
-                  <text x={CORE_POS.x} y={CORE_POS.y - 4} textAnchor="middle" fill="#f5d77f" fontSize="13" fontWeight="700">
+                  <circle cx={CORE_POS.x} cy={CORE_POS.y} r="37" fill="#0f172a" stroke={coreContourStroke} strokeWidth="2.6" />
+                  <circle cx={CORE_POS.x} cy={CORE_POS.y} r="30" fill="none" stroke={coreContourStroke} strokeOpacity="0.45" strokeWidth="1" />
+                  <text x={CORE_POS.x} y={CORE_POS.y - 5} textAnchor="middle" fill="#f5d77f" fontSize="13.5" fontWeight="700">
                     {effective.confirmedAverageRating}
                   </text>
-                  <text x={CORE_POS.x} y={CORE_POS.y + 11} textAnchor="middle" fill="#cbd5e1" fontSize="8.5">
-                    ФАКТ
+                  <text x={CORE_POS.x} y={CORE_POS.y + 8} textAnchor="middle" fill="#cbd5e1" fontSize="8">
+                    УР.{levelInfo.level} · ФАКТ
+                  </text>
+                  <text x={CORE_POS.x} y={CORE_POS.y + 19} textAnchor="middle" fill={coreContourStroke} fontSize="7">
+                    {levelInfo.gateBlocked
+                      ? 'ВОРОТА'
+                      : systemCascade.contourMode === 'relapse_lock'
+                        ? 'ОТКАТ'
+                        : systemCascade.contourMode === 'plan_b_blackout'
+                          ? 'ПЛАН Б'
+                          : systemCascade.contourMode === 'sleep_deprived'
+                            ? 'НЕДОСЫП'
+                            : 'КОНТУР'}
                   </text>
                 </g>
 
@@ -546,9 +656,27 @@ export const StatsTreeTab: React.FC<StatsTreeTabProps> = ({ state, onToggleGoalP
                 {feedingActions.map((act) => (
                   <span
                     key={act.label}
-                    className="rounded bg-[#060a14] border border-slate-700/80 px-2.5 py-1 text-slate-200"
+                    title={act.reason}
+                    className={`rounded bg-[#060a14] border px-2.5 py-1 text-slate-200 ${
+                      act.highStrainRestricted
+                        ? 'border-rose-500/50 text-rose-100'
+                        : act.cascadeMult > 1
+                          ? 'border-emerald-500/40'
+                          : 'border-slate-700/80'
+                    }`}
                   >
-                    {act.label} · <strong className="text-[#f5d77f]">{act.pct}%</strong>
+                    {act.label} · <strong className="text-[#f5d77f]">{act.pct}%</strong>{' '}
+                    <span
+                      className={
+                        act.cascadeMult < 1
+                          ? 'text-rose-300'
+                          : act.cascadeMult > 1
+                            ? 'text-emerald-300'
+                            : 'text-slate-400'
+                      }
+                    >
+                      (×{act.cascadeMult.toFixed(2)})
+                    </span>
                   </span>
                 ))}
               </div>
@@ -646,19 +774,36 @@ export const StatsTreeTab: React.FC<StatsTreeTabProps> = ({ state, onToggleGoalP
             </p>
             <div className="divide-y divide-slate-800/80 text-xs">
               {(Object.entries(CROSS_INFLUENCE) as [ActionCategory, (typeof CROSS_INFLUENCE)[ActionCategory]][]).map(
-                ([cat, cfg]) => (
-                  <div key={cat} className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
-                    <span className="font-semibold text-slate-100">{cfg.label}</span>
-                    <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono tabular-nums text-slate-300">
-                      {(Object.entries(cfg.weights) as [StatKey, number][]).map(([st, w]) => (
-                        <span key={st}>
-                          {STAT_META[st].label}{' '}
-                          <strong className="text-[#f5d77f]">{Math.round(w * 100)}%</strong>
+                ([cat, cfg]) => {
+                  const eff = systemCascade.getCategoryEffect(cat, 1.5);
+                  return (
+                    <div key={cat} className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-slate-100">{cfg.label}</span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-mono border ${
+                            eff.multiplier < 1
+                              ? 'bg-rose-950/50 border-rose-500/40 text-rose-200'
+                              : eff.multiplier > 1
+                                ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-200'
+                                : 'bg-slate-900 border-slate-700 text-slate-300'
+                          }`}
+                          title={eff.reason}
+                        >
+                          каскад ×{eff.multiplier.toFixed(2)}
                         </span>
-                      ))}
+                      </div>
+                      <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono tabular-nums text-slate-300">
+                        {(Object.entries(cfg.weights) as [StatKey, number][]).map(([st, w]) => (
+                          <span key={st}>
+                            {STAT_META[st].label}{' '}
+                            <strong className="text-[#f5d77f]">{Math.round(w * 100)}%</strong>
+                          </span>
+                        ))}
+                      </div>
                     </div>
-                  </div>
-                )
+                  );
+                }
               )}
             </div>
           </div>

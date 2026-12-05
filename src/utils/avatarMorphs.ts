@@ -4,6 +4,12 @@ import type {
   Avatar3DSettings,
   PlayerState,
 } from '../types/rpg';
+import {
+  evaluateSystemCascade,
+  getLevelInfo,
+  getRecoveryQuestProgressSummary,
+  type SystemContourMode,
+} from './engine';
 
 export const DEFAULT_AVATAR_GLB_PATH = '/models/yoshik_avatar.glb';
 
@@ -542,5 +548,85 @@ export function resolveEffectiveAvatarMorphs(
     activeMorphs,
     displayWeightKg,
     displayBodyFatPct,
+  };
+}
+
+export interface AvatarEngineTelemetry {
+  level: number;
+  gateBlocked: boolean;
+  overflowXp: number;
+  missingGatesCount: number;
+  contourMode: SystemContourMode;
+  contourLabel: string;
+  contourSummary: string;
+  effectiveHp: number;
+  effectiveMana: number;
+  effectiveSpirit: number;
+  bodyTrainingMult: number;
+  bodyHighStrainRestricted: boolean;
+  isStabilizing: boolean;
+  synergyRampFactor: 0 | 0.5 | 1;
+  recoveryStepsDone: number | null;
+  stageBorderClass: string;
+  badgeToneClass: string;
+}
+
+/**
+ * Derives live visual contour telemetry for the 3D Avatar tab strictly from real engine math
+ * (evaluateSystemCascade + getLevelInfo + 3-step Recovery Quest) — zero decorative drift.
+ */
+export function computeAvatarEngineTelemetry(state: PlayerState): AvatarEngineTelemetry {
+  const cascade = evaluateSystemCascade(state);
+  const levelInfo = getLevelInfo(state.totalXp, state);
+  const bodyEffect = cascade.getCategoryEffect('strength_workout', 1.5);
+  const activeRelapse = state.relapseControl?.history?.find(
+    (r) => r.id === state.relapseControl.activeRelapseId && !r.resolved
+  );
+  const recoveryStepsDone = activeRelapse
+    ? getRecoveryQuestProgressSummary(activeRelapse).completedSteps
+    : null;
+
+  const stageBorderClass =
+    cascade.contourMode === 'relapse_lock'
+      ? 'ring-1 ring-rose-500/55'
+      : cascade.contourMode === 'plan_b_blackout'
+        ? 'ring-1 ring-amber-400/55'
+        : cascade.contourMode === 'sleep_deprived'
+          ? 'ring-1 ring-sky-400/50'
+          : cascade.isStabilizing
+            ? 'ring-1 ring-amber-300/45'
+            : levelInfo.gateBlocked
+              ? 'ring-1 ring-[#f5d77f]/50'
+              : '';
+
+  const badgeToneClass =
+    cascade.contourMode === 'relapse_lock'
+      ? 'bg-rose-950/60 border-rose-500/50 text-rose-200'
+      : cascade.contourMode === 'plan_b_blackout'
+        ? 'bg-amber-950/60 border-amber-500/50 text-amber-200'
+        : cascade.contourMode === 'sleep_deprived'
+          ? 'bg-sky-950/60 border-sky-500/50 text-sky-200'
+          : cascade.isStabilizing
+            ? 'bg-amber-950/45 border-amber-400/45 text-amber-100'
+            : 'bg-emerald-950/50 border-emerald-500/45 text-emerald-200';
+
+  return {
+    level: levelInfo.level,
+    gateBlocked: levelInfo.gateBlocked,
+    overflowXp: levelInfo.overflowXp,
+    missingGatesCount: levelInfo.nextLevelGate?.missingRequirements.length ?? 0,
+    contourMode: cascade.contourMode,
+    contourLabel: cascade.contourLabel,
+    contourSummary: cascade.contourSummary,
+    effectiveHp: cascade.effectiveHp,
+    effectiveMana: cascade.effectiveMana,
+    effectiveSpirit: cascade.effectiveSpirit,
+    bodyTrainingMult: bodyEffect.multiplier,
+    bodyHighStrainRestricted: bodyEffect.highStrainRestricted,
+    isStabilizing: cascade.isStabilizing,
+    synergyRampFactor: cascade.synergyRampFactor,
+    recoveryStepsDone,
+    stageBorderClass,
+    badgeToneClass,
   };
 }

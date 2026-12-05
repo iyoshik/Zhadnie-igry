@@ -20,9 +20,16 @@ import {
   Youtube,
 } from 'lucide-react';
 import type { EventLogEntry, PersonalBeacon, PersonalProfile, PlayerState, StatKey } from '../../types/rpg';
-import { MIN_PROOF_LENGTH, STAT_META, validateProofText } from '../../utils/engine';
+import {
+  evaluateSystemCascade,
+  getLevelInfo,
+  MIN_PROOF_LENGTH,
+  STAT_META,
+  validateProofText,
+} from '../../utils/engine';
 import { buildYoutubeProducerIdeas } from '../../utils/advisors';
 import { computeEventLedgerSummary } from '../../utils/eventLedger';
+import { evaluateEvidenceTier7d } from '../../utils/habitsAndBlindSpots';
 import { PROOF_TIER_META } from '../../utils/proofTiers';
 import {
   extractArtifactUrlFromText,
@@ -51,6 +58,7 @@ type ChronicleFilter =
   | 'pillars'
   | 'quick_actions'
   | 'quests'
+  | 'field_tg'
   | 'relapse_recovery'
   | 'adjustments'
   | 'other';
@@ -81,6 +89,13 @@ export const GoalsLoreTab: React.FC<GoalsLoreTabProps> = ({
 }) => {
   const [visibleEventsLimit, setVisibleEventsLimit] = useState(50);
   const ledgerSummary = useMemo(() => computeEventLedgerSummary(state), [state]);
+  const levelInfo = useMemo(() => getLevelInfo(state.totalXp, state), [state]);
+  const systemCascade = useMemo(() => evaluateSystemCascade(state), [state]);
+  const youtubeCascade = useMemo(
+    () => systemCascade.getCategoryEffect('youtube', 1.0),
+    [systemCascade]
+  );
+  const evidence7d = useMemo(() => evaluateEvidenceTier7d(state), [state]);
 
   // YouTube Proof-of-Action form (empty by default)
   const [ytSubsInput, setYtSubsInput] = useState('');
@@ -202,6 +217,9 @@ export const GoalsLoreTab: React.FC<GoalsLoreTabProps> = ({
     if (chronicleFilter === 'pillars') return ev.type === 'pillar_completion';
     if (chronicleFilter === 'quick_actions') return ev.type === 'quick_action';
     if (chronicleFilter === 'quests') return ev.type === 'quest' || ev.type === 'thought';
+    if (chronicleFilter === 'field_tg') {
+      return typeof ev.actionKey === 'string' && ev.actionKey.startsWith('tg_field:');
+    }
     if (chronicleFilter === 'relapse_recovery') {
       return ev.type === 'relapse' || ev.type === 'recovery';
     }
@@ -597,7 +615,70 @@ export const GoalsLoreTab: React.FC<GoalsLoreTabProps> = ({
               Точка А: {state.owner.startDate} → Рубеж YouTube: {state.youtube.deadline} (осталось {daysToDeadline} дн.)
             </p>
           </div>
+          <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] tabular-nums">
+            <span className="px-2 py-0.5 rounded bg-[#060a14] border border-[#d4af37]/40 text-[#f5d77f]">
+              Ур. {levelInfo.level} → {levelInfo.level + 1} ({levelInfo.progressPct}%)
+            </span>
+            <span
+              className={`px-2 py-0.5 rounded border ${
+                youtubeCascade.multiplier < 1
+                  ? 'bg-rose-950/50 border-rose-500/40 text-rose-200'
+                  : youtubeCascade.multiplier > 1
+                    ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-200'
+                    : 'bg-[#060a14] border-slate-700 text-slate-300'
+              }`}
+              title={youtubeCascade.reason}
+            >
+              YouTube каскад ×{youtubeCascade.multiplier.toFixed(2)}
+            </span>
+            <span className="px-2 py-0.5 rounded bg-[#060a14] border border-sky-500/35 text-sky-200">
+              Доказательность 7д: {evidence7d.label} (×{evidence7d.multiplier.toFixed(2)})
+            </span>
+          </div>
         </div>
+
+        {/* Live Level Gate Campaign Card */}
+        {levelInfo.nextLevelGate && (
+          <div
+            className={`rounded-lg border p-3.5 space-y-2 ${
+              levelInfo.gateBlocked
+                ? 'bg-amber-950/40 border-amber-500/55 text-amber-100'
+                : 'bg-[#060a14]/80 border-slate-800 text-slate-200'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="font-semibold text-[#f5d77f]">
+                {levelInfo.gateBlocked
+                  ? `Ворота Ур. ${levelInfo.level + 1} удерживают переход (запас +${levelInfo.overflowXp} XP)`
+                  : `Ворота перехода на Ур. ${levelInfo.level + 1}`}
+              </div>
+              <span className="font-mono text-[11px] text-slate-300 tabular-nums">
+                Выполнено:{' '}
+                {levelInfo.nextLevelGate.requirements.filter((r) => r.passed).length}/
+                {levelInfo.nextLevelGate.requirements.length} · Контур: {systemCascade.contourLabel}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5 text-[11px]">
+              {levelInfo.nextLevelGate.requirements.map((req) => (
+                <div
+                  key={req.id}
+                  className={`rounded px-2.5 py-1.5 border flex items-center justify-between gap-2 ${
+                    req.passed
+                      ? 'bg-emerald-950/30 border-emerald-500/35 text-emerald-200'
+                      : 'bg-[#0b1326]/90 border-slate-800 text-slate-200'
+                  }`}
+                >
+                  <span className="truncate">
+                    {req.passed ? '✓' : '○'} {req.label}
+                  </span>
+                  <span className="font-mono text-[10px] text-slate-400 shrink-0 tabular-nums">
+                    {req.currentText} / {req.targetText}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* YouTube «Усатый.ЖиФ» Card — Strict Proof-of-Action */}
         <div className="rounded-lg bg-[#060a14]/85 border border-[#d4af37]/35 p-4 space-y-3.5">
@@ -953,6 +1034,7 @@ export const GoalsLoreTab: React.FC<GoalsLoreTabProps> = ({
                 { id: 'pillars', label: '4 Столпа' },
                 { id: 'quick_actions', label: 'Быстрые факты' },
                 { id: 'quests', label: 'Квесты' },
+                { id: 'field_tg', label: 'Полевой / Telegram' },
                 { id: 'relapse_recovery', label: 'Срывы / Возврат' },
                 { id: 'adjustments', label: 'Корректировки' },
                 { id: 'other', label: 'Финансы и прочее' },
