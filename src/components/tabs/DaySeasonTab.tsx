@@ -83,7 +83,6 @@ import {
 } from '../../utils/habitsAndBlindSpots';
 import { soundEngine } from '../../utils/sound';
 import { QuickActionsPanel, type QuickActionSubmitPayload } from '../QuickActionsPanel';
-import { UsatyyZhifLogo } from '../UsatyyZhifLogo';
 
 export interface QuestExecutionPayload {
   quest: Quest;
@@ -797,7 +796,11 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
       <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3 min-w-0">
-            <UsatyyZhifLogo compact />
+            <img
+              src="/logo-zhif-coin.png"
+              alt="Усатый ЖИФ"
+              className="w-8 h-8 rounded-full border border-[#C88A3B] object-cover bg-[#0B2017] shrink-0"
+            />
             <div className="min-w-0">
               <h2 className="font-display text-2xl font-bold text-[#f5d77f]">День и Сезон</h2>
               <p className="text-xs text-slate-400">

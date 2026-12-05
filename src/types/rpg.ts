@@ -617,5 +617,31 @@ export interface PlayerState {
   mediaPermissions?: MediaPermissionsState;
   aiHqFavorites?: AiHqFavoriteItem[];
   avatar3d?: Avatar3DSettings;
+  schemaVersion?: number;
+  quarantine?: QuarantineRecord[];
   lastSavedAt: string;
+}
+
+export interface DriveAutoSyncInfo {
+  confirmedInSession: boolean;
+  initialSyncComplete?: boolean;
+  status: 'idle' | 'checking' | 'syncing' | 'synced' | 'error' | 'needs_reauth';
+  lastSyncedAt?: string;
+  errorMessage?: string;
+}
+
+export type QuarantineCategory =
+  | 'corrupted_storage'
+  | 'incompatible_schema'
+  | 'duplicate_record'
+  | 'invalid_record';
+
+export interface QuarantineRecord {
+  id: string;
+  recordedAt: string;
+  source: string;
+  category: QuarantineCategory;
+  reason: string;
+  rawPayload: string;
+  externalId?: string;
 }

@@ -1,18 +1,9 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  Calendar,
-  Clapperboard,
-  Cloud,
   CloudDownload,
   Download,
-  Dumbbell,
-  Flame,
-  LayoutGrid,
   ShieldCheck,
-  Volume2,
-  VolumeX,
-  Wallet,
   X,
 } from 'lucide-react';
 import type {
@@ -25,6 +16,7 @@ import type {
   AvatarViewMode,
   BookItem,
   DeferredTaskItem,
+  DriveAutoSyncInfo,
   EveningReviewSummary,
   EventLogEntry,
   FinanceWeeklyFunnelState,
@@ -133,10 +125,16 @@ import {
   requestPersistentStorage,
   resetHydrationLockForBoot,
   saveCorruptRecoveryRawToIdb,
+  saveQuarantineRecordToIdb,
   writeDevLastGoodState,
   writePlayerStateToIdb,
   type LegacyLocalStorageSnapshot,
 } from './utils/stateStorage';
+import {
+  appendQuarantineRecords,
+  PLAYER_STATE_SCHEMA_VERSION,
+  validateAndMigrateBackupJson,
+} from './utils/storageGuard';
 import {
   appendEventToLog,
   applyLedgerAdjustmentToState,
@@ -154,9 +152,15 @@ import {
 } from './utils/quickActions';
 import { AvatarPedestal } from './components/AvatarPedestal';
 import { BroadcastOutcomeCard } from './components/BroadcastOutcomeCard';
+import { CauseLogPanel } from './components/CauseLogPanel';
 import type { QuickActionSubmitPayload } from './components/QuickActionsPanel';
 import { DataSettingsModal } from './components/DataSettingsModal';
-import type { DriveAutoSyncInfo } from './components/StartupDriveSyncBanner';
+import {
+  resolveDrawerGroupForTab,
+  StitchHudShell,
+  type DrawerGroupId,
+  type DrawerTabId,
+} from './components/StitchHudShell';
 import { XpParticles } from './components/XpParticles';
 import { DaySeasonTab, type QuestExecutionPayload } from './components/tabs/DaySeasonTab';
 import {
@@ -680,8 +684,8 @@ export default function App() {
   } | null>(null);
   const [isRestoringData, setIsRestoringData] = useState(false);
   const [showDataSettingsModal, setShowDataSettingsModal] = useState(false);
-  const [mobileMoreTabsOpen, setMobileMoreTabsOpen] = useState(false);
-  const [activeTab, setActiveTab] = useState<TabId>('day_season');
+  const [activeDrawerTab, setActiveDrawerTab] = useState<DrawerTabId | null>(null);
+  const [activeDrawerGroup, setActiveDrawerGroup] = useState<DrawerGroupId>('day');
   const [particles, setParticles] = useState<XpParticle[]>([]);
   const [driveAutoSyncInfo, setDriveAutoSyncInfo] = useState<DriveAutoSyncInfo>(() => ({
     confirmedInSession: isDriveAutoSyncConfirmed(),
@@ -1555,7 +1559,18 @@ export default function App() {
   // Navigation & Global Toggles
   const handleSelectTab = (tab: TabId) => {
     soundEngine.playClick();
-    setActiveTab(tab);
+    setActiveDrawerGroup(resolveDrawerGroupForTab(tab));
+    setActiveDrawerTab(tab);
+  };
+
+  const handleOpenDrawer = (group: DrawerGroupId, tab?: DrawerTabId) => {
+    soundEngine.playClick();
+    setActiveDrawerGroup(group);
+    setActiveDrawerTab(tab ?? (group === 'day' ? 'day_season' : group === 'body' ? 'trainer_food' : group === 'finance' ? 'finance' : group === 'system' ? 'tree_stats' : 'cause_log'));
+  };
+
+  const handleCloseDrawer = () => {
+    setActiveDrawerTab(null);
   };
 
   const handleToggleSound = () => {
@@ -4678,7 +4693,11 @@ export default function App() {
 
   const handleExportBackup = () => {
     soundEngine.playClick();
-    const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+    const versionedExport: PlayerState = {
+      ...latestStateRef.current,
+      schemaVersion: PLAYER_STATE_SCHEMA_VERSION,
+    };
+    const blob = new Blob([JSON.stringify(versionedExport, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -4736,40 +4755,53 @@ export default function App() {
     jsonText: string,
     options?: { fromDrive?: boolean; fallbackTimestamp?: string; mergeWithLocal?: boolean }
   ): { ok: boolean; mergedState?: PlayerState; error?: string } => {
-    try {
-      const parsed = JSON.parse(jsonText) as Partial<PlayerState>;
-      if (!parsed || typeof parsed !== 'object' || !parsed.baseStats || !parsed.owner) {
-        soundEngine.playError();
-        return { ok: false, error: 'Файл не похож на бэкап «Жадные Игры — RPG OS».' };
-      }
-      const restoredCloud = mergeWithBaseState(parsed, false);
-      const finalState = options?.mergeWithLocal
-        ? mergeWithBaseState(deepMergePlayerStates(latestStateRef.current, restoredCloud), false)
-        : restoredCloud;
-
-      if (options?.fromDrive && !options?.mergeWithLocal) {
-        suppressNextAutoSyncRef.current = true;
-        finalState.lastSavedAt =
-          typeof parsed.lastSavedAt === 'string' && parsed.lastSavedAt
-            ? parsed.lastSavedAt
-            : (options.fallbackTimestamp ?? new Date().toISOString());
-      } else {
-        finalState.lastSavedAt = new Date().toISOString();
-      }
-
-      // Immediately update ref & persist to IndexedDB before any Drive sync
-      storageWriteBlockedRef.current = false;
-      latestStateRef.current = finalState;
-      void persistStateToIdb(finalState);
-
-      soundEngine.playLevelUp();
-      setState(finalState);
-      setStorageWarning(null);
-      return { ok: true, mergedState: finalState };
-    } catch {
+    const validation = validateAndMigrateBackupJson(
+      jsonText,
+      options?.fromDrive ? 'google_drive_import' : 'json_backup_import'
+    );
+    if (!validation.ok || !validation.state) {
       soundEngine.playError();
-      return { ok: false, error: 'Ошибка чтения JSON. Проверьте целостность файла.' };
+      if (validation.quarantineRecord) {
+        void saveQuarantineRecordToIdb(validation.quarantineRecord);
+        setState((prev) => ({
+          ...prev,
+          quarantine: appendQuarantineRecords(prev.quarantine, validation.quarantineRecord!),
+        }));
+      }
+      return {
+        ok: false,
+        error:
+          validation.error ??
+          'Файл не похож на валидный бэкап «Жадные Игры — RPG OS». Сырые данные сохранены в карантин.',
+      };
     }
+
+    const parsed = validation.state;
+    const restoredCloud = mergeWithBaseState(parsed, false);
+    const finalState = options?.mergeWithLocal
+      ? mergeWithBaseState(deepMergePlayerStates(latestStateRef.current, restoredCloud), false)
+      : restoredCloud;
+    finalState.schemaVersion = PLAYER_STATE_SCHEMA_VERSION;
+
+    if (options?.fromDrive && !options?.mergeWithLocal) {
+      suppressNextAutoSyncRef.current = true;
+      finalState.lastSavedAt =
+        typeof parsed.lastSavedAt === 'string' && parsed.lastSavedAt
+          ? parsed.lastSavedAt
+          : (options.fallbackTimestamp ?? new Date().toISOString());
+    } else {
+      finalState.lastSavedAt = new Date().toISOString();
+    }
+
+    // Immediately update ref & persist to IndexedDB before any Drive sync
+    storageWriteBlockedRef.current = false;
+    latestStateRef.current = finalState;
+    void persistStateToIdb(finalState);
+
+    soundEngine.playLevelUp();
+    setState(finalState);
+    setStorageWarning(null);
+    return { ok: true, mergedState: finalState };
   };
 
   const handleResolveBlockedDriveMerge = async () => {
@@ -4998,170 +5030,17 @@ export default function App() {
   };
 
   return (
-    <div
-      className={`min-h-screen bg-[#081711] text-[#F4EFE6] relative overflow-x-hidden ${
-        state.recordingMode ? 'recording-mode' : ''
-      }`}
-    >
-      {/* Subtle Emerald-Bronze Stitch Radial Ambient Background */}
-      <div
-        className="pointer-events-none fixed inset-0 bg-[radial-gradient(ellipse_at_top,rgba(200,138,59,0.12),transparent_55%),radial-gradient(ellipse_at_bottom_right,rgba(14,41,30,0.9),#081711_72%)] recording-hide"
-        aria-hidden="true"
-      />
-
+    <div className="relative min-h-[100dvh] w-full max-w-full bg-[#081711] text-[#F4EFE6] overflow-x-hidden">
       {/* Global +XP Particle Layer */}
       <XpParticles particles={particles} />
-
-      {/* Compact Sticky Top HUD Bar (<= 52px mobile sticky height) */}
-      <header className="sticky top-0 z-30 h-[52px] border-b border-[#C88A3B]/40 bg-[#081711]/94 backdrop-blur-md">
-        <div className="max-w-[1440px] mx-auto h-full px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-4">
-          <div className="flex items-center gap-2 min-w-0 shrink-0">
-            <img
-              src="/logo-zhif-coin.png"
-              alt="Усатый ЖИФ"
-              className="w-7 h-7 sm:w-8 sm:h-8 rounded-full border border-[#C88A3B] object-cover bg-[#0E291E] shrink-0"
-            />
-            <span className="font-display text-base sm:text-xl font-bold tracking-wide text-[#E6B566] whitespace-nowrap">
-              Жадные Игры — RPG OS
-            </span>
-          </div>
-
-          <div className="hidden lg:flex items-center gap-3.5 text-xs text-slate-300 font-mono tabular-nums whitespace-nowrap">
-            <span>Старт: {state.owner.startDate}</span>
-            <span className="text-slate-600">·</span>
-            <span>Сон: {state.owner.sleepHours.toFixed(1)} ч</span>
-            <span className="text-slate-600">·</span>
-            <span>Ходьба DEC-8: {state.todayWalkingMinutes} мин</span>
-            <span className="text-slate-600">·</span>
-            <span>Долги: {state.finance.debts.reduce((s, d) => s + d.remaining, 0)} грн</span>
-            <span className="text-slate-600">·</span>
-            {state.relapseControl.debuffActive ? (
-              <span className="text-rose-300 font-semibold">
-                Срыв ({state.relapseControl.penaltyMultiplier.toFixed(2)}×)
-              </span>
-            ) : (
-              <span className="text-emerald-300">
-                Чистых дней: {state.relapseControl.cleanDaysStreak}
-              </span>
-            )}
-          </div>
-
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            {/* Compact Save & Sync Status Indicator (opens unified Data & Settings modal) */}
-            <button
-              type="button"
-              onClick={() => {
-                soundEngine.playClick();
-                setShowDataSettingsModal(true);
-              }}
-              className="btn-3d-navy min-h-[38px] px-2.5 sm:px-3 rounded-lg text-xs text-slate-200 hover:text-[#f5d77f] flex items-center gap-1.5 whitespace-nowrap shrink-0"
-              title="Статус сохранения · Открыть единое окно данных, восстановления, JSON-бэкапов и Google Drive"
-            >
-              <span
-                className={`w-2 h-2 rounded-full shrink-0 ${
-                  driveAutoSyncInfo.status === 'syncing' ||
-                  driveAutoSyncInfo.status === 'checking' ||
-                  isRestoringData
-                    ? 'bg-[#f5d77f] animate-pulse'
-                    : storageWarning ||
-                        driveAutoSyncInfo.status === 'error' ||
-                        driveAutoSyncInfo.status === 'needs_reauth'
-                      ? 'bg-amber-400'
-                      : 'bg-emerald-400'
-                }`}
-                aria-hidden="true"
-              />
-              <Cloud
-                className={`w-3.5 h-3.5 shrink-0 ${
-                  driveAutoSyncInfo.status === 'syncing' || driveAutoSyncInfo.status === 'checking'
-                    ? 'text-[#f5d77f] animate-pulse'
-                    : driveAutoSyncInfo.status === 'error' ||
-                        driveAutoSyncInfo.status === 'needs_reauth'
-                      ? 'text-amber-400'
-                      : driveAutoSyncInfo.confirmedInSession && driveAutoSyncInfo.initialSyncComplete
-                        ? 'text-emerald-400'
-                        : 'text-[#d4af37]'
-                }`}
-              />
-              <span className="font-mono tabular-nums text-[11px]">
-                {isRestoringData
-                  ? 'Восст...'
-                  : driveAutoSyncInfo.status === 'checking'
-                    ? 'Сверка...'
-                    : driveAutoSyncInfo.status === 'syncing'
-                      ? 'Синхр...'
-                      : driveAutoSyncInfo.status === 'needs_reauth'
-                        ? 'Drive: вход'
-                        : driveAutoSyncInfo.status === 'error'
-                          ? 'Drive: !'
-                          : (() => {
-                              const d = state.lastSavedAt ? new Date(state.lastSavedAt) : null;
-                              const hhmm =
-                                d && !Number.isNaN(d.getTime())
-                                  ? d.toLocaleTimeString('ru-RU', {
-                                      hour: '2-digit',
-                                      minute: '2-digit',
-                                    })
-                                  : '';
-                              const cloudTag =
-                                driveAutoSyncInfo.confirmedInSession &&
-                                driveAutoSyncInfo.initialSyncComplete
-                                  ? 'Drive ✓'
-                                  : 'IDB ✓';
-                              return hhmm ? `${hhmm} · ${cloudTag}` : cloudTag;
-                            })()}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleToggleRecordingMode}
-              className={`min-h-[38px] px-2.5 sm:px-3 rounded-lg text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
-                state.recordingMode
-                  ? 'btn-3d-gold font-bold'
-                  : 'btn-3d-navy text-slate-200'
-              }`}
-              aria-pressed={state.recordingMode}
-              title="Режим съёмки для YouTube 16:9 / Shorts 9:16: крупный шрифт, высокий контраст, минимум шума"
-            >
-              <Clapperboard
-                className={`w-4 h-4 ${state.recordingMode ? 'text-[#060a14]' : 'text-rose-400'}`}
-              />
-              <span className="hidden sm:inline">
-                {state.recordingMode ? 'Съёмка ВКЛ' : 'Режим съёмки'}
-              </span>
-              <span className="sm:hidden">{state.recordingMode ? 'REC' : 'Съёмка'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleToggleSound}
-              className="btn-3d-navy min-h-[38px] px-2.5 sm:px-3 rounded-lg text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0"
-              aria-pressed={state.soundEnabled}
-            >
-              {state.soundEnabled ? (
-                <>
-                  <Volume2 className="w-4 h-4 text-[#f5d77f]" />
-                  <span className="hidden sm:inline">Звук ВКЛ</span>
-                </>
-              ) : (
-                <>
-                  <VolumeX className="w-4 h-4 text-slate-400" />
-                  <span className="hidden sm:inline text-slate-400">Звук ВЫКЛ</span>
-                </>
-              )}
-            </button>
-          </div>
-        </div>
-      </header>
 
       {/* Prominent LocalStorage Error / Fallback Banner */}
       {storageWarning && (
         <div
           role="alert"
-          className="relative z-20 border-b border-amber-500/50 bg-amber-950/90 text-amber-100"
+          className="relative z-50 border-b border-amber-500/50 bg-amber-950/95 text-amber-100"
         >
-          <div className="max-w-[1440px] mx-auto px-3 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="max-w-5xl mx-auto px-3 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
             <div className="flex items-start gap-2 min-w-0 flex-1">
               <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
               <span className="leading-snug">{storageWarning}</span>
@@ -5170,7 +5049,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleExportBackup}
-                className="btn-3d-gold min-h-[36px] px-3 rounded-md text-xs flex items-center gap-1.5 whitespace-nowrap"
+                className="btn-3d-gold min-h-[34px] px-3 rounded-md text-xs flex items-center gap-1.5 whitespace-nowrap"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>Скачать JSON-бэкап</span>
@@ -5178,7 +5057,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setStorageWarning(null)}
-                className="min-w-[36px] min-h-[36px] rounded-md bg-amber-900/60 hover:bg-amber-900 text-amber-200 flex items-center justify-center"
+                className="min-w-[34px] min-h-[34px] rounded-md bg-amber-900/60 hover:bg-amber-900 text-amber-200 flex items-center justify-center"
                 aria-label="Скрыть предупреждение"
               >
                 <X className="w-4 h-4" />
@@ -5188,7 +5067,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Unified Data, Sync & Backups Modal */}
+      {/* Unified Data, Sync, Field Bridge & Quarantine Modal */}
       <DataSettingsModal
         open={showDataSettingsModal}
         onClose={() => setShowDataSettingsModal(false)}
@@ -5207,15 +5086,15 @@ export default function App() {
 
       {restoreNotice && (
         <div
-          className={`relative z-20 border-b ${
+          className={`relative z-50 border-b ${
             restoreNotice.kind === 'err'
-              ? 'border-rose-500/50 bg-rose-950/90 text-rose-100'
+              ? 'border-rose-500/50 bg-rose-950/95 text-rose-100'
               : restoreNotice.kind === 'ok'
-                ? 'border-emerald-500/50 bg-emerald-950/90 text-emerald-100'
-                : 'border-sky-500/50 bg-sky-950/90 text-sky-100'
+                ? 'border-emerald-500/50 bg-emerald-950/95 text-emerald-100'
+                : 'border-sky-500/50 bg-sky-950/95 text-sky-100'
           }`}
         >
-          <div className="max-w-[1440px] mx-auto px-3 sm:px-6 py-2 flex items-center justify-between gap-2 text-xs">
+          <div className="max-w-5xl mx-auto px-3 sm:px-5 py-2 flex items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-2 min-w-0 leading-snug">
               <ShieldCheck className="w-4 h-4 shrink-0" />
               <span>{restoreNotice.text}</span>
@@ -5232,7 +5111,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Drive Auto-Overwrite Protection Modal (Blocks accidental cloud data loss) */}
+      {/* Drive Auto-Overwrite Protection Modal */}
       {blockedDriveConflict && (
         <div
           role="dialog"
@@ -5261,7 +5140,7 @@ export default function App() {
             <div className="space-y-3 text-xs text-slate-200 leading-relaxed">
               <p>
                 Защита прогресса остановила запись в{' '}
-                <strong className="text-[#f5d77f]">{DRIVE_SYNC_FILENAME}</strong>, потому что в
+                <strong className="text-[#E6B566]">{DRIVE_SYNC_FILENAME}</strong>, потому что в
                 облачном файле сейчас больше данных, чем в локальном состоянии:
               </p>
 
@@ -5272,7 +5151,7 @@ export default function App() {
               </ul>
 
               <div className="grid grid-cols-2 gap-2 font-mono text-[11px]">
-                <div className="rounded-lg bg-[#060a14]/85 border border-slate-800 p-2.5 space-y-1">
+                <div className="rounded-lg bg-[#081711]/85 border border-slate-800 p-2.5 space-y-1">
                   <div className="text-slate-400 font-sans font-semibold">Локально сейчас</div>
                   <div>Питание сегодня: {blockedDriveConflict.risk.localSummary.foodToday}</div>
                   <div>4 Столпа сегодня: {blockedDriveConflict.risk.localSummary.pillarsToday}/4</div>
@@ -5304,7 +5183,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleResolveBlockedDriveRestore}
-                className="btn-3d-navy min-h-[38px] px-3.5 rounded-lg text-xs text-[#f5d77f] flex items-center gap-1.5"
+                className="btn-3d-navy min-h-[38px] px-3.5 rounded-lg text-xs text-[#E6B566] flex items-center gap-1.5"
               >
                 <CloudDownload className="w-3.5 h-3.5" />
                 <span>Восстановить из облака</span>
@@ -5322,37 +5201,23 @@ export default function App() {
         </div>
       )}
 
-      {/* Main Adaptive Workspace: Mobile-First (iPhone SE 2020) & Full 1440px Desktop */}
-      <main className="relative z-10 max-w-[1440px] mx-auto px-3 sm:px-6 py-4 sm:py-6 pb-24 lg:pb-8">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-          {/* Classic Art Deco Illustrated Avatar Pedestal & 7-Tab Navigation */}
-          <div className="lg:col-span-5 xl:col-span-5 lg:sticky lg:top-[68px]">
-            <AvatarPedestal
-              state={state}
-              activeTab={activeTab}
-              onSelectTab={handleSelectTab}
-              onSetAvatarMode={handleSetAvatarMode}
-              onSetAvatarViewMode={handleSetAvatarViewMode}
-              onSelectActiveEquippedItem={handleSelectActiveEquippedItem}
-              onSetItemPhoto={handleSetItemPhoto}
-              onQuickAddProgressPhoto={handleQuickAddProgressPhoto}
-              onDeleteWeightPhoto={handleDeleteWeightPhoto}
-              onToggleGoalPreview={handleToggleGoalPreview}
-              onToggleMorale={handleToggleMorale}
-              onToggleBlackoutMode={handleToggleBlackoutMode}
-              onLogPillarToggle={handleLogPillarToggle}
-              onToggleMainStep={handleToggleMainStep}
-              onCompleteBlackoutAction={handleCompleteBlackoutAction}
-              onUpdateCustomPillarTasks={handleUpdateCustomPillarTasks}
-              onSaveMainStepText={handleSaveMainStepText}
-              onCyclePillarVariant={handleCyclePillarVariant}
-              onTogglePillarMicroMode={handleTogglePillarMicroMode}
-              onSavePillarArtifact={handleSavePillarArtifact}
-            />
-          </div>
-
-          {/* Active RPG OS Module Workspace */}
-          <div className="lg:col-span-7 xl:col-span-7 min-w-0 space-y-5">
+      {/* Stitch MMORPG HUD Command Hub + Deep Overlay Drawers */}
+      <StitchHudShell
+        state={state}
+        activeDrawerTab={activeDrawerTab}
+        activeDrawerGroup={activeDrawerGroup}
+        driveAutoSyncInfo={driveAutoSyncInfo}
+        isRestoringData={isRestoringData}
+        storageWarning={storageWarning}
+        onOpenDrawer={handleOpenDrawer}
+        onSwitchDrawerTab={(tab) => setActiveDrawerTab(tab)}
+        onCloseDrawer={handleCloseDrawer}
+        onOpenDataSettings={() => setShowDataSettingsModal(true)}
+        onToggleRecordingMode={handleToggleRecordingMode}
+        onToggleSound={handleToggleSound}
+        onUpdateAvatar3DSettings={handleUpdateAvatar3DSettings}
+        renderDrawerContent={(drawerTab) => (
+          <div className="space-y-5 min-w-0">
             {state.lastOutcomeCard && (
               <BroadcastOutcomeCard
                 card={state.lastOutcomeCard}
@@ -5361,7 +5226,37 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'day_season' && (
+            {drawerTab === 'cause_log' && (
+              <CauseLogPanel state={state} onNavigateTab={handleSelectTab} />
+            )}
+
+            {drawerTab === 'pedestal' && (
+              <AvatarPedestal
+                state={state}
+                activeTab="day_season"
+                hideNavTabs
+                onSelectTab={handleSelectTab}
+                onSetAvatarMode={handleSetAvatarMode}
+                onSetAvatarViewMode={handleSetAvatarViewMode}
+                onSelectActiveEquippedItem={handleSelectActiveEquippedItem}
+                onSetItemPhoto={handleSetItemPhoto}
+                onQuickAddProgressPhoto={handleQuickAddProgressPhoto}
+                onDeleteWeightPhoto={handleDeleteWeightPhoto}
+                onToggleGoalPreview={handleToggleGoalPreview}
+                onToggleMorale={handleToggleMorale}
+                onToggleBlackoutMode={handleToggleBlackoutMode}
+                onLogPillarToggle={handleLogPillarToggle}
+                onToggleMainStep={handleToggleMainStep}
+                onCompleteBlackoutAction={handleCompleteBlackoutAction}
+                onUpdateCustomPillarTasks={handleUpdateCustomPillarTasks}
+                onSaveMainStepText={handleSaveMainStepText}
+                onCyclePillarVariant={handleCyclePillarVariant}
+                onTogglePillarMicroMode={handleTogglePillarMicroMode}
+                onSavePillarArtifact={handleSavePillarArtifact}
+              />
+            )}
+
+            {drawerTab === 'day_season' && (
               <DaySeasonTab
                 state={state}
                 onCompleteQuest={handleCompleteQuest}
@@ -5385,7 +5280,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'habits_streaks' && (
+            {drawerTab === 'habits_streaks' && (
               <HabitsStreaksTab
                 state={state}
                 onToggleHabitToday={handleToggleHabitToday}
@@ -5398,11 +5293,11 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'tree_stats' && (
+            {drawerTab === 'tree_stats' && (
               <StatsTreeTab state={state} onToggleGoalPreview={handleToggleGoalPreview} />
             )}
 
-            {activeTab === 'inventory' && (
+            {drawerTab === 'inventory' && (
               <InventoryTab
                 state={state}
                 onToggleEquip={handleToggleEquip}
@@ -5415,7 +5310,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'profession_books' && (
+            {drawerTab === 'profession_books' && (
               <ProfessionBooksTab
                 state={state}
                 onTrainSkill={handleTrainSkill}
@@ -5424,7 +5319,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'trainer_food' && (
+            {drawerTab === 'trainer_food' && (
               <TrainerFoodTab
                 state={state}
                 onSetSleepHours={(hours, commitToLog = false, meta) => {
@@ -5610,7 +5505,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'finance' && (
+            {drawerTab === 'finance' && (
               <FinanceTab
                 state={state}
                 onAdjustCash={handleAdjustCash}
@@ -5624,7 +5519,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'goals_lore' && (
+            {drawerTab === 'goals_lore' && (
               <GoalsLoreTab
                 state={state}
                 driveAutoSyncInfo={driveAutoSyncInfo}
@@ -5636,7 +5531,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'ai_hq' && (
+            {drawerTab === 'ai_hq' && (
               <AiHqTab
                 state={state}
                 onSaveFavorite={handleSaveAiHqFavorite}
@@ -5644,7 +5539,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'avatar_3d' && (
+            {drawerTab === 'avatar_3d' && (
               <Suspense
                 fallback={
                   <div className="deco-panel rounded-xl p-6 text-center text-xs text-slate-300">
@@ -5661,97 +5556,8 @@ export default function App() {
               </Suspense>
             )}
           </div>
-        </div>
-      </main>
-
-      {/* Unified Mobile Bottom HUD Tab Bar (iPhone SE 2020 thumb-level navigation, Stitch pattern) */}
-      <div className="lg:hidden fixed bottom-0 inset-x-0 z-30 px-2 pb-[max(0.45rem,env(safe-area-inset-bottom))] pt-1 bg-gradient-to-t from-[#081711] via-[#081711]/95 to-transparent">
-        {mobileMoreTabsOpen && (
-          <div className="mb-1.5 rounded-xl bg-[#0E291E]/98 border border-[#C88A3B]/60 hud-bevel p-2 grid grid-cols-3 gap-1.5 text-[11px]">
-            {(
-              [
-                { id: 'tree_stats', label: 'Дерево' },
-                { id: 'inventory', label: 'Инвентарь' },
-                { id: 'profession_books', label: 'Профессия' },
-                { id: 'goals_lore', label: 'Цели / Лог' },
-                { id: 'ai_hq', label: 'AI-Штаб' },
-                { id: 'avatar_3d', label: '3D-Аватар' },
-              ] as Array<{ id: TabId; label: string }>
-            ).map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  handleSelectTab(item.id);
-                  setMobileMoreTabsOpen(false);
-                }}
-                className={`min-h-[36px] px-2 rounded-lg font-semibold border transition-colors ${
-                  activeTab === item.id
-                    ? 'bg-[#C88A3B] text-[#081711] border-[#E6B566]'
-                    : 'bg-[#081711]/85 text-[#F4EFE6] border-[#5C4018] hover:border-[#C88A3B]'
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
         )}
-        <nav
-          aria-label="Мобильная нижняя навигация"
-          className="grid grid-cols-5 gap-1 rounded-xl bg-[#0E291E]/96 border border-[#C88A3B]/55 hud-bevel p-1"
-        >
-          {(
-            [
-              { id: 'day_season' as TabId, label: 'День', Icon: Calendar },
-              { id: 'habits_streaks' as TabId, label: 'Связки', Icon: Flame },
-              { id: 'trainer_food' as TabId, label: 'Тело', Icon: Dumbbell },
-              { id: 'finance' as TabId, label: 'Финансы', Icon: Wallet },
-            ] as const
-          ).map(({ id, label, Icon }) => {
-            const isActive = activeTab === id;
-            return (
-              <button
-                key={id}
-                type="button"
-                onClick={() => {
-                  handleSelectTab(id);
-                  setMobileMoreTabsOpen(false);
-                }}
-                className={`flex flex-col items-center justify-center py-1 px-0.5 rounded-lg text-[10.5px] font-semibold transition-colors ${
-                  isActive
-                    ? 'bg-[#143528] border border-[#C88A3B] text-[#E6B566]'
-                    : 'text-[#CFE2D7]/80 hover:text-[#F4EFE6]'
-                }`}
-              >
-                <Icon className="w-4 h-4 shrink-0" />
-                <span className="truncate max-w-full mt-0.5">{label}</span>
-              </button>
-            );
-          })}
-          <button
-            type="button"
-            onClick={() => {
-              soundEngine.playClick();
-              setMobileMoreTabsOpen((v) => !v);
-            }}
-            aria-expanded={mobileMoreTabsOpen}
-            className={`flex flex-col items-center justify-center py-1 px-0.5 rounded-lg text-[10.5px] font-semibold transition-colors ${
-              mobileMoreTabsOpen ||
-              activeTab === 'tree_stats' ||
-              activeTab === 'inventory' ||
-              activeTab === 'profession_books' ||
-              activeTab === 'goals_lore' ||
-              activeTab === 'ai_hq' ||
-              activeTab === 'avatar_3d'
-                ? 'bg-[#143528] border border-[#C88A3B] text-[#E6B566]'
-                : 'text-[#CFE2D7]/80 hover:text-[#F4EFE6]'
-            }`}
-          >
-            <LayoutGrid className="w-4 h-4 shrink-0" />
-            <span className="truncate max-w-full mt-0.5">Ещё</span>
-          </button>
-        </nav>
-      </div>
+      />
     </div>
   );
 }

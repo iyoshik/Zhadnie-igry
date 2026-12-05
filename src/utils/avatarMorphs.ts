@@ -11,7 +11,18 @@ import {
   type SystemContourMode,
 } from './engine';
 
-export const DEFAULT_AVATAR_GLB_PATH = '/models/yoshik_avatar.glb';
+export function resolveDefaultAvatarGlbPath(): string {
+  const rawBase =
+    typeof import.meta !== 'undefined' &&
+    import.meta.env &&
+    typeof import.meta.env.BASE_URL === 'string'
+      ? import.meta.env.BASE_URL
+      : '/';
+  const normalizedBase = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
+  return `${normalizedBase}models/yoshik_avatar.glb`;
+}
+
+export const DEFAULT_AVATAR_GLB_PATH = resolveDefaultAvatarGlbPath();
 
 export const AVATAR_MORPH_KEYS: readonly Avatar3DMorphKey[] = [
   'weight_mass',
@@ -124,10 +135,14 @@ export function normalizeAvatar3DSettings(
       ? raw.sourceType
       : 'asset';
 
-  const assetPath =
+  const rawAssetPath =
     typeof raw.assetPath === 'string' && raw.assetPath.trim().length > 0
       ? raw.assetPath.trim()
       : DEFAULT_AVATAR_GLB_PATH;
+  const assetPath =
+    rawAssetPath === '/models/yoshik_avatar.glb' || rawAssetPath === 'models/yoshik_avatar.glb'
+      ? DEFAULT_AVATAR_GLB_PATH
+      : rawAssetPath;
 
   const rotationSpeed =
     typeof raw.rotationSpeed === 'number' && Number.isFinite(raw.rotationSpeed)

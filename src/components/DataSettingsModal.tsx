@@ -13,7 +13,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { PlayerState } from '../types/rpg';
+import type { DriveAutoSyncInfo, PlayerState, QuarantineRecord } from '../types/rpg';
 import { computeEventLedgerSummary } from '../utils/eventLedger';
 import {
   FIELD_BRIDGE_SCHEMA_VERSION,
@@ -22,12 +22,14 @@ import {
 } from '../utils/fieldBridge';
 import { PROOF_TIER_META } from '../utils/proofTiers';
 import {
+  clearQuarantineRecordsFromIdb,
   getPersistentStorageCachedStatus,
+  readQuarantineRecordsFromIdb,
   requestPersistentStorage,
 } from '../utils/stateStorage';
+import { PLAYER_STATE_SCHEMA_VERSION } from '../utils/storageGuard';
 import { soundEngine } from '../utils/sound';
 import { GoogleDrivePanel } from './GoogleDrivePanel';
-import type { DriveAutoSyncInfo } from './StartupDriveSyncBanner';
 
 interface DataSettingsModalProps {
   open: boolean;
@@ -82,15 +84,26 @@ export const DataSettingsModal: React.FC<DataSettingsModalProps> = ({
   const [showFieldSchema, setShowFieldSchema] = useState(false);
   const [snippetCopied, setSnippetCopied] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [storedQuarantine, setStoredQuarantine] = useState<QuarantineRecord[]>([]);
+  const [showQuarantine, setShowQuarantine] = useState(false);
   const [persistStatus, setPersistStatus] = useState<'granted' | 'denied' | 'unknown'>(() =>
     getPersistentStorageCachedStatus()
   );
 
   const ledgerSummary = useMemo(() => computeEventLedgerSummary(state), [state]);
 
+  const combinedQuarantine = useMemo(() => {
+    const map = new Map<string, QuarantineRecord>();
+    for (const q of [...(state.quarantine ?? []), ...storedQuarantine]) {
+      if (q?.id && !map.has(q.id)) map.set(q.id, q);
+    }
+    return Array.from(map.values());
+  }, [state.quarantine, storedQuarantine]);
+
   useEffect(() => {
     if (!open) return;
     setPersistStatus(getPersistentStorageCachedStatus());
+    void readQuarantineRecordsFromIdb().then(setStoredQuarantine);
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         onClose();
@@ -277,6 +290,9 @@ export const DataSettingsModal: React.FC<DataSettingsModalProps> = ({
               <span>Хранилище и единый журнал событий</span>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-[#143528] border border-[#C88A3B]/45 text-[#E6B566]">
+                Schema v{state.schemaVersion ?? PLAYER_STATE_SCHEMA_VERSION}
+              </span>
               <span
                 className={`px-2 py-0.5 rounded-full text-[10px] font-mono border ${
                   persistStatus === 'granted'
@@ -317,12 +333,57 @@ export const DataSettingsModal: React.FC<DataSettingsModalProps> = ({
               </div>
             </div>
             <div className="rounded-lg bg-[#0b1326]/90 border border-slate-800 p-2.5">
-              <div className="text-[10px] text-slate-400 font-sans">Активных дней</div>
+              <div className="text-[10px] text-slate-400 font-sans">Активных дней · Карантин</div>
               <div className="text-sky-300 font-bold mt-0.5">
-                {ledgerSummary.activeDaysCount} · XP {state.totalXp}
+                {ledgerSummary.activeDaysCount} ·{' '}
+                <span className={combinedQuarantine.length > 0 ? 'text-amber-300' : 'text-emerald-300'}>
+                  Кар: {combinedQuarantine.length}
+                </span>
               </div>
             </div>
           </div>
+
+          {combinedQuarantine.length > 0 && (
+            <div className="rounded-lg bg-amber-950/35 border border-amber-500/45 p-2.5 space-y-2 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-amber-200">
+                  Карантин данных ({combinedQuarantine.length}) — сырые payload сохранены без затирания
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowQuarantine((v) => !v)}
+                    className="text-[11px] text-[#E6B566] hover:underline"
+                  >
+                    {showQuarantine ? 'Скрыть' : 'Посмотреть'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void clearQuarantineRecordsFromIdb().then(() => setStoredQuarantine([]));
+                    }}
+                    className="text-[11px] text-rose-300 hover:underline"
+                  >
+                    Очистить хранилище карантина
+                  </button>
+                </div>
+              </div>
+              {showQuarantine && (
+                <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1 text-[11px]">
+                  {combinedQuarantine.slice(0, 15).map((item) => (
+                    <div key={item.id} className="rounded bg-[#081711]/90 border border-amber-500/30 p-2 space-y-0.5">
+                      <div className="flex items-center justify-between gap-2 font-mono text-[10px] text-amber-300">
+                        <span>{item.category} · {item.source}{item.externalId ? ` · ${item.externalId}` : ''}</span>
+                        <span>{item.recordedAt.slice(0, 19).replace('T', ' ')}</span>
+                      </div>
+                      <div className="text-slate-200">{item.reason}</div>
+                      <div className="font-mono text-[10px] text-slate-400 truncate">{item.rawPayload}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
             <span className="text-[11px] text-slate-400">

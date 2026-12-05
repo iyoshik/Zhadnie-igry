@@ -32,6 +32,10 @@ import {
 import { evaluateRolling7dQuotas } from './habitsAndBlindSpots';
 import { getLocalDateKey } from './pillarsCalendar';
 import { evaluateProofEvidence, PROOF_TIER_META } from './proofTiers';
+import {
+  appendQuarantineRecords,
+  createQuarantineRecord,
+} from './storageGuard';
 
 export const FIELD_BRIDGE_SCHEMA_VERSION = 'zhadnie-igry.field-bridge.v1';
 export const FIELD_BRIDGE_EXPORT_SCHEMA_VERSION = 'zhadnie-igry.field-bridge-export.v1';
@@ -98,6 +102,7 @@ export interface FieldImportReport {
   importedCount: number;
   skippedDuplicates: number;
   rejectedCount: number;
+  quarantinedCount: number;
   totalXpDelta: number;
   importedExternalIds: string[];
   items: FieldImportItemResult[];
@@ -606,6 +611,7 @@ export function applyFieldInboxRecords(
     weightHistory: [...prevState.weightHistory],
     goalArtifacts: [...(prevState.goalArtifacts ?? [])],
     eventLog: [...prevState.eventLog],
+    quarantine: [...(prevState.quarantine ?? [])],
   };
 
   const todayKey = getLocalDateKey();
@@ -614,18 +620,39 @@ export function applyFieldInboxRecords(
   let importedCount = 0;
   let skippedDuplicates = 0;
   let rejectedCount = 0;
+  let quarantinedCount = 0;
   let totalXpDelta = 0;
+
+  const pushToQuarantine = (
+    rec: FieldInboxRecord,
+    category: 'duplicate_record' | 'invalid_record',
+    reason: string
+  ) => {
+    quarantinedCount += 1;
+    working.quarantine = appendQuarantineRecords(
+      working.quarantine,
+      createQuarantineRecord({
+        source: rec.source || 'field_bridge',
+        category,
+        reason,
+        rawPayload: rec,
+        externalId: rec.externalId,
+      })
+    );
+  };
 
   for (const rec of records) {
     const actionKey = buildFieldActionKey(rec.externalId);
     if (hasFieldEventInLog(working.eventLog, actionKey)) {
       skippedDuplicates += 1;
+      const dupReason = `Дубль: запись уже зафиксирована в EventLog (${actionKey})`;
+      pushToQuarantine(rec, 'duplicate_record', dupReason);
       items.push({
         externalId: rec.externalId,
         title: rec.title,
         kind: rec.kind,
         status: 'duplicate',
-        reason: `Уже импортировано (${actionKey})`,
+        reason: dupReason,
         xpDelta: 0,
       });
       continue;
@@ -646,12 +673,14 @@ export function applyFieldInboxRecords(
           : null;
       if (hours === null) {
         rejectedCount += 1;
+        const reason = 'Для записи сна нужно поле sleepHours (например, 7.5).';
+        pushToQuarantine(rec, 'invalid_record', reason);
         items.push({
           externalId: rec.externalId,
           title: rec.title,
           kind: rec.kind,
           status: 'rejected',
-          reason: 'Для записи сна нужно поле sleepHours (например, 7.5).',
+          reason,
           xpDelta: 0,
         });
         continue;
@@ -723,12 +752,14 @@ export function applyFieldInboxRecords(
       const grams = Math.max(10, Math.round(rec.grams ?? 200));
       if (calories <= 0 && protein <= 0 && fat <= 0 && carbs <= 0) {
         rejectedCount += 1;
+        const reason = 'Для питания укажите КБЖУ (calories/protein/fat/carbs > 0).';
+        pushToQuarantine(rec, 'invalid_record', reason);
         items.push({
           externalId: rec.externalId,
           title: rec.title,
           kind: rec.kind,
           status: 'rejected',
-          reason: 'Для питания укажите КБЖУ (calories/protein/fat/carbs > 0).',
+          reason,
           xpDelta: 0,
         });
         continue;
@@ -794,12 +825,14 @@ export function applyFieldInboxRecords(
           : null;
       if (weightKg === null) {
         rejectedCount += 1;
+        const reason = 'Для замера нужно поле weightKg (45–140 кг).';
+        pushToQuarantine(rec, 'invalid_record', reason);
         items.push({
           externalId: rec.externalId,
           title: rec.title,
           kind: rec.kind,
           status: 'rejected',
-          reason: 'Для замера нужно поле weightKg (45–140 кг).',
+          reason,
           xpDelta: 0,
         });
         continue;
@@ -858,12 +891,14 @@ export function applyFieldInboxRecords(
         evaluateProofEvidence({ proofText: rec.proofText, minLength: 4 }).resolvedArtifactUrl;
       if (!normalizedUrl) {
         rejectedCount += 1;
+        const reason = 'Для артефакта требуется валидный http(s) URL (artifactUrl или ссылка в proofText).';
+        pushToQuarantine(rec, 'invalid_record', reason);
         items.push({
           externalId: rec.externalId,
           title: rec.title,
           kind: rec.kind,
           status: 'rejected',
-          reason: 'Для артефакта требуется валидный http(s) URL (artifactUrl или ссылка в proofText).',
+          reason,
           xpDelta: 0,
         });
         continue;
@@ -964,12 +999,14 @@ export function applyFieldInboxRecords(
 
     if (!proofEval.meetsRequirement) {
       rejectedCount += 1;
+      const reason = proofEval.rejectionReason ?? 'Не пройдена проверка доказательства.';
+      pushToQuarantine(rec, 'invalid_record', reason);
       items.push({
         externalId: rec.externalId,
         title: rec.title,
         kind: rec.kind,
         status: 'rejected',
-        reason: proofEval.rejectionReason ?? 'Не пройдена проверка доказательства.',
+        reason,
         xpDelta: 0,
         proofTier: proofEval.tier,
       });
@@ -1119,7 +1156,7 @@ export function applyFieldInboxRecords(
     });
   }
 
-  if (importedCount > 0) {
+  if (importedCount > 0 || quarantinedCount > 0) {
     working.lastSavedAt = new Date().toISOString();
   }
 
@@ -1130,6 +1167,7 @@ export function applyFieldInboxRecords(
       importedCount,
       skippedDuplicates,
       rejectedCount,
+      quarantinedCount,
       totalXpDelta,
       importedExternalIds,
       items,

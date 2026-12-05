@@ -4,6 +4,7 @@ import type {
   FoodEntry,
   MediaPermissionsState,
   PlayerState,
+  QuarantineRecord,
   SleepLogEntry,
 } from '../types/rpg';
 import { STORAGE_KEY } from '../data/initialState';
@@ -13,6 +14,15 @@ import {
   type MainStepState,
 } from './pillarsCalendar';
 import { MEDIA_PERMISSIONS_STORAGE_KEY } from './habitsAndBlindSpots';
+import {
+  appendQuarantineRecords,
+  clearQuarantineLocalMirror,
+  createQuarantineRecord,
+  inspectSerializedStatePayload,
+  PLAYER_STATE_SCHEMA_VERSION,
+  readQuarantineFromLocalMirror,
+  saveQuarantineToLocalMirror,
+} from './storageGuard';
 
 const IDB_NAME = 'greedy_games_rpg_os_db';
 const IDB_VERSION = 2;
@@ -25,6 +35,7 @@ const IDB_MAX_DAILY_BACKUPS = 7;
 const IDB_DAILY_REFRESH_EVERY_N_WRITES = 10;
 const IDB_SCHEMA_META_KEY = 'schema_meta';
 const IDB_RECOVERY_RAW_KEY = 'recovery_raw';
+const IDB_QUARANTINE_KEY = 'quarantine_records_v1';
 const IDB_AVATAR_GLB_BLOB_KEY = 'avatar_3d_glb_blob_v1';
 
 const EMERGENCY_MIRROR_KEY = 'greedy_games_rpg_os_emergency_mirror_v1';
@@ -291,9 +302,21 @@ export function readDevLastGoodState(): PlayerState | null {
   if (!isDevRuntime() || typeof localStorage === 'undefined') return null;
   try {
     const raw = localStorage.getItem(DEV_LAST_GOOD_STATE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as unknown;
-    return isValidPlayerStateObject(parsed) ? parsed : null;
+    const inspection = inspectSerializedStatePayload(raw);
+    if (inspection.kind === 'valid_state' && isValidPlayerStateObject(inspection.parsed)) {
+      return inspection.parsed;
+    }
+    if (inspection.kind === 'corrupted_json' || inspection.kind === 'incompatible_schema') {
+      saveQuarantineToLocalMirror(
+        createQuarantineRecord({
+          source: DEV_LAST_GOOD_STATE_KEY,
+          category: inspection.kind === 'corrupted_json' ? 'corrupted_storage' : 'incompatible_schema',
+          reason: inspection.reason ?? 'Повреждённый dev-бэкап в localStorage',
+          rawPayload: inspection.rawPayload ?? String(raw ?? ''),
+        })
+      );
+    }
+    return null;
   } catch {
     return null;
   }
@@ -303,9 +326,21 @@ export function readEmergencyMirrorSnapshot(): PlayerState | null {
   if (typeof localStorage === 'undefined') return null;
   try {
     const raw = localStorage.getItem(EMERGENCY_MIRROR_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as unknown;
-    return isValidPlayerStateObject(parsed) ? parsed : null;
+    const inspection = inspectSerializedStatePayload(raw);
+    if (inspection.kind === 'valid_state' && isValidPlayerStateObject(inspection.parsed)) {
+      return inspection.parsed;
+    }
+    if (inspection.kind === 'corrupted_json' || inspection.kind === 'incompatible_schema') {
+      saveQuarantineToLocalMirror(
+        createQuarantineRecord({
+          source: EMERGENCY_MIRROR_KEY,
+          category: inspection.kind === 'corrupted_json' ? 'corrupted_storage' : 'incompatible_schema',
+          reason: inspection.reason ?? 'Повреждённое аварийное зеркало в localStorage',
+          rawPayload: inspection.rawPayload ?? String(raw ?? ''),
+        })
+      );
+    }
+    return null;
   } catch {
     return null;
   }
@@ -508,15 +543,23 @@ async function performSingleIdbWrite(
         if (shouldRotateBackup && existingValid) {
           store.put(existingValid, IDB_BACKUP_STATE_KEY);
         }
-        store.put(state, IDB_PLAYER_STATE_KEY);
+        const versionedState: PlayerState = {
+          ...state,
+          schemaVersion: PLAYER_STATE_SCHEMA_VERSION,
+        };
+        store.put(versionedState, IDB_PLAYER_STATE_KEY);
         if (!nextIsEmptyStarter || allowStarterReset) {
-          store.put(state, IDB_LATEST_GOOD_BACKUP_KEY);
+          store.put(versionedState, IDB_LATEST_GOOD_BACKUP_KEY);
         }
         if (shouldWriteDailyBackup) {
-          store.put(state, `${IDB_DAILY_BACKUP_PREFIX}${todayKey}`);
+          store.put(versionedState, `${IDB_DAILY_BACKUP_PREFIX}${todayKey}`);
         }
         store.put(
-          { schemaVersion: nextVersion, updatedAt: new Date().toISOString() },
+          {
+            schemaVersion: PLAYER_STATE_SCHEMA_VERSION,
+            idbVersion: nextVersion,
+            updatedAt: new Date().toISOString(),
+          },
           IDB_SCHEMA_META_KEY
         );
       };
@@ -642,12 +685,87 @@ export function flushPendingIdbWrite(latestState?: PlayerState): void {
 }
 
 export async function saveCorruptRecoveryRawToIdb(raw: string): Promise<void> {
+  saveQuarantineToLocalMirror(
+    createQuarantineRecord({
+      source: 'legacy_recovery_raw',
+      category: 'corrupted_storage',
+      reason: 'Повреждённый JSON в хранилище сохранён в карантин без перезаписи.',
+      rawPayload: raw,
+    })
+  );
   const db = await openAppDatabase();
   if (!db) return;
   await new Promise<void>((resolve) => {
     try {
       const tx = db.transaction(IDB_STORE, 'readwrite');
-      tx.objectStore(IDB_STORE).put(raw, IDB_RECOVERY_RAW_KEY);
+      const store = tx.objectStore(IDB_STORE);
+      store.put(raw, IDB_RECOVERY_RAW_KEY);
+      const getReq = store.get(IDB_QUARANTINE_KEY);
+      getReq.onsuccess = () => {
+        const existing = Array.isArray(getReq.result) ? (getReq.result as QuarantineRecord[]) : [];
+        const next = appendQuarantineRecords(
+          existing,
+          createQuarantineRecord({
+            source: 'idb_recovery_raw',
+            category: 'corrupted_storage',
+            reason: 'Повреждённый JSON переведён в карантин.',
+            rawPayload: raw,
+          })
+        );
+        store.put(next, IDB_QUARANTINE_KEY);
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function saveQuarantineRecordToIdb(
+  record: QuarantineRecord | QuarantineRecord[]
+): Promise<QuarantineRecord[]> {
+  const localNext = saveQuarantineToLocalMirror(record);
+  const db = await openAppDatabase();
+  if (!db) return localNext;
+  return new Promise<QuarantineRecord[]>((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      const store = tx.objectStore(IDB_STORE);
+      let merged = localNext;
+      const getReq = store.get(IDB_QUARANTINE_KEY);
+      getReq.onsuccess = () => {
+        const existing = Array.isArray(getReq.result) ? (getReq.result as QuarantineRecord[]) : [];
+        merged = appendQuarantineRecords(existing, record);
+        store.put(merged, IDB_QUARANTINE_KEY);
+      };
+      tx.oncomplete = () => resolve(merged);
+      tx.onerror = () => resolve(localNext);
+      tx.onabort = () => resolve(localNext);
+    } catch {
+      resolve(localNext);
+    }
+  });
+}
+
+export async function readQuarantineRecordsFromIdb(): Promise<QuarantineRecord[]> {
+  const local = readQuarantineFromLocalMirror();
+  const db = await openAppDatabase();
+  if (!db) return local;
+  const fromIdb = await readKeyFromDb(db, IDB_QUARANTINE_KEY);
+  const idbList = Array.isArray(fromIdb) ? (fromIdb as QuarantineRecord[]) : [];
+  return appendQuarantineRecords(idbList, local);
+}
+
+export async function clearQuarantineRecordsFromIdb(): Promise<void> {
+  clearQuarantineLocalMirror();
+  const db = await openAppDatabase();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).delete(IDB_QUARANTINE_KEY);
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
       tx.onabort = () => resolve();

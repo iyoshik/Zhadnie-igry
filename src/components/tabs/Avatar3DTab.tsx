@@ -92,7 +92,7 @@ function getDeliverySourceLabel(source: ResolvedDeliverySource): string {
     case 'asset_path':
       return 'Путь к ассету приложения';
     default:
-      return 'Безопасный 3D-фолбэк';
+      return 'Ожидание .glb модели';
   }
 }
 
@@ -510,7 +510,7 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
       ? getDeliverySourceLabel(deliverySource)
       : loadStatus.phase === 'loading' || isHydratingSource
         ? 'Загрузка...'
-        : 'Безопасный 3D-фолбэк (манекен)';
+        : 'Ошибка загрузки .glb';
 
   const needsSavedDriveFetch =
     settings.sourceType === 'drive' &&
@@ -791,7 +791,7 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
                   ? `${activeModelLabel} · ${loadStatus.detectedMorphKeys.length}/9 морфов`
                   : loadStatus.phase === 'loading' || isHydratingSource
                     ? 'Загрузка GLB...'
-                    : '3D-фолбэк манекен'}
+                    : 'Ошибка загрузки .glb'}
               </span>
 
               <span className="rounded-md bg-[#060a14]/85 border border-slate-700/80 px-2 py-0.5 text-[10px] font-mono text-slate-200 tabular-nums shrink-0">
@@ -907,7 +907,7 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
                   ? `Активна · ${loadStatus.detectedMorphKeys.length}/${AVATAR_MORPH_KEYS.length} морфов`
                   : loadStatus.phase === 'loading' || isHydratingSource
                     ? 'Загрузка'
-                    : 'Фолбэк-манекен'}
+                    : 'Ошибка загрузки'}
               </span>
             </div>
 
@@ -959,8 +959,8 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
 
             <p className="text-[11px] text-slate-300 leading-relaxed">{loadStatus.message}</p>
 
-            {/* Quick recovery buttons when in fallback state */}
-            {loadStatus.phase === 'fallback' && (
+            {/* Quick recovery buttons when model loading failed */}
+            {loadStatus.phase === 'error' && (
               <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                 {needsSavedDriveFetch && (
                   <button

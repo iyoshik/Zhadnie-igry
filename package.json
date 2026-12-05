@@ -10,6 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
+    "verify:rpg": "tsx scripts/verifyRpgStorage.mjs",
     "bot:pull": "node scripts/telegramFieldPoller.mjs --once",
     "bot:poll": "node scripts/telegramFieldPoller.mjs"
   },

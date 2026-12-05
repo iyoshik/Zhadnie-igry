@@ -6,7 +6,7 @@ import type { Avatar3DMorphKey, Avatar3DMorphValues } from '../types/rpg';
 import { AVATAR_MORPH_KEYS } from '../utils/avatarMorphs';
 
 export interface Avatar3DLoadStatus {
-  phase: 'idle' | 'loading' | 'loaded' | 'fallback' | 'error';
+  phase: 'idle' | 'loading' | 'loaded' | 'error';
   message: string;
   detectedMorphKeys: Avatar3DMorphKey[];
   missingMorphKeys: Avatar3DMorphKey[];
@@ -31,6 +31,7 @@ interface Avatar3DCanvasProps {
   rotationSpeed: number;
   resetCameraSignal?: number;
   activeAnimation?: string | null;
+  className?: string;
   onStatusChange?: (status: Avatar3DLoadStatus) => void;
 }
 
@@ -38,20 +39,6 @@ interface BoundMorphTarget {
   mesh: THREE.Mesh;
   index: number;
   key: Avatar3DMorphKey;
-}
-
-interface FallbackMannequinParts {
-  root: THREE.Group;
-  chest: THREE.Mesh;
-  backUpper: THREE.Mesh;
-  belly: THREE.Mesh;
-  waist: THREE.Mesh;
-  shoulderL: THREE.Mesh;
-  shoulderR: THREE.Mesh;
-  armL: THREE.Mesh;
-  armR: THREE.Mesh;
-  legL: THREE.Mesh;
-  legR: THREE.Mesh;
 }
 
 interface SceneSanitizeReport {
@@ -86,152 +73,6 @@ function disposeMaterial(mat: THREE.Material): void {
     }
   }
   mat.dispose();
-}
-
-function createFallbackMannequin(): FallbackMannequinParts {
-  const root = new THREE.Group();
-  root.name = 'fallback_mannequin';
-
-  const bodyMat = new THREE.MeshStandardMaterial({
-    color: 0x334155,
-    metalness: 0.35,
-    roughness: 0.52,
-  });
-  const accentMat = new THREE.MeshStandardMaterial({
-    color: 0xd4af37,
-    metalness: 0.65,
-    roughness: 0.32,
-  });
-  const shortsMat = new THREE.MeshStandardMaterial({
-    color: 0x0f172a,
-    metalness: 0.15,
-    roughness: 0.78,
-  });
-
-  // Head & neck
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.115, 16, 12), bodyMat);
-  head.position.set(0, 1.66, 0);
-  root.add(head);
-
-  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.055, 0.09, 12), bodyMat);
-  neck.position.set(0, 1.52, 0);
-  root.add(neck);
-
-  // Chest
-  const chest = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.28, 0.2), bodyMat);
-  chest.position.set(0, 1.33, 0.01);
-  root.add(chest);
-
-  // Upper back / lats
-  const backUpper = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.26, 0.12), accentMat);
-  backUpper.position.set(0, 1.33, -0.06);
-  root.add(backUpper);
-
-  // Core / Waist & Belly
-  const waist = new THREE.Mesh(new THREE.CylinderGeometry(0.145, 0.14, 0.26, 14), bodyMat);
-  waist.position.set(0, 1.07, 0);
-  root.add(waist);
-
-  const belly = new THREE.Mesh(new THREE.SphereGeometry(0.14, 14, 10), bodyMat);
-  belly.position.set(0, 1.04, 0.05);
-  root.add(belly);
-
-  // Pelvis / dark shorts
-  const pelvis = new THREE.Mesh(new THREE.CylinderGeometry(0.165, 0.17, 0.2, 14), shortsMat);
-  pelvis.position.set(0, 0.87, 0);
-  root.add(pelvis);
-
-  // Shoulders
-  const shoulderGeo = new THREE.SphereGeometry(0.075, 12, 10);
-  const shoulderL = new THREE.Mesh(shoulderGeo, accentMat);
-  shoulderL.position.set(-0.23, 1.41, 0);
-  root.add(shoulderL);
-
-  const shoulderR = new THREE.Mesh(shoulderGeo.clone(), accentMat);
-  shoulderR.position.set(0.23, 1.41, 0);
-  root.add(shoulderR);
-
-  // Arms
-  const armGeo = new THREE.CapsuleGeometry(0.052, 0.44, 6, 10);
-  const armL = new THREE.Mesh(armGeo, bodyMat);
-  armL.position.set(-0.27, 1.12, 0);
-  armL.rotation.z = 0.14;
-  root.add(armL);
-
-  const armR = new THREE.Mesh(armGeo.clone(), bodyMat);
-  armR.position.set(0.27, 1.12, 0);
-  armR.rotation.z = -0.14;
-  root.add(armR);
-
-  // Legs
-  const legGeo = new THREE.CapsuleGeometry(0.072, 0.64, 6, 10);
-  const legL = new THREE.Mesh(legGeo, shortsMat);
-  legL.position.set(-0.105, 0.41, 0);
-  root.add(legL);
-
-  const legR = new THREE.Mesh(legGeo.clone(), shortsMat);
-  legR.position.set(0.105, 0.41, 0);
-  root.add(legR);
-
-  return {
-    root,
-    chest,
-    backUpper,
-    belly,
-    waist,
-    shoulderL,
-    shoulderR,
-    armL,
-    armR,
-    legL,
-    legR,
-  };
-}
-
-function applyMorphsToFallback(parts: FallbackMannequinParts, m: Avatar3DMorphValues): void {
-  const mass = 0.88 + m.weight_mass * 0.34;
-  const fat = m.body_fat;
-  const train = m.training_progress;
-
-  parts.chest.scale.set(
-    mass * (0.94 + m.muscle_chest * 0.28 + train * 0.08),
-    1 + train * 0.06,
-    0.92 + m.muscle_chest * 0.38 + fat * 0.2
-  );
-  parts.backUpper.scale.set(
-    mass * (0.92 + m.muscle_back * 0.42 + train * 0.1),
-    1 + m.muscle_back * 0.08,
-    0.9 + m.muscle_back * 0.32
-  );
-
-  const shoulderScale = 0.88 + m.muscle_shoulders * 0.42 + train * 0.12 + m.weight_mass * 0.12;
-  const shoulderX = 0.215 + m.muscle_back * 0.045 + m.muscle_chest * 0.025 + m.weight_mass * 0.02;
-  parts.shoulderL.position.x = -shoulderX;
-  parts.shoulderR.position.x = shoulderX;
-  parts.shoulderL.scale.setScalar(shoulderScale);
-  parts.shoulderR.scale.setScalar(shoulderScale);
-
-  const armThick = 0.86 + m.muscle_arms * 0.45 + m.weight_mass * 0.18 + fat * 0.1;
-  parts.armL.position.x = -(shoulderX + 0.045);
-  parts.armR.position.x = shoulderX + 0.045;
-  parts.armL.scale.set(armThick, 1, armThick);
-  parts.armR.scale.set(armThick, 1, armThick);
-
-  const waistWidth = 0.86 + m.weight_mass * 0.25 + fat * 0.38 - m.muscle_core * 0.08;
-  const waistDepth = 0.84 + m.weight_mass * 0.22 + fat * 0.45 + m.muscle_core * 0.06;
-  parts.waist.scale.set(waistWidth, 1, waistDepth);
-
-  const bellyScale = 0.62 + fat * 0.85 + m.weight_mass * 0.22 - m.muscle_core * 0.14;
-  parts.belly.scale.set(
-    Math.max(0.45, bellyScale),
-    Math.max(0.55, 0.72 + fat * 0.5),
-    Math.max(0.4, bellyScale * (0.85 + fat * 0.45))
-  );
-  parts.belly.position.z = 0.02 + fat * 0.06;
-
-  const legThick = 0.88 + m.muscle_legs * 0.36 + m.weight_mass * 0.2 + fat * 0.12;
-  parts.legL.scale.set(legThick, 1, legThick);
-  parts.legR.scale.set(legThick, 1, legThick);
 }
 
 function resolveMorphKeyMatch(
@@ -461,10 +302,14 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
   rotationSpeed,
   resetCameraSignal = 0,
   activeAnimation = null,
+  className,
   onStatusChange,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [webglError, setWebglError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [isLoadingModel, setIsLoadingModel] = useState<boolean>(true);
+  const [retryNonce, setRetryNonce] = useState<number>(0);
 
   const morphValuesRef = useRef<Avatar3DMorphValues>(morphValues);
   morphValuesRef.current = morphValues;
@@ -485,7 +330,6 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
   const activeModelGroupRef = useRef<THREE.Object3D | null>(null);
-  const fallbackPartsRef = useRef<FallbackMannequinParts | null>(null);
   const boundMorphsRef = useRef<BoundMorphTarget[]>([]);
   const currentMorphsRef = useRef<Avatar3DMorphValues>({ ...morphValues });
   const mixerRef = useRef<THREE.AnimationMixer | null>(null);
@@ -570,12 +414,12 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
     rimLight.position.set(-2.5, 2.2, -2.6);
     scene.add(rimLight);
 
-    // Art Deco pedestal base disc + golden ring
+    // Emerald-Bronze Art Deco pedestal base disc + golden ring (NO primitive mannequin)
     const pedestalGroup = new THREE.Group();
     const disc = new THREE.Mesh(
       new THREE.CylinderGeometry(0.72, 0.82, 0.08, 32),
       new THREE.MeshStandardMaterial({
-        color: 0x0b1224,
+        color: 0x0e291e,
         metalness: 0.45,
         roughness: 0.55,
       })
@@ -586,7 +430,7 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
     const goldRing = new THREE.Mesh(
       new THREE.TorusGeometry(0.74, 0.014, 10, 48),
       new THREE.MeshStandardMaterial({
-        color: 0xd4af37,
+        color: 0xc88a3b,
         metalness: 0.78,
         roughness: 0.25,
       })
@@ -595,11 +439,6 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
     goldRing.position.y = 0.005;
     pedestalGroup.add(goldRing);
     scene.add(pedestalGroup);
-
-    // Fallback mannequin (shown until a real .glb loads)
-    const fallback = createFallbackMannequin();
-    scene.add(fallback.root);
-    fallbackPartsRef.current = fallback;
 
     const handleContextLost = (e: Event) => {
       e.preventDefault();
@@ -655,12 +494,6 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
         }
       }
 
-      // Drive fallback mannequin when visible
-      const fb = fallbackPartsRef.current;
-      if (fb && fb.root.visible) {
-        applyMorphsToFallback(fb, curr);
-      }
-
       // Advance optional GLB animation mixer safely
       if (mixerRef.current) {
         try {
@@ -671,13 +504,9 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
       }
 
       // Gentle auto-rotation
-      if (autoRotateRef.current && rotationSpeedRef.current > 0) {
+      if (autoRotateRef.current && rotationSpeedRef.current > 0 && activeModelGroupRef.current) {
         const spin = dt * rotationSpeedRef.current * 0.85;
-        if (activeModelGroupRef.current) {
-          activeModelGroupRef.current.rotation.y += spin;
-        } else if (fb && fb.root.visible) {
-          fb.root.rotation.y += spin;
-        }
+        activeModelGroupRef.current.rotation.y += spin;
       }
 
       controls.update();
@@ -685,7 +514,6 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
       try {
         renderer.render(scene, camera);
       } catch (renderErr) {
-        // Recover cleanly to fallback mannequin if an exotic GLB triggers a draw error
         if (activeModelGroupRef.current) {
           scene.remove(activeModelGroupRef.current);
           disposeObject3D(activeModelGroupRef.current);
@@ -695,12 +523,14 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
           clipsRef.current = [];
           activeActionRef.current = null;
           activeAnimationNameRef.current = null;
-          if (fb) fb.root.visible = true;
+          const errMsg = `Ошибка WebGL-рендера модели: ${
+            renderErr instanceof Error ? renderErr.message : 'WebGL draw error'
+          }`;
+          setLoadError(errMsg);
+          setIsLoadingModel(false);
           onStatusChangeRef.current?.({
-            phase: 'fallback',
-            message: `Фолбэк-режим: ошибка рендера загруженной модели (${
-              renderErr instanceof Error ? renderErr.message : 'WebGL draw error'
-            }).`,
+            phase: 'error',
+            message: errMsg,
             detectedMorphKeys: [],
             missingMorphKeys: [...AVATAR_MORPH_KEYS],
             extraMorphKeys: [],
@@ -729,11 +559,6 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
         scene.remove(activeModelGroupRef.current);
         disposeObject3D(activeModelGroupRef.current);
         activeModelGroupRef.current = null;
-      }
-      if (fallbackPartsRef.current) {
-        scene.remove(fallbackPartsRef.current.root);
-        disposeObject3D(fallbackPartsRef.current.root);
-        fallbackPartsRef.current = null;
       }
       scene.remove(pedestalGroup);
       disposeObject3D(pedestalGroup);
@@ -766,9 +591,6 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
     }
     if (activeModelGroupRef.current) {
       activeModelGroupRef.current.rotation.y = 0;
-    }
-    if (fallbackPartsRef.current) {
-      fallbackPartsRef.current.root.rotation.y = 0;
     }
   }, [resetCameraSignal]);
 
@@ -847,13 +669,12 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
       activeAnimationNameRef.current = null;
     };
 
-    const showFallback = (message: string) => {
+    const reportLoadError = (message: string) => {
       clearLoadedModel();
-      if (fallbackPartsRef.current) {
-        fallbackPartsRef.current.root.visible = true;
-      }
+      setLoadError(message);
+      setIsLoadingModel(false);
       onStatusChangeRef.current?.({
-        phase: 'fallback',
+        phase: 'error',
         message,
         detectedMorphKeys: [],
         missingMorphKeys: [...AVATAR_MORPH_KEYS],
@@ -971,9 +792,8 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
         }
       }
 
-      if (fallbackPartsRef.current) {
-        fallbackPartsRef.current.root.visible = false;
-      }
+      setLoadError(null);
+      setIsLoadingModel(false);
 
       sceneRef.current.add(wrapper);
       activeModelGroupRef.current = wrapper;
@@ -1018,6 +838,8 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
     const loader = new GLTFLoader();
 
     void (async () => {
+      setLoadError(null);
+      setIsLoadingModel(true);
       onStatusChangeRef.current?.({
         phase: 'loading',
         message: `Загрузка 3D-модели (${modelLabel})...`,
@@ -1042,8 +864,8 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
         } else if (modelUrl && modelUrl.trim().length > 0) {
           const res = await fetch(modelUrl.trim(), { signal: abortController.signal });
           if (!res.ok) {
-            showFallback(
-              `Файл «${modelUrl.trim()}» пока не найден (${res.status}). Показан интерактивный 3D-манекен — выберите yoshik_avatar.glb с устройства, Google Диска или положите его в public/models/yoshik_avatar.glb.`
+            reportLoadError(
+              `Не удалось загрузить 3D-аватар «${modelUrl.trim()}» (HTTP ${res.status}). Проверьте наличие public/models/yoshik_avatar.glb или выберите файл вручную.`
             );
             return;
           }
@@ -1062,22 +884,22 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
           const looksLikeHtml = contentType.includes('text/html');
 
           if (looksLikeHtml || !isGlbMagic) {
-            showFallback(
-              `По пути «${modelUrl.trim()}» нет корректного .glb файла. Показан интерактивный 3D-манекен — выберите yoshik_avatar.glb с устройства или Google Диска.`
+            reportLoadError(
+              `По пути «${modelUrl.trim()}» получен некорректный файл вместо бинарного .glb. Нажмите «Повторить» или выберите yoshik_avatar.glb с устройства.`
             );
             return;
           }
           bufferToParse = fetchedBuf;
         } else {
-          showFallback(
-            '3D-модель ещё не выбрана. Показан интерактивный 3D-манекен — загрузите yoshik_avatar.glb с устройства, Google Диска или укажите путь.'
+          reportLoadError(
+            'Источник 3D-модели yoshik_avatar.glb не задан. Нажмите «Повторить» или выберите файл .glb.'
           );
           return;
         }
 
         if (cancelled || !bufferToParse) return;
 
-        // Validate binary GLB magic header before parsing so corrupt files fall back cleanly
+        // Validate binary GLB magic header before parsing so corrupt files report a clear error
         const header = new Uint8Array(bufferToParse.slice(0, 4));
         const hasGlbHeader =
           header.length === 4 &&
@@ -1086,8 +908,8 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
           header[2] === 0x54 &&
           header[3] === 0x46;
         if (!hasGlbHeader) {
-          showFallback(
-            `Файл «${modelLabel}» не является бинарным .glb (неверный заголовок glTF). Показан безопасный 3D-манекен.`
+          reportLoadError(
+            `Файл «${modelLabel}» не является бинарным .glb (неверный заголовок glTF).`
           );
           return;
         }
@@ -1110,8 +932,8 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
         const msg =
           err instanceof Error
             ? err.message
-            : 'Не удалось загрузить .glb модель — включён безопасный 3D-фолбэк.';
-        showFallback(`Фолбэк-режим: ${msg}`);
+            : 'Не удалось загрузить .glb модель.';
+        reportLoadError(`Ошибка загрузки 3D-модели: ${msg}`);
       }
     })();
 
@@ -1119,22 +941,57 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
       cancelled = true;
       abortController.abort();
     };
-  }, [isWaitingForSource, modelBuffer, modelLabel, modelUrl, waitingMessage, webglError]);
+  }, [isWaitingForSource, modelBuffer, modelLabel, modelUrl, retryNonce, waitingMessage, webglError]);
 
   if (webglError) {
     return (
-      <div className="w-full h-[360px] sm:h-[420px] rounded-xl border border-amber-500/40 bg-[#050914] p-4 flex flex-col items-center justify-center text-center gap-2">
-        <div className="text-sm font-bold text-[#f5d77f]">Безопасный режим без WebGL</div>
-        <p className="text-xs text-slate-300 max-w-sm leading-relaxed">{webglError}</p>
+      <div
+        className={`w-full rounded-xl border border-amber-500/40 bg-[#081711] p-4 flex flex-col items-center justify-center text-center gap-2 ${
+          className || 'h-[360px] sm:h-[420px]'
+        }`}
+      >
+        <div className="text-sm font-bold text-[#E6B566]">WebGL недоступен</div>
+        <p className="text-xs text-[#CFE2D7] max-w-sm leading-relaxed">{webglError}</p>
       </div>
     );
   }
 
   return (
     <div
-      ref={containerRef}
-      className="w-full h-[360px] sm:h-[430px] rounded-xl overflow-hidden bg-[radial-gradient(circle_at_50%_38%,rgba(212,175,55,0.14),rgba(5,9,20,0.98)_72%)] border border-[#d4af37]/40 cursor-grab active:cursor-grabbing"
-      aria-label="Интерактивный 3D-аватар (вращение мышью или касанием)"
-    />
+      className={`relative w-full rounded-xl overflow-hidden bg-[radial-gradient(circle_at_50%_38%,rgba(200,138,59,0.16),rgba(8,23,17,0.98)_72%)] border border-[#C88A3B]/45 ${
+        className || 'h-[360px] sm:h-[430px]'
+      }`}
+    >
+      <div
+        ref={containerRef}
+        className="w-full h-full cursor-grab active:cursor-grabbing"
+        aria-label="Интерактивный 3D-аватар yoshik_avatar.glb (вращение мышью или касанием)"
+      />
+
+      {isLoadingModel && !loadError && (
+        <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center bg-[#081711]/70 backdrop-blur-[2px] gap-2 px-4 text-center">
+          <div className="w-7 h-7 rounded-full border-2 border-[#C88A3B]/40 border-t-[#E6B566] animate-spin" />
+          <div className="text-xs font-mono text-[#E6B566]">
+            Загрузка {modelLabel}...
+          </div>
+        </div>
+      )}
+
+      {loadError && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#081711]/92 backdrop-blur-sm p-5 text-center gap-3">
+          <div className="text-sm font-display font-bold text-rose-300">
+            Не удалось загрузить 3D-аватар
+          </div>
+          <p className="text-xs text-[#CFE2D7] max-w-sm leading-relaxed">{loadError}</p>
+          <button
+            type="button"
+            onClick={() => setRetryNonce((n) => n + 1)}
+            className="btn-3d-gold min-h-[38px] px-4 rounded-lg text-xs font-bold"
+          >
+            Повторить загрузку
+          </button>
+        </div>
+      )}
+    </div>
   );
 };

@@ -336,6 +336,7 @@ const BLACKOUT_PLAN_B_ACTIONS: BlackoutPlanBAction[] = [
 interface AvatarPedestalProps {
   state: PlayerState;
   activeTab: TabId;
+  hideNavTabs?: boolean;
   onSelectTab: (tab: TabId) => void;
   onSetAvatarMode: (mode: AvatarMode) => void;
   onSetAvatarViewMode: (viewMode: AvatarViewMode) => void;
@@ -418,6 +419,7 @@ export const NAV_TABS: {
 export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
   state,
   activeTab,
+  hideNavTabs = false,
   onSelectTab,
   onSetAvatarMode,
   onSetAvatarViewMode,
@@ -3249,27 +3251,31 @@ export const AvatarPedestal: React.FC<AvatarPedestalProps> = ({
         </div>
       </div>
 
-      {/* 8 Navigation Tabs Around Character */}
-      <div className="deco-divider" />
-      <nav aria-label="Разделы RPG OS" className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-2 gap-2">
-        {NAV_TABS.map((tab) => {
-          const Icon = tab.icon;
-          const isActive = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => onSelectTab(tab.id)}
-              className={`min-h-[44px] rounded-lg px-2.5 py-2 text-left flex items-center gap-2 text-xs font-semibold transition-all ${
-                isActive ? 'btn-3d-gold' : 'btn-3d-navy text-slate-200 hover:text-[#f5d77f]'
-              }`}
-            >
-              <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-[#060a14]' : 'text-[#d4af37]'}`} />
-              <span className="truncate">{tab.label}</span>
-            </button>
-          );
-        })}
-      </nav>
+      {/* 8 Navigation Tabs Around Character (hidden when rendered inside Stitch HUD drawer) */}
+      {!hideNavTabs && (
+        <>
+          <div className="deco-divider" />
+          <nav aria-label="Разделы RPG OS" className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-2 gap-2">
+            {NAV_TABS.map((tab) => {
+              const Icon = tab.icon;
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => onSelectTab(tab.id)}
+                  className={`min-h-[44px] rounded-lg px-2.5 py-2 text-left flex items-center gap-2 text-xs font-semibold transition-all ${
+                    isActive ? 'btn-3d-gold' : 'btn-3d-navy text-slate-200 hover:text-[#f5d77f]'
+                  }`}
+                >
+                  <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-[#060a14]' : 'text-[#d4af37]'}`} />
+                  <span className="truncate">{tab.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </>
+      )}
 
       {/* Fullscreen Full-Body Avatar Lightbox Modal */}
       {isAvatarFullscreen && (

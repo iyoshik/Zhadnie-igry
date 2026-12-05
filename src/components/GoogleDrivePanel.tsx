@@ -18,7 +18,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { PlayerState } from '../types/rpg';
+import type { DriveAutoSyncInfo, PlayerState } from '../types/rpg';
 import {
   compareLocalVsDriveTimestamps,
   deepMergePlayerStates,
@@ -45,7 +45,6 @@ import {
   type DriveFileItem,
   type DriveSyncMeta,
 } from '../utils/googleDrive';
-import type { DriveAutoSyncInfo } from './StartupDriveSyncBanner';
 import { soundEngine } from '../utils/sound';
 
 interface GoogleDrivePanelProps {

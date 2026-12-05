@@ -19,7 +19,14 @@ import {
   UserCheck,
   Youtube,
 } from 'lucide-react';
-import type { EventLogEntry, PersonalBeacon, PersonalProfile, PlayerState, StatKey } from '../../types/rpg';
+import type {
+  DriveAutoSyncInfo,
+  EventLogEntry,
+  PersonalBeacon,
+  PersonalProfile,
+  PlayerState,
+  StatKey,
+} from '../../types/rpg';
 import {
   evaluateSystemCascade,
   getLevelInfo,
@@ -36,7 +43,6 @@ import {
   formatArtifactLabel,
   normalizeArtifactUrl,
 } from '../../utils/adaptiveSteps';
-import type { DriveAutoSyncInfo } from '../StartupDriveSyncBanner';
 
 interface GoalsLoreTabProps {
   state: PlayerState;
