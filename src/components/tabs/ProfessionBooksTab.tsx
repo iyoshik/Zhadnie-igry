@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
   BookOpen,
@@ -8,8 +8,12 @@ import {
   Cpu,
   Edit3,
   FileText,
+  Pause,
+  Play,
   Plus,
+  RotateCcw,
   Sparkles,
+  Timer,
   TrendingUp,
 } from 'lucide-react';
 import type {
@@ -84,6 +88,59 @@ export const ProfessionBooksTab: React.FC<ProfessionBooksTabProps> = ({
   // Proof-of-action drafts for skills (always start empty — zero fake defaults)
   const [skillMinutes, setSkillMinutes] = useState<Record<string, string>>({});
   const [skillProofs, setSkillProofs] = useState<Record<string, string>>({});
+
+  // Live Deep Work stopwatch (timestamp-safe, inserts exact minutes into any selected skill)
+  const [deepWorkSkillId, setDeepWorkSkillId] = useState<string>(
+    () => state.profession.skills[0]?.id ?? ''
+  );
+  const [deepWorkRunning, setDeepWorkRunning] = useState(false);
+  const [deepWorkStartedAt, setDeepWorkStartedAt] = useState<number | null>(null);
+  const [deepWorkAccumSec, setDeepWorkAccumSec] = useState(0);
+  const [deepWorkNow, setDeepWorkNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!deepWorkRunning) return;
+    const id = window.setInterval(() => setDeepWorkNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [deepWorkRunning]);
+
+  const deepWorkTotalSec =
+    deepWorkAccumSec +
+    (deepWorkRunning && deepWorkStartedAt !== null
+      ? Math.max(0, Math.floor((deepWorkNow - deepWorkStartedAt) / 1000))
+      : 0);
+  const deepWorkFmt = `${String(Math.floor(deepWorkTotalSec / 60)).padStart(2, '0')}:${String(
+    deepWorkTotalSec % 60
+  ).padStart(2, '0')}`;
+  const deepWorkComputedMinutes = deepWorkTotalSec > 0 ? Math.max(1, Math.round(deepWorkTotalSec / 60)) : 0;
+
+  const toggleDeepWorkTimer = () => {
+    if (deepWorkRunning) {
+      if (deepWorkStartedAt !== null) {
+        setDeepWorkAccumSec((prev) => prev + Math.max(0, Math.floor((Date.now() - deepWorkStartedAt) / 1000)));
+      }
+      setDeepWorkStartedAt(null);
+      setDeepWorkRunning(false);
+    } else {
+      const now = Date.now();
+      setDeepWorkNow(now);
+      setDeepWorkStartedAt(now);
+      setDeepWorkRunning(true);
+    }
+  };
+
+  const resetDeepWorkTimer = () => {
+    setDeepWorkRunning(false);
+    setDeepWorkStartedAt(null);
+    setDeepWorkAccumSec(0);
+  };
+
+  const applyDeepWorkMinutesToSkill = () => {
+    const targetId = deepWorkSkillId || state.profession.skills[0]?.id;
+    if (!targetId || deepWorkComputedMinutes <= 0) return;
+    setSkillMinutes((prev) => ({ ...prev, [targetId]: String(deepWorkComputedMinutes) }));
+    resetDeepWorkTimer();
+  };
 
   // Honest drafts for books/articles (status, progress, takeaway)
   const [bookDraftStatus, setBookDraftStatus] = useState<Record<string, BookStatus>>({});
@@ -184,6 +241,69 @@ export const ProfessionBooksTab: React.FC<ProfessionBooksTabProps> = ({
           <div className="rounded-lg bg-[#060a14]/80 border border-[#d4af37]/30 px-3 py-2 text-right font-mono tabular-nums">
             <div className="text-[11px] text-slate-400 font-sans">Цель профессии</div>
             <div className="text-sm font-bold text-emerald-300">$1 000 / мес</div>
+          </div>
+        </div>
+
+        {/* Stitch Deep Work Live Timer (feeds real minutes directly into skill proof form) */}
+        <div className="rounded-xl bg-[#0B2017]/90 border border-[#C88A3B]/45 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-lg bg-[#143528] border border-[#C88A3B]/55 flex items-center justify-center shrink-0">
+              <Timer className={`w-4 h-4 ${deepWorkRunning ? 'text-emerald-400 animate-pulse' : 'text-[#E6B566]'}`} />
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-[#E6B566] flex items-center gap-2">
+                <span>Deep Work таймер</span>
+                <span className="font-mono text-sm text-[#F4EFE6] tabular-nums">{deepWorkFmt}</span>
+              </div>
+              <p className="text-[11px] text-[#CFE2D7]/80 truncate">
+                Таймер не начисляет XP сам — переносит реальные минуты в карточку навыка (нужен артефакт/URL)
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            <select
+              value={deepWorkSkillId}
+              onChange={(e) => setDeepWorkSkillId(e.target.value)}
+              aria-label="Навык для Deep Work таймера"
+              className="min-h-[34px] max-w-[160px] rounded-lg bg-[#081711] border border-[#5C4018] px-2 text-xs text-[#F4EFE6] focus:outline-none focus:border-[#E6B566]"
+            >
+              {state.profession.skills.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={toggleDeepWorkTimer}
+              className={`min-h-[34px] px-2.5 rounded-lg text-xs font-bold flex items-center gap-1 border ${
+                deepWorkRunning
+                  ? 'bg-amber-600/90 text-[#081711] border-amber-300'
+                  : 'bg-[#C88A3B] text-[#081711] border-[#E6B566]'
+              }`}
+            >
+              {deepWorkRunning ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+              <span>{deepWorkRunning ? 'Пауза' : 'Старт'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={deepWorkComputedMinutes <= 0}
+              onClick={applyDeepWorkMinutesToSkill}
+              className="min-h-[34px] px-2.5 rounded-lg bg-emerald-900/75 border border-emerald-400/50 text-emerald-100 text-xs font-semibold disabled:opacity-40"
+            >
+              Вставить {deepWorkComputedMinutes > 0 ? `(${deepWorkComputedMinutes}м)` : ''}
+            </button>
+            {deepWorkTotalSec > 0 && (
+              <button
+                type="button"
+                onClick={resetDeepWorkTimer}
+                className="w-8 h-8 rounded-lg bg-[#081711] border border-[#5C4018] text-slate-300 flex items-center justify-center"
+                title="Сбросить таймер"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
         </div>
 

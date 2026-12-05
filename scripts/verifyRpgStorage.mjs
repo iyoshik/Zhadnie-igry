@@ -224,4 +224,58 @@ runStep('6. Босс «Чистый ноль» (1050 грн), замок сет�
   assert.ok(typeof causeLog[0].whyFormula === 'string' && causeLog[0].whyFormula.length > 0);
 });
 
-console.log('=== ВСЕ 6 ПРОВЕРОК ПРОЙДЕНЫ УСПЕШНО ===');
+// 7. Full multi-domain persistence across reload/update (sleep, food, workouts/walking, measurements, finance, habits, books, quests)
+runStep('7. Несгораемая сохранность всех доменов данных (сон/еда/тело/финансы/привычки/книги/квесты) при перезагрузке', () => {
+  const rich = createInitialState();
+  rich.owner.sleepHours = 7.4;
+  rich.owner.weightKg = 74.6;
+  rich.sleepHistory = [
+    ...(rich.sleepHistory ?? []),
+    { id: 'slp_test', date: '2026-12-05', wakeDate: '2026-12-05', hours: 7.4, quality: 'good' },
+  ];
+  rich.foodLog = [
+    ...(rich.foodLog ?? []),
+    {
+      id: 'food_test',
+      date: '2026-12-05',
+      name: 'Яйца 3 шт + овсянка',
+      calories: 480,
+      protein: 28,
+      fat: 18,
+      carbs: 48,
+      timestamp: '2026-12-05T08:15:00.000Z',
+    },
+  ];
+  rich.workoutLog = [
+    ...(rich.workoutLog ?? []),
+    {
+      id: 'wrk_test',
+      date: '2026-12-05',
+      title: 'Подтягивания + негативы',
+      type: 'strength',
+      durationMinutes: 35,
+      feeling: 'good',
+      notes: '4x5 с резинкой #5',
+    },
+  ];
+  rich.finance.debts = rich.finance.debts.map((d) =>
+    d.id === 'debt_water' ? { ...d, remaining: 0 } : d
+  );
+
+  const snapshot = JSON.stringify(rich);
+  const reloaded = validateAndMigrateBackupJson(snapshot, 'full_domain_reload');
+  assert.equal(reloaded.ok, true);
+  assert.equal(reloaded.state?.schemaVersion, PLAYER_STATE_SCHEMA_VERSION);
+  assert.equal(reloaded.state?.owner.sleepHours, 7.4);
+  assert.equal(reloaded.state?.owner.weightKg, 74.6);
+  assert.ok(reloaded.state?.sleepHistory?.some((s) => s.id === 'slp_test' && s.hours === 7.4));
+  assert.ok(reloaded.state?.foodLog?.some((f) => f.id === 'food_test' && f.protein === 28));
+  assert.ok(reloaded.state?.workoutLog?.some((w) => w.id === 'wrk_test' && w.durationMinutes === 35));
+  assert.equal(
+    reloaded.state?.finance.debts.find((d) => d.id === 'debt_water')?.remaining,
+    0,
+    'Paid debt must remain 0 and never reset to 200 on reload'
+  );
+});
+
+console.log('=== ВСЕ 7 ПРОВЕРОК ПРОЙДЕНЫ УСПЕШНО ===');

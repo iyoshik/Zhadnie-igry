@@ -78,8 +78,17 @@ import {
 } from '../utils/adaptiveSteps';
 import { soundEngine } from '../utils/sound';
 
-export const STARTER_AVATAR_IMG = '/assets/aistudio/IMG_2189_4fc0070d.jpeg';
-export const EQUIPPED_AVATAR_IMG = '/assets/aistudio/IMG_2190_7de082e1.jpeg';
+const PUBLIC_BASE =
+  typeof import.meta !== 'undefined' &&
+  typeof import.meta.env !== 'undefined' &&
+  typeof import.meta.env.BASE_URL === 'string'
+    ? import.meta.env.BASE_URL.endsWith('/')
+      ? import.meta.env.BASE_URL
+      : `${import.meta.env.BASE_URL}/`
+    : '/';
+
+export const STARTER_AVATAR_IMG = `${PUBLIC_BASE}assets/aistudio/IMG_2189_4fc0070d.jpeg`;
+export const EQUIPPED_AVATAR_IMG = `${PUBLIC_BASE}hero-stage-emerald.jpg`;
 
 const BASELINE_HEIGHT_CM = 183;
 const BASELINE_WEIGHT_KG = 75.3;
