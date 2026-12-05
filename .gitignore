@@ -5,9 +5,10 @@ coverage/
 .DS_Store
 *.log
 .env*
+.env.local
 !.env.example
 assets/refs/
 stitch-refs/
-data/field-inbox.jsonl
+data/
 .tgcloud/
 tgcloud-field-bot/.tgcloud/

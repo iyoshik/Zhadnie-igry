@@ -9,7 +9,9 @@
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "bot:pull": "node scripts/telegramFieldPoller.mjs --once",
+    "bot:poll": "node scripts/telegramFieldPoller.mjs"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",
