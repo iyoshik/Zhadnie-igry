@@ -21,34 +21,12 @@ import {
   STAT_KEYS,
   STAT_META,
 } from '../../utils/engine';
+import { SkillTreeGraph } from '../SkillTreeGraph';
 
 interface StatsTreeTabProps {
   state: PlayerState;
   onToggleGoalPreview: () => void;
 }
-
-// Coordinates for interactive SVG Genome Tree (viewBox 0 0 600 420)
-const NODE_POSITIONS: Record<StatKey, { x: number; y: number; branchHub: { x: number; y: number } }> = {
-  // Body Branch (Top-Left)
-  strength: { x: 110, y: 78, branchHub: { x: 195, y: 155 } },
-  flexibility: { x: 75, y: 170, branchHub: { x: 195, y: 155 } },
-  endurance: { x: 120, y: 262, branchHub: { x: 195, y: 155 } },
-  // Mind Branch (Top-Right)
-  intelligence: { x: 490, y: 78, branchHub: { x: 405, y: 155 } },
-  focus: { x: 525, y: 170, branchHub: { x: 405, y: 155 } },
-  discipline: { x: 480, y: 262, branchHub: { x: 405, y: 155 } },
-  // Influence Branch (Bottom)
-  resilience: { x: 205, y: 362, branchHub: { x: 300, y: 295 } },
-  charisma: { x: 300, y: 378, branchHub: { x: 300, y: 295 } },
-  mastery: { x: 395, y: 362, branchHub: { x: 300, y: 295 } },
-};
-
-const CORE_POS = { x: 300, y: 195 };
-const BRANCH_HUBS = [
-  { id: 'body', label: 'Тело', x: 195, y: 155, color: '#34D399' },
-  { id: 'mind', label: 'Разум', x: 405, y: 155, color: '#1E88E5' },
-  { id: 'influence', label: 'Влияние', x: 300, y: 295, color: '#E6B566' },
-];
 
 interface StatHistoryPoint {
   isoDate: string;
@@ -191,17 +169,6 @@ export const StatsTreeTab: React.FC<StatsTreeTabProps> = ({ state, onToggleGoalP
     };
   }, [systemCascade]);
 
-  const coreContourStroke =
-    systemCascade.contourMode === 'relapse_lock'
-      ? '#EF4444'
-      : systemCascade.contourMode === 'plan_b_blackout'
-        ? '#B85A1E'
-        : systemCascade.contourMode === 'sleep_deprived'
-          ? '#FBBF24'
-          : systemCascade.isStabilizing
-            ? '#FBBF24'
-            : '#E6B566';
-
   const branchStrokeColor =
     selectedMeta.branch === 'body'
       ? '#34D399'
@@ -239,21 +206,24 @@ export const StatsTreeTab: React.FC<StatsTreeTabProps> = ({ state, onToggleGoalP
   }, [history30d]);
 
   return (
-    <div className="space-y-5">
-      {/* Header + Segmented Mode Switcher */}
-      <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-3">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <h2 className="font-display text-2xl font-bold text-[#E6B566]">Дерево и Статы</h2>
-            <p className="text-xs text-[#CFE2D7]/75">
-              Подтверждённый индекс:{' '}
-              <span className="font-mono text-[#E6B566] font-semibold tabular-nums">
+    <div className="space-y-4">
+      {/* Compact Top Switcher so Interactive 2D Skill Tree Appears Immediately Above the Fold on 375px */}
+      <div className="deco-panel rounded-xl p-3 sm:p-4 space-y-2.5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="flex items-baseline justify-between sm:block gap-2">
+            <h2 className="font-display text-xl sm:text-2xl font-bold text-[#E6B566] leading-tight">
+              Дерево и Статы
+            </h2>
+            <p className="text-xs text-[#CFE2D7]/80 tabular-nums">
+              Индекс:{' '}
+              <span className="font-mono text-[#E6B566] font-bold">
                 {effective.confirmedAverageRating}/100
               </span>
+              {' · '}Ур.{levelInfo.level}
               {state.goalPreviewStr75 && (
                 <>
-                  {' '}· Предпросмотр цели:{' '}
-                  <span className="font-mono text-emerald-300 font-semibold tabular-nums">
+                  {' · '}Превью:{' '}
+                  <span className="font-mono text-emerald-300 font-semibold">
                     {effective.previewAverageRating}/100
                   </span>
                 </>
@@ -265,7 +235,7 @@ export const StatsTreeTab: React.FC<StatsTreeTabProps> = ({ state, onToggleGoalP
             <button
               type="button"
               onClick={() => setViewMode('tree')}
-              className={`relative min-h-[40px] px-3 rounded-md text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
+              className={`relative min-h-[38px] px-3 rounded-md text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
                 viewMode === 'tree'
                   ? 'text-[#081711] font-bold'
                   : 'text-[#CFE2D7] hover:text-[#E6B566]'
@@ -280,12 +250,12 @@ export const StatsTreeTab: React.FC<StatsTreeTabProps> = ({ state, onToggleGoalP
                 />
               )}
               <GitBranch className="relative z-10 w-3.5 h-3.5" />
-              <span className="relative z-10">Дерево Генома</span>
+              <span className="relative z-10">Дерево Навыков</span>
             </button>
             <button
               type="button"
               onClick={() => setViewMode('matrix')}
-              className={`relative min-h-[40px] px-3 rounded-md text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
+              className={`relative min-h-[38px] px-3 rounded-md text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors ${
                 viewMode === 'matrix'
                   ? 'text-[#081711] font-bold'
                   : 'text-[#CFE2D7] hover:text-[#E6B566]'
@@ -306,322 +276,78 @@ export const StatsTreeTab: React.FC<StatsTreeTabProps> = ({ state, onToggleGoalP
         </div>
 
         {/* Explicit Separation Banner when Goal Preview is ON */}
-        {state.goalPreviewStr75 ? (
-          <div className="rounded-lg bg-emerald-950/45 border border-emerald-400/45 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+        {state.goalPreviewStr75 && (
+          <div className="rounded-lg bg-emerald-950/45 border border-emerald-400/45 px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
             <div className="flex items-start gap-2 text-emerald-100">
               <Eye className="w-4 h-4 text-emerald-300 shrink-0 mt-0.5" />
               <div>
-                <strong>Активен режим предпросмотра цели (Сила 75).</strong> В дереве и таблице показаны{' '}
-                <strong>фактические подтверждённые значения</strong>, а целевые ориентиры предпросмотра выделены отдельно зелёным — сохранённый прогресс не искажается.
+                <strong>Активен предпросмотр цели (Сила 75).</strong> В дереве и таблице показаны{' '}
+                <strong>фактические значения</strong>, предпросмотр выделен отдельно.
               </div>
             </div>
             <button
               type="button"
               onClick={onToggleGoalPreview}
-              className="btn-3d-navy min-h-[36px] px-3 rounded-md text-xs text-emerald-200 whitespace-nowrap shrink-0"
+              className="btn-3d-navy min-h-[34px] px-3 rounded-md text-xs text-emerald-200 whitespace-nowrap shrink-0"
             >
               Выключить превью
             </button>
           </div>
-        ) : (
-          <div className="flex items-center gap-2 text-[11px] text-[#CFE2D7]/75">
-            <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-            <span>Отображаются строго фактические подтверждённые значения (База + Экипировка + Книги).</span>
-          </div>
         )}
-
-        {/* Live Engine Contour & Level Gate Binding for Tree & Branches */}
-        <div
-          className={`rounded-lg border px-3 py-2 text-[11px] space-y-1.5 ${
-            systemCascade.contourMode === 'relapse_lock'
-              ? 'bg-rose-950/35 border-rose-500/45 text-rose-100'
-              : systemCascade.contourMode === 'plan_b_blackout'
-                ? 'bg-amber-950/35 border-amber-500/45 text-amber-100'
-                : systemCascade.contourMode === 'sleep_deprived'
-                  ? 'bg-[#143528] border-[#C88A3B]/55 text-[#F4EFE6]'
-                  : 'bg-[#0B2017]/80 border-[#5C4018] text-[#CFE2D7]'
-          }`}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-semibold">
-              Живой контур: {systemCascade.contourLabel} · Ур. {levelInfo.level}
-              {levelInfo.gateBlocked
-                ? ` (Ворота Ур.${levelInfo.level + 1} закрыты · +${levelInfo.overflowXp} XP)`
-                : ''}
-            </span>
-            <span className="font-mono tabular-nums text-[10.5px]">
-              HP {systemCascade.effectiveHp} · Mana {systemCascade.effectiveMana} · Дух{' '}
-              {systemCascade.effectiveSpirit} · Срыв ×{systemCascade.relapseMult.toFixed(2)}
-            </span>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 font-mono text-[10.5px] tabular-nums">
-            <span className="rounded bg-black/30 px-2 py-0.5 border border-emerald-500/35 text-emerald-200">
-              Ветка Тело: ×{branchLiveEffects.body.multiplier.toFixed(2)}
-              {branchLiveEffects.body.highStrainRestricted ? ' (тяж. статы ×0.85)' : ''}
-            </span>
-            <span className="rounded bg-black/30 px-2 py-0.5 border border-[#C88A3B]/50 text-[#E6B566]">
-              Ветка Разум: ×{branchLiveEffects.mind.multiplier.toFixed(2)}
-              {branchLiveEffects.mind.highStrainRestricted ? ' (перегруз Mana)' : ''}
-            </span>
-            <span className="rounded bg-black/30 px-2 py-0.5 border border-[#C88A3B]/35 text-[#E6B566]">
-              Ветка Влияние: ×{branchLiveEffects.influence.multiplier.toFixed(2)}
-            </span>
-            {levelInfo.nextLevelGate && (
-              <span className="text-[#CFE2D7]">
-                Порог ворот Ур.{levelInfo.level + 1}: статы ≥{' '}
-                {Math.min(72, 34 + levelInfo.level * 4)} (сейчас {effective.confirmedAverageRating})
-              </span>
-            )}
-          </div>
-        </div>
       </div>
 
       {viewMode === 'tree' ? (
-        <div className="space-y-5">
-          {/* Interactive SVG Genome Tree */}
-          <div className="deco-panel rounded-xl p-3 sm:p-5">
-            <div className="text-xs text-[#CFE2D7]/75 mb-2 flex flex-wrap items-center justify-between gap-2">
-              <span>Нажмите на любой узел для расшифровки и графика за 30 дней</span>
-              <span className="font-mono text-[#E6B566] tabular-nums">
-                Факт: {selectedMeta.label} {selectedConfirmed.toFixed(1)}
-                {selectedHasPreviewDiff && (
-                  <span className="text-emerald-300"> · Превью: {selectedPreview.toFixed(1)}</span>
-                )}
+        <div className="space-y-4">
+          {/* Interactive 2D Stitch RPG Skill Tree (@xyflow/react) */}
+          <SkillTreeGraph state={state} onSelectStatKey={(sk) => setSelectedStat(sk)} />
+
+          {/* Live Engine Contour & Level Gate Binding for Tree & Branches */}
+          <div
+            className={`rounded-xl border px-3.5 py-2.5 text-xs space-y-1.5 ${
+              systemCascade.contourMode === 'relapse_lock'
+                ? 'bg-rose-950/35 border-rose-500/45 text-rose-100'
+                : systemCascade.contourMode === 'plan_b_blackout'
+                  ? 'bg-amber-950/35 border-amber-500/45 text-amber-100'
+                  : systemCascade.contourMode === 'sleep_deprived'
+                    ? 'bg-[#143528] border-[#C88A3B]/55 text-[#F4EFE6]'
+                    : 'bg-[#0E291E]/90 border-[#5C4018] text-[#CFE2D7]'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold flex items-center gap-1.5">
+                <ShieldCheck className="w-3.5 h-3.5 text-[#34D399] shrink-0" />
+                Живой контур: {systemCascade.contourLabel} · Ур. {levelInfo.level}
+                {levelInfo.gateBlocked
+                  ? ` (Ворота Ур.${levelInfo.level + 1} закрыты · +${levelInfo.overflowXp} XP)`
+                  : ''}
+              </span>
+              <span className="font-mono tabular-nums text-[11px]">
+                HP {systemCascade.effectiveHp} · Mana {systemCascade.effectiveMana} · Дух{' '}
+                {systemCascade.effectiveSpirit} · Срыв ×{systemCascade.relapseMult.toFixed(2)}
               </span>
             </div>
-
-            <div className="w-full overflow-hidden rounded-lg bg-[#081711] border border-[#C88A3B]/45">
-              <svg
-                viewBox="0 0 600 425"
-                className="w-full h-auto max-h-[430px] select-none"
-                role="img"
-                aria-label="Интерактивное Дерево Генома атрибутов персонажа"
-              >
-                <defs>
-                  <radialGradient id="coreGlow" cx="50%" cy="50%" r="50%">
-                    <stop offset="0%" stopColor="#E6B566" stopOpacity="0.45" />
-                    <stop offset="100%" stopColor="#081711" stopOpacity="0" />
-                  </radialGradient>
-                </defs>
-
-                <circle cx={CORE_POS.x} cy={CORE_POS.y} r="155" fill="none" stroke="rgba(200,138,59,0.16)" strokeDasharray="4 6" />
-                <circle cx={CORE_POS.x} cy={CORE_POS.y} r="92" fill="none" stroke="rgba(200,138,59,0.24)" />
-                <circle cx={CORE_POS.x} cy={CORE_POS.y} r="62" fill="url(#coreGlow)" />
-
-                {BRANCH_HUBS.map((hub) => (
-                  <line
-                    key={hub.id}
-                    x1={CORE_POS.x}
-                    y1={CORE_POS.y}
-                    x2={hub.x}
-                    y2={hub.y}
-                    stroke={hub.color}
-                    strokeOpacity="0.55"
-                    strokeWidth="2"
-                  />
-                ))}
-
-                {STAT_KEYS.map((key) => {
-                  const pos = NODE_POSITIONS[key];
-                  const isSel = selectedStat === key;
-                  const val = effective.confirmedTotal[key];
-                  const branchColor =
-                    STAT_META[key].branch === 'body'
-                      ? '#34D399'
-                      : STAT_META[key].branch === 'mind'
-                        ? '#E6B566'
-                        : '#E6B566';
-                  return (
-                    <line
-                      key={`line-${key}`}
-                      x1={pos.branchHub.x}
-                      y1={pos.branchHub.y}
-                      x2={pos.x}
-                      y2={pos.y}
-                      stroke={isSel ? '#E6B566' : branchColor}
-                      strokeOpacity={isSel ? 0.95 : 0.35 + (val / 100) * 0.45}
-                      strokeWidth={isSel ? 2.6 : 1.5}
-                    />
-                  );
-                })}
-
-                {BRANCH_HUBS.map((hub) => {
-                  const branchMult =
-                    hub.id === 'body'
-                      ? branchLiveEffects.body.multiplier
-                      : hub.id === 'mind'
-                        ? branchLiveEffects.mind.multiplier
-                        : branchLiveEffects.influence.multiplier;
-                  return (
-                    <g key={`hub-${hub.id}`}>
-                      <polygon
-                        points={`${hub.x},${hub.y - 18} ${hub.x + 18},${hub.y} ${hub.x},${hub.y + 18} ${hub.x - 18},${hub.y}`}
-                        fill="#143528"
-                        stroke={hub.color}
-                        strokeWidth="1.5"
-                      />
-                      <text
-                        x={hub.x}
-                        y={hub.y + 1}
-                        textAnchor="middle"
-                        fill={hub.color}
-                        fontSize="8.5"
-                        fontWeight="700"
-                      >
-                        {hub.label}
-                      </text>
-                      <text
-                        x={hub.x}
-                        y={hub.y + 11}
-                        textAnchor="middle"
-                        fill={branchMult < 1 ? '#fda4af' : branchMult > 1 ? '#6ee7b7' : '#CFE2D7'}
-                        fontSize="7.5"
-                        fontFamily="Manrope, sans-serif"
-                        fontWeight="700"
-                      >
-                        ×{branchMult.toFixed(2)}
-                      </text>
-                    </g>
-                  );
-                })}
-
-                {/* Core Node — displays confirmed average rating & real engine contour ring */}
-                <g>
-                  <circle cx={CORE_POS.x} cy={CORE_POS.y} r="37" fill="#143528" stroke={coreContourStroke} strokeWidth="2.6" />
-                  <circle cx={CORE_POS.x} cy={CORE_POS.y} r="30" fill="none" stroke={coreContourStroke} strokeOpacity="0.45" strokeWidth="1" />
-                  <text x={CORE_POS.x} y={CORE_POS.y - 5} textAnchor="middle" fill="#E6B566" fontSize="13.5" fontWeight="700">
-                    {effective.confirmedAverageRating}
-                  </text>
-                  <text x={CORE_POS.x} y={CORE_POS.y + 8} textAnchor="middle" fill="#CFE2D7" fontSize="8">
-                    УР.{levelInfo.level} · ФАКТ
-                  </text>
-                  <text x={CORE_POS.x} y={CORE_POS.y + 19} textAnchor="middle" fill={coreContourStroke} fontSize="7">
-                    {levelInfo.gateBlocked
-                      ? 'ВОРОТА'
-                      : systemCascade.contourMode === 'relapse_lock'
-                        ? 'ОТКАТ'
-                        : systemCascade.contourMode === 'plan_b_blackout'
-                          ? 'ПЛАН Б'
-                          : systemCascade.contourMode === 'sleep_deprived'
-                            ? 'НЕДОСЫП'
-                            : 'КОНТУР'}
-                  </text>
-                </g>
-
-                {/* 9 Interactive Stat Nodes */}
-                {STAT_KEYS.map((key) => {
-                  const pos = NODE_POSITIONS[key];
-                  const confirmedVal = Math.round(effective.confirmedTotal[key]);
-                  const previewVal = Math.round(effective.previewTotal[key]);
-                  const hasPreviewBoost = state.goalPreviewStr75 && previewVal > confirmedVal;
-                  const isSel = selectedStat === key;
-                  const branchColor =
-                    STAT_META[key].branch === 'body'
-                      ? '#34D399'
-                      : STAT_META[key].branch === 'mind'
-                        ? '#E6B566'
-                        : '#E6B566';
-
-                  const radius = 26;
-                  const circumference = 2 * Math.PI * radius;
-                  const confirmedOffset = circumference * (1 - confirmedVal / 100);
-                  const previewRadius = 31;
-                  const previewCirc = 2 * Math.PI * previewRadius;
-                  const previewOffset = previewCirc * (1 - previewVal / 100);
-
-                  return (
-                    <g
-                      key={key}
-                      onClick={() => setSelectedStat(key)}
-                      className="cursor-pointer"
-                      role="button"
-                      tabIndex={0}
-                      aria-label={`${STAT_META[key].label}: факт ${confirmedVal} из 100${hasPreviewBoost ? `, превью цели ${previewVal}` : ''}`}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          setSelectedStat(key);
-                        }
-                      }}
-                    >
-                      {hasPreviewBoost && (
-                        <circle
-                          cx={pos.x}
-                          cy={pos.y}
-                          r={previewRadius}
-                          fill="none"
-                          stroke="#34d399"
-                          strokeWidth="1.8"
-                          strokeDasharray={`${previewCirc - previewOffset} ${previewOffset}`}
-                          transform={`rotate(-90 ${pos.x} ${pos.y})`}
-                          strokeOpacity="0.85"
-                        />
-                      )}
-                      {isSel && (
-                        <circle
-                          cx={pos.x}
-                          cy={pos.y}
-                          r={radius + 7}
-                          fill="none"
-                          stroke="#E6B566"
-                          strokeWidth="1.5"
-                          strokeDasharray="4 3"
-                        />
-                      )}
-                      <circle cx={pos.x} cy={pos.y} r={radius} fill="#0E291E" stroke="rgba(148,163,184,0.28)" strokeWidth="2" />
-                      {/* Confirmed progress arc */}
-                      <circle
-                        cx={pos.x}
-                        cy={pos.y}
-                        r={radius}
-                        fill="none"
-                        stroke={isSel ? '#E6B566' : branchColor}
-                        strokeWidth="3"
-                        strokeDasharray={circumference}
-                        strokeDashoffset={confirmedOffset}
-                        transform={`rotate(-90 ${pos.x} ${pos.y})`}
-                        strokeLinecap="round"
-                      />
-                      <text
-                        x={pos.x}
-                        y={pos.y + 1}
-                        textAnchor="middle"
-                        fill="#ffffff"
-                        fontSize="14"
-                        fontWeight="700"
-                        fontFamily="Manrope, sans-serif"
-                      >
-                        {confirmedVal}
-                      </text>
-                      <text
-                        x={pos.x}
-                        y={pos.y + 15}
-                        textAnchor="middle"
-                        fill={isSel ? '#E6B566' : '#CFE2D7'}
-                        fontSize="8.5"
-                        fontWeight="600"
-                      >
-                        {STAT_META[key].short}
-                      </text>
-                      <text
-                        x={pos.x}
-                        y={pos.y + 41}
-                        textAnchor="middle"
-                        fill={isSel ? '#E6B566' : '#CFE2D7'}
-                        fontSize="10.5"
-                        fontWeight={isSel ? '700' : '500'}
-                      >
-                        {STAT_META[key].label}
-                        {hasPreviewBoost ? ` (→${previewVal})` : ''}
-                      </text>
-                    </g>
-                  );
-                })}
-              </svg>
+            <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] tabular-nums">
+              <span className="rounded bg-black/30 px-2 py-0.5 border border-emerald-500/35 text-emerald-200">
+                Ветка Тело: ×{branchLiveEffects.body.multiplier.toFixed(2)}
+                {branchLiveEffects.body.highStrainRestricted ? ' (тяж. статы ×0.85)' : ''}
+              </span>
+              <span className="rounded bg-black/30 px-2 py-0.5 border border-[#C88A3B]/50 text-[#E6B566]">
+                Ветка Разум: ×{branchLiveEffects.mind.multiplier.toFixed(2)}
+                {branchLiveEffects.mind.highStrainRestricted ? ' (перегруз Mana)' : ''}
+              </span>
+              <span className="rounded bg-black/30 px-2 py-0.5 border border-[#C88A3B]/35 text-[#E6B566]">
+                Ветка Влияние: ×{branchLiveEffects.influence.multiplier.toFixed(2)}
+              </span>
+              {levelInfo.nextLevelGate && (
+                <span className="text-[#CFE2D7]">
+                  Порог ворот Ур.{levelInfo.level + 1}: статы ≥{' '}
+                  {Math.min(72, 34 + levelInfo.level * 4)} (сейчас {effective.confirmedAverageRating})
+                </span>
+              )}
             </div>
           </div>
 
-          {/* Selected Node Deep Breakdown */}
+          {/* Selected Stat Deep Breakdown */}
           <div className="deco-panel rounded-xl p-4 sm:p-5 space-y-3.5">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <div>

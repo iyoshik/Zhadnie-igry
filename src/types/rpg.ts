@@ -309,7 +309,7 @@ export interface XpParticle {
   y: number;
   text: string;
   subtext?: string;
-  tone: 'gold' | 'emerald' | 'sky';
+  tone: 'gold' | 'emerald' | 'sky' | 'boss';
 }
 
 export type StrengthExerciseType = 'pushups' | 'squats' | 'pullups';

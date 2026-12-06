@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { motion } from 'motion/react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -108,7 +109,11 @@ export const BroadcastOutcomeCard: React.FC<BroadcastOutcomeCardProps> = ({
         : 'border-[#C88A3B] bg-[#0E291E]';
 
   return (
-    <section
+    <motion.section
+      key={card.id}
+      initial={{ opacity: 0, y: 12, scale: 0.975 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      transition={{ duration: 0.24, ease: [0.2, 0, 0, 1] }}
       aria-label="Карточка результата для кадра"
       className={`rounded-xl border-2 p-4 sm:p-5 transition-all ${borderTone} ${
         vertical916 ? 'max-w-[380px] mx-auto' : 'w-full'
@@ -276,6 +281,6 @@ export const BroadcastOutcomeCard: React.FC<BroadcastOutcomeCardProps> = ({
           ))}
         </div>
       </div>
-    </section>
+    </motion.section>
   );
 };

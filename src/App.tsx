@@ -159,6 +159,7 @@ import {
   StitchHudShell,
   type DrawerGroupId,
   type DrawerTabId,
+  type HudImpulseEvent,
 } from './components/StitchHudShell';
 import { XpParticles } from './components/XpParticles';
 import { DaySeasonTab, type QuestExecutionPayload } from './components/tabs/DaySeasonTab';
@@ -686,6 +687,7 @@ export default function App() {
   const [activeDrawerTab, setActiveDrawerTab] = useState<DrawerTabId | null>(null);
   const [activeDrawerGroup, setActiveDrawerGroup] = useState<DrawerGroupId>('day');
   const [particles, setParticles] = useState<XpParticle[]>([]);
+  const [hudImpulse, setHudImpulse] = useState<HudImpulseEvent | null>(null);
   const [driveAutoSyncInfo, setDriveAutoSyncInfo] = useState<DriveAutoSyncInfo>(() => ({
     confirmedInSession: isDriveAutoSyncConfirmed(),
     initialSyncComplete: isInitialDriveSyncCompleted(),
@@ -1326,12 +1328,17 @@ export default function App() {
   const spawnParticle = useCallback(
     (x: number, y: number, text: string, subtext?: string, tone: XpParticle['tone'] = 'gold') => {
       const id = `pt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      const clampedX = Math.max(70, Math.min(window.innerWidth - 70, x));
-      const clampedY = Math.max(80, Math.min(window.innerHeight - 60, y));
+      const clampedX = Math.max(85, Math.min(window.innerWidth - 85, x));
+      const clampedY = Math.max(84, Math.min(window.innerHeight - 70, y));
       setParticles((prev) => [...prev, { id, x: clampedX, y: clampedY, text, subtext, tone }]);
+      setHudImpulse({
+        id: Date.now() + Math.floor(Math.random() * 1000),
+        tone: tone === 'boss' ? 'terracotta' : tone === 'emerald' ? 'emerald' : 'gold',
+        label: text,
+      });
       window.setTimeout(() => {
         setParticles((prev) => prev.filter((p) => p.id !== id));
-      }, 1200);
+      }, tone === 'boss' ? 1500 : 1300);
     },
     []
   );
@@ -3395,6 +3402,19 @@ export default function App() {
       return;
     }
     const paid = Math.min(Math.round(amountUah), target.remaining);
+    const remainingTotalAfter = state.finance.debts.reduce(
+      (sum, d) => sum + (d.id === debtId ? Math.max(0, d.remaining - paid) : Math.max(0, d.remaining)),
+      0
+    );
+    spawnParticle(
+      coords.x,
+      Math.max(90, coords.y - 38),
+      remainingTotalAfter === 0 ? 'БОСС «ЧИСТЫЙ НОЛЬ» ПОВЕРЖЕН!' : `−${paid} ₴ БОССУ!`,
+      remainingTotalAfter === 0
+        ? 'Долги = 0 ₴ · Ворота Ур.5 открыты'
+        : `${target.creditor} · Осталось ${remainingTotalAfter} ₴`,
+      'boss'
+    );
     applyScoredAction(
       `Урон Боссу «Чистый ноль»: ${target.creditor} (−${paid} грн)`,
       'sales_finance',
@@ -5208,6 +5228,7 @@ export default function App() {
         driveAutoSyncInfo={driveAutoSyncInfo}
         isRestoringData={isRestoringData}
         storageWarning={storageWarning}
+        hudImpulse={hudImpulse}
         onOpenDrawer={handleOpenDrawer}
         onSwitchDrawerTab={(tab) => setActiveDrawerTab(tab)}
         onCloseDrawer={handleCloseDrawer}
@@ -5366,8 +5387,21 @@ export default function App() {
                     };
                   }
 
-                  soundEngine.playClick();
                   const sleepMeta = getSleepMultiplier(exactHours);
+                  if (exactHours >= 6.5) {
+                    soundEngine.playXpGain();
+                  } else {
+                    soundEngine.playClick();
+                  }
+                  if (typeof window !== 'undefined') {
+                    spawnParticle(
+                      window.innerWidth / 2,
+                      Math.round(window.innerHeight * 0.28),
+                      `Сон ${exactHours.toFixed(1)} ч · ×${sleepMeta.multiplier.toFixed(2)}`,
+                      sleepMeta.label,
+                      exactHours >= 6.5 ? 'emerald' : 'boss'
+                    );
+                  }
                   const prev = latestStateRef.current;
                   const next: PlayerState = {
                     ...prev,
