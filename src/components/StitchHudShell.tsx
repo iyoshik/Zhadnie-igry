@@ -98,10 +98,11 @@ const DRAWER_GROUPS: Record<DrawerGroupId, DrawerGroupSpec> = {
   },
   chronicle: {
     id: 'chronicle',
-    title: 'Прогресс, CauseLog и AI-Штаб',
-    subtitle: 'Журнал причин и баффов, Хроника EventLog, YouTube «Усатый ЖИФ» и советники',
+    title: 'Прогресс, CauseLog, AI и Flow',
+    subtitle: 'Журнал причин и баффов, Хроника EventLog, YouTube «Усатый ЖИФ», AI-Штаб и Flow-студия',
     tabs: [
       { id: 'cause_log', label: 'Причины и Баффы' },
+      { id: 'flow_studio', label: 'Flow' },
       { id: 'goals_lore', label: 'Хроника / YouTube / Лор' },
       { id: 'ai_hq', label: 'AI-Штаб' },
     ],
@@ -124,6 +125,7 @@ export function resolveDrawerGroupForTab(tab: DrawerTabId): DrawerGroupId {
       return 'system';
     case 'goals_lore':
     case 'ai_hq':
+    case 'flow_studio':
     case 'cause_log':
     default:
       return 'chronicle';
@@ -529,7 +531,7 @@ export const StitchHudShell: React.FC<StitchHudShellProps> = ({
         YT {state.youtube.subscribers}/{state.youtube.subscribersGoal} · Лог {state.eventLog.length}
       </p>
       <p className="text-[11px] sm:text-[12px] font-semibold text-[#CFE2D7] tabular-nums truncate mt-0.5">
-        Баффы {statusEffects.buffs.length} · Дебаффы {statusEffects.debuffs.length}
+        Баффы {statusEffects.buffs.length} · Дебаффы {statusEffects.debuffs.length} · Flow
       </p>
     </motion.button>
   );
@@ -546,6 +548,7 @@ export const StitchHudShell: React.FC<StitchHudShellProps> = ({
           <EmeraldHeroStage
             heroArtWebp={heroArtWebp}
             heroArtJpg={heroArtJpg}
+            livePortraitVideoUrl={state.flowStudio?.livePortraitVideoPath?.trim() || null}
             level={levelInfo.level}
             sleepHours={state.owner.sleepHours}
             cascade={cascade}
@@ -577,6 +580,8 @@ export const StitchHudShell: React.FC<StitchHudShellProps> = ({
                 activeAnimation={selectedAnim}
                 className="h-full w-full rounded-none border-0"
                 onStatusChange={setStage3dStatus}
+                onFallbackTo2D={() => setStageVisualMode('art')}
+                onOpenFlowStudio={() => onOpenDrawer('chronicle', 'flow_studio')}
               />
             </Suspense>
           </div>

@@ -20,6 +20,11 @@ import type {
   EveningReviewSummary,
   EventLogEntry,
   FinanceWeeklyFunnelState,
+  FlowPipelineTarget,
+  FlowPromptTemplate,
+  FlowRunRecord,
+  FlowRunStatus,
+  FlowStudioState,
   FoodEntry,
   GoalArtifact,
   HabitItem,
@@ -177,6 +182,7 @@ import { TrainerFoodTab, type StructuredWorkoutPayload } from './components/tabs
 import { FinanceTab } from './components/tabs/FinanceTab';
 import { GoalsLoreTab } from './components/tabs/GoalsLoreTab';
 import { AiHqTab } from './components/tabs/AiHqTab';
+import { FlowStudioTab } from './components/tabs/FlowStudioTab';
 import { normalizeAvatar3DSettings } from './utils/avatarMorphs';
 
 const Avatar3DTab = lazy(() =>
@@ -610,6 +616,21 @@ function mergeWithBaseState(
     aiHqFavorites: Array.isArray(parsed.aiHqFavorites)
       ? (parsed.aiHqFavorites.slice(0, 50) as AiHqFavoriteItem[])
       : undefined,
+    flowStudio:
+      parsed.flowStudio && typeof parsed.flowStudio === 'object'
+        ? {
+            customPrompts: Array.isArray(parsed.flowStudio.customPrompts)
+              ? (parsed.flowStudio.customPrompts.slice(0, 60) as FlowPromptTemplate[])
+              : [],
+            runs: Array.isArray(parsed.flowStudio.runs)
+              ? (parsed.flowStudio.runs.slice(0, 120) as FlowRunRecord[])
+              : [],
+            livePortraitVideoPath:
+              typeof parsed.flowStudio.livePortraitVideoPath === 'string'
+                ? parsed.flowStudio.livePortraitVideoPath
+                : undefined,
+          }
+        : undefined,
     avatar3d: normalizeAvatar3DSettings(parsed.avatar3d),
     customPillarTasks: mergedCustomPillarTasks,
     lastAutoDifficulty: {
@@ -5039,6 +5060,198 @@ export default function App() {
     }
   }, [isRestoringData, persistStateToIdb]);
 
+  const handleSaveFlowPrompt = (payload: {
+    title: string;
+    target: FlowPipelineTarget;
+    prompt: string;
+    negativePrompt?: string;
+    referenceNote?: string;
+  }) => {
+    const nowIso = new Date().toISOString();
+    const nowLabel = formatNow();
+    const item: FlowPromptTemplate = {
+      id: `fp_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      title: payload.title,
+      target: payload.target,
+      prompt: payload.prompt,
+      negativePrompt: payload.negativePrompt,
+      referenceNote: payload.referenceNote,
+      updatedAt: nowLabel,
+      isCustom: true,
+    };
+    setState((prev) => {
+      const currFlow: FlowStudioState = prev.flowStudio ?? { customPrompts: [], runs: [] };
+      const next: PlayerState = {
+        ...prev,
+        flowStudio: {
+          ...currFlow,
+          customPrompts: [item, ...currFlow.customPrompts].slice(0, 60),
+        },
+        eventLog: appendEventToLog(prev.eventLog, {
+          id: createEventId('ev_flow_prompt'),
+          timestamp: nowLabel,
+          isoDate: getTodayIso(),
+          recordedAt: nowIso,
+          title: `Flow · Сохранён промпт: ${item.title}`,
+          detail: item.referenceNote || item.prompt.slice(0, 100),
+          type: 'system',
+        }),
+        lastSavedAt: nowIso,
+      };
+      latestStateRef.current = next;
+      if (!storageWriteBlockedRef.current && isIdbHydratedRef.current) {
+        void persistStateToIdb(next);
+      }
+      return next;
+    });
+    if (typeof window !== 'undefined') {
+      spawnParticle(window.innerWidth / 2, 160, 'Промпт сохранён', payload.title, 'emerald');
+    }
+  };
+
+  const handleDeleteFlowPrompt = (promptId: string) => {
+    const nowIso = new Date().toISOString();
+    setState((prev) => {
+      const currFlow: FlowStudioState = prev.flowStudio ?? { customPrompts: [], runs: [] };
+      const next: PlayerState = {
+        ...prev,
+        flowStudio: {
+          ...currFlow,
+          customPrompts: currFlow.customPrompts.filter((p) => p.id !== promptId),
+        },
+        lastSavedAt: nowIso,
+      };
+      latestStateRef.current = next;
+      if (!storageWriteBlockedRef.current && isIdbHydratedRef.current) {
+        void persistStateToIdb(next);
+      }
+      return next;
+    });
+  };
+
+  const handleAddFlowRun = (payload: {
+    title: string;
+    target: FlowPipelineTarget;
+    status: FlowRunStatus;
+    artifactPathOrUrl?: string;
+    notes: string;
+  }) => {
+    const nowIso = new Date().toISOString();
+    const nowLabel = formatNow();
+    const record: FlowRunRecord = {
+      id: `fr_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      timestamp: nowLabel,
+      isoDate: getTodayIso(),
+      target: payload.target,
+      title: payload.title,
+      status: payload.status,
+      artifactPathOrUrl: payload.artifactPathOrUrl,
+      notes: payload.notes,
+    };
+    setState((prev) => {
+      const currFlow: FlowStudioState = prev.flowStudio ?? { customPrompts: [], runs: [] };
+      const next: PlayerState = {
+        ...prev,
+        flowStudio: {
+          ...currFlow,
+          runs: [record, ...currFlow.runs].slice(0, 120),
+        },
+        eventLog: appendEventToLog(prev.eventLog, {
+          id: createEventId('ev_flow_run'),
+          timestamp: nowLabel,
+          isoDate: getTodayIso(),
+          recordedAt: nowIso,
+          title: `Flow · Зафиксирован результат: ${record.title}`,
+          detail: `${record.notes}${record.artifactPathOrUrl ? ` · ${record.artifactPathOrUrl}` : ''}`,
+          type: 'system',
+        }),
+        lastSavedAt: nowIso,
+      };
+      latestStateRef.current = next;
+      if (!storageWriteBlockedRef.current && isIdbHydratedRef.current) {
+        void persistStateToIdb(next);
+      }
+      return next;
+    });
+    if (typeof window !== 'undefined') {
+      spawnParticle(window.innerWidth / 2, 160, 'Flow · Записано', payload.title, 'gold');
+    }
+  };
+
+  const handleCycleFlowRunStatus = (runId: string) => {
+    const order: FlowRunStatus[] = ['draft', 'in_colab', 'accepted'];
+    const nowIso = new Date().toISOString();
+    setState((prev) => {
+      const currFlow: FlowStudioState = prev.flowStudio ?? { customPrompts: [], runs: [] };
+      const next: PlayerState = {
+        ...prev,
+        flowStudio: {
+          ...currFlow,
+          runs: currFlow.runs.map((r) => {
+            if (r.id !== runId) return r;
+            const nextStatus = order[(order.indexOf(r.status) + 1) % order.length];
+            return { ...r, status: nextStatus };
+          }),
+        },
+        lastSavedAt: nowIso,
+      };
+      latestStateRef.current = next;
+      if (!storageWriteBlockedRef.current && isIdbHydratedRef.current) {
+        void persistStateToIdb(next);
+      }
+      return next;
+    });
+  };
+
+  const handleDeleteFlowRun = (runId: string) => {
+    const nowIso = new Date().toISOString();
+    setState((prev) => {
+      const currFlow: FlowStudioState = prev.flowStudio ?? { customPrompts: [], runs: [] };
+      const next: PlayerState = {
+        ...prev,
+        flowStudio: {
+          ...currFlow,
+          runs: currFlow.runs.filter((r) => r.id !== runId),
+        },
+        lastSavedAt: nowIso,
+      };
+      latestStateRef.current = next;
+      if (!storageWriteBlockedRef.current && isIdbHydratedRef.current) {
+        void persistStateToIdb(next);
+      }
+      return next;
+    });
+  };
+
+  const handleSetLivePortraitVideoPath = (path: string) => {
+    const nowIso = new Date().toISOString();
+    setState((prev) => {
+      const currFlow: FlowStudioState = prev.flowStudio ?? { customPrompts: [], runs: [] };
+      const next: PlayerState = {
+        ...prev,
+        flowStudio: {
+          ...currFlow,
+          livePortraitVideoPath: path || undefined,
+        },
+        lastSavedAt: nowIso,
+      };
+      latestStateRef.current = next;
+      if (!storageWriteBlockedRef.current && isIdbHydratedRef.current) {
+        void persistStateToIdb(next);
+      }
+      return next;
+    });
+    if (typeof window !== 'undefined') {
+      spawnParticle(
+        window.innerWidth / 2,
+        160,
+        path ? 'LivePortrait подключён' : 'Включён живой 2D-арт',
+        path || 'hero-stage-emerald.webp',
+        'emerald'
+      );
+    }
+  };
+
   const handleResetToPointA = () => {
     soundEngine.playClick();
     const fresh = createInitialState();
@@ -5555,6 +5768,18 @@ export default function App() {
               />
             )}
 
+            {drawerTab === 'flow_studio' && (
+              <FlowStudioTab
+                state={state}
+                onSaveFlowPrompt={handleSaveFlowPrompt}
+                onDeleteFlowPrompt={handleDeleteFlowPrompt}
+                onAddFlowRun={handleAddFlowRun}
+                onCycleFlowRunStatus={handleCycleFlowRunStatus}
+                onDeleteFlowRun={handleDeleteFlowRun}
+                onSetLivePortraitVideoPath={handleSetLivePortraitVideoPath}
+              />
+            )}
+
             {drawerTab === 'avatar_3d' && (
               <Suspense
                 fallback={
@@ -5568,6 +5793,7 @@ export default function App() {
                   onUpdateAvatar3DSettings={handleUpdateAvatar3DSettings}
                   onUpdateBodyMetrics={handleUpdateBodyMetrics}
                   onToggleGoalPreview={handleToggleGoalPreview}
+                  onOpenFlowStudio={() => handleOpenDrawer('chronicle', 'flow_studio')}
                 />
               </Suspense>
             )}

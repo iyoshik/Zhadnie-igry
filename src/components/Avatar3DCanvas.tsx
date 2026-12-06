@@ -33,6 +33,8 @@ interface Avatar3DCanvasProps {
   activeAnimation?: string | null;
   className?: string;
   onStatusChange?: (status: Avatar3DLoadStatus) => void;
+  onFallbackTo2D?: () => void;
+  onOpenFlowStudio?: () => void;
 }
 
 interface BoundMorphTarget {
@@ -304,6 +306,8 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
   activeAnimation = null,
   className,
   onStatusChange,
+  onFallbackTo2D,
+  onOpenFlowStudio,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [webglError, setWebglError] = useState<string | null>(null);
@@ -885,7 +889,7 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
 
           if (looksLikeHtml || !isGlbMagic) {
             reportLoadError(
-              `По пути «${modelUrl.trim()}» получен некорректный файл вместо бинарного .glb. Нажмите «Повторить» или выберите yoshik_avatar.glb с устройства.`
+              `По пути «${modelUrl.trim()}» нет валидного бинарного .glb (сигнатура glTF отсутствует). Выберите yoshik_avatar.glb с устройства, пересоберите его на GPU в Colab (TRELLIS.2) или используйте живой 2D-Хаб.`
             );
             return;
           }
@@ -909,7 +913,7 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
           header[3] === 0x46;
         if (!hasGlbHeader) {
           reportLoadError(
-            `Файл «${modelLabel}» не является бинарным .glb (неверный заголовок glTF).`
+            `Файл «${modelLabel}» не является бинарным .glb (неверный заголовок glTF). Загрузите корректный .glb, сгенерируйте модель в Colab (TRELLIS.2) или вернитесь в живой 2D-режим.`
           );
           return;
         }
@@ -978,18 +982,38 @@ export const Avatar3DCanvas: React.FC<Avatar3DCanvasProps> = ({
       )}
 
       {loadError && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#081711]/92 backdrop-blur-sm p-5 text-center gap-3">
-          <div className="text-sm font-display font-bold text-rose-300">
-            Не удалось загрузить 3D-аватар
+        <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#081711]/94 backdrop-blur-sm p-5 text-center gap-3">
+          <div className="text-base font-display font-bold text-[#E6B566]">
+            3D-модель недоступна — живой 2D-Хаб работает из коробки
           </div>
-          <p className="text-xs text-[#CFE2D7] max-w-sm leading-relaxed">{loadError}</p>
-          <button
-            type="button"
-            onClick={() => setRetryNonce((n) => n + 1)}
-            className="btn-3d-gold min-h-[38px] px-4 rounded-lg text-xs font-bold"
-          >
-            Повторить загрузку
-          </button>
+          <p className="text-xs text-[#CFE2D7] max-w-md leading-relaxed">{loadError}</p>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              onClick={() => setRetryNonce((n) => n + 1)}
+              className="btn-3d-gold min-h-[38px] px-4 rounded-lg text-xs font-bold"
+            >
+              Повторить загрузку
+            </button>
+            {onFallbackTo2D && (
+              <button
+                type="button"
+                onClick={onFallbackTo2D}
+                className="btn-3d-surface min-h-[38px] px-3.5 rounded-lg text-xs font-semibold text-[#E6B566]"
+              >
+                Вернуться в живой 2D-Хаб
+              </button>
+            )}
+            {onOpenFlowStudio && (
+              <button
+                type="button"
+                onClick={onOpenFlowStudio}
+                className="btn-3d-surface min-h-[38px] px-3.5 rounded-lg text-xs font-semibold text-[#34D399]"
+              >
+                Colab · TRELLIS.2 / Flow →
+              </button>
+            )}
+          </div>
         </div>
       )}
     </div>

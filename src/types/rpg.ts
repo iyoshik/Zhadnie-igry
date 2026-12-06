@@ -28,6 +28,7 @@ export type TabId =
   | 'finance'
   | 'goals_lore'
   | 'ai_hq'
+  | 'flow_studio'
   | 'avatar_3d';
 
 export type AiAdvisorRole = 'scenarist' | 'copywriter' | 'assistant' | 'researcher';
@@ -508,6 +509,37 @@ export interface Avatar3DSettings {
   updatedAt?: string;
 }
 
+export type FlowPipelineTarget = 'liveportrait_2d' | 'trellis2_3d' | 'stitch_ui' | 'flow_scene';
+export type FlowRunStatus = 'draft' | 'in_colab' | 'accepted';
+
+export interface FlowPromptTemplate {
+  id: string;
+  title: string;
+  target: FlowPipelineTarget;
+  prompt: string;
+  negativePrompt?: string;
+  referenceNote?: string;
+  updatedAt: string;
+  isCustom?: boolean;
+}
+
+export interface FlowRunRecord {
+  id: string;
+  timestamp: string;
+  isoDate: string;
+  target: FlowPipelineTarget;
+  title: string;
+  status: FlowRunStatus;
+  artifactPathOrUrl?: string;
+  notes: string;
+}
+
+export interface FlowStudioState {
+  customPrompts: FlowPromptTemplate[];
+  runs: FlowRunRecord[];
+  livePortraitVideoPath?: string;
+}
+
 export interface PlayerState {
   version: number;
   owner: {
@@ -616,6 +648,7 @@ export interface PlayerState {
   deferredItems?: DeferredTaskItem[];
   mediaPermissions?: MediaPermissionsState;
   aiHqFavorites?: AiHqFavoriteItem[];
+  flowStudio?: FlowStudioState;
   avatar3d?: Avatar3DSettings;
   schemaVersion?: number;
   quarantine?: QuarantineRecord[];

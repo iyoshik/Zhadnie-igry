@@ -301,6 +301,40 @@
   will-change: transform, opacity;
 }
 
+@keyframes heroBeamSway {
+  0%, 100% {
+    opacity: 0.72;
+    transform: translateX(0px);
+  }
+  50% {
+    opacity: 1;
+    transform: translateX(14px);
+  }
+}
+
+.hero-beam-sway {
+  animation: heroBeamSway 9.5s ease-in-out infinite;
+}
+
+.hero-beam-sway-alt {
+  animation: heroBeamSway 11.2s ease-in-out infinite reverse;
+}
+
+@keyframes heroEyeGlint {
+  0%, 100% {
+    opacity: 0.35;
+    transform: scale(0.9);
+  }
+  50% {
+    opacity: 0.9;
+    transform: scale(1.25);
+  }
+}
+
+.hero-eye-glint {
+  animation: heroEyeGlint 4.8s ease-in-out infinite;
+}
+
 @keyframes vitalFlashGlow {
   0% {
     box-shadow: 0 0 0 0 rgba(230, 181, 102, 0.75);
@@ -429,6 +463,9 @@ input[type="range"].deco-slider::-moz-range-thumb {
   .animate-xp-float,
   .stitch-surface-enter,
   .hero-golden-mote,
+  .hero-beam-sway,
+  .hero-beam-sway-alt,
+  .hero-eye-glint,
   .vital-flash-gold,
   .skill-node-pulse,
   .skill-edge-flow {

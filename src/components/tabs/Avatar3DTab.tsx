@@ -53,6 +53,7 @@ interface Avatar3DTabProps {
   onUpdateAvatar3DSettings: (patch: Partial<Avatar3DSettings>) => void;
   onUpdateBodyMetrics: (metrics: { weightKg?: number; bodyFatPct?: number }) => void;
   onToggleGoalPreview: () => void;
+  onOpenFlowStudio?: () => void;
 }
 
 const MUSCLE_KEYS: readonly Avatar3DMorphKey[] = [
@@ -122,6 +123,7 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
   onUpdateAvatar3DSettings,
   onUpdateBodyMetrics,
   onToggleGoalPreview,
+  onOpenFlowStudio,
 }) => {
   const settings = useMemo(() => normalizeAvatar3DSettings(state.avatar3d), [state.avatar3d]);
 
@@ -639,6 +641,18 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
             <HardDrive className="w-3 h-3 text-[#C88A3B]" />
             <span>/models/yoshik_avatar.glb</span>
           </button>
+
+          {onOpenFlowStudio && (
+            <button
+              type="button"
+              onClick={onOpenFlowStudio}
+              className="min-h-[36px] px-2.5 rounded-lg bg-[#143528] border border-[#34D399]/55 hover:border-[#34D399] text-[11px] font-semibold text-[#34D399] flex items-center gap-1"
+              title="Открыть вкладку Flow для пересборки .glb через TRELLIS.2 или 2D LivePortrait в Colab"
+            >
+              <Sparkles className="w-3 h-3" />
+              <span>Colab · TRELLIS.2 / Flow</span>
+            </button>
+          )}
         </div>
 
         {/* Custom asset path input */}
@@ -774,6 +788,7 @@ export const Avatar3DTab: React.FC<Avatar3DTabProps> = ({
               resetCameraSignal={resetCameraSignal}
               activeAnimation={currentActiveAnimation}
               onStatusChange={handleStatusChange}
+              onOpenFlowStudio={onOpenFlowStudio}
             />
 
             {/* Top-left lightweight overlay badge */}
