@@ -12,6 +12,10 @@ export interface HudImpulseEvent {
 interface EmeraldHeroStageProps {
   heroArtWebp: string;
   heroArtJpg: string;
+  heroBlinkWebp: string;
+  heroBlinkJpg: string;
+  roomBackdropWebp: string;
+  roomBackdropJpg: string;
   livePortraitVideoUrl?: string | null;
   level: number;
   sleepHours: number;
@@ -66,6 +70,10 @@ const ROOM_SPARKS: DustMote[] = [
 export const EmeraldHeroStage: React.FC<EmeraldHeroStageProps> = ({
   heroArtWebp,
   heroArtJpg,
+  heroBlinkWebp,
+  heroBlinkJpg,
+  roomBackdropWebp,
+  roomBackdropJpg,
   livePortraitVideoUrl,
   level,
   sleepHours,
@@ -89,7 +97,7 @@ export const EmeraldHeroStage: React.FC<EmeraldHeroStageProps> = ({
     setVideoFailed(false);
   }, [livePortraitVideoUrl]);
 
-  // Natural organic periodic blink cadence (heavier/slower when sleep-deprived)
+  // Authentic organic blink cadence with occasional natural double-blink (heavier when sleep-deprived)
   useEffect(() => {
     if (prefersReducedMotion) return;
     let blinkTimer: number | null = null;
@@ -98,8 +106,8 @@ export const EmeraldHeroStage: React.FC<EmeraldHeroStageProps> = ({
 
     const scheduleNextBlink = () => {
       if (disposed) return;
-      const baseGap = isSleepDeprived ? 3000 : 4300;
-      const jitter = Math.round(Math.random() * 2100);
+      const baseGap = isSleepDeprived ? 2900 : 4100;
+      const jitter = Math.round(Math.random() * 2300);
       blinkTimer = window.setTimeout(() => {
         if (disposed) return;
         setIsBlinking(true);
@@ -107,7 +115,7 @@ export const EmeraldHeroStage: React.FC<EmeraldHeroStageProps> = ({
           if (disposed) return;
           setIsBlinking(false);
           scheduleNextBlink();
-        }, isSleepDeprived ? 225 : 145);
+        }, isSleepDeprived ? 240 : 165);
       }, baseGap + jitter);
     };
 
@@ -123,8 +131,8 @@ export const EmeraldHeroStage: React.FC<EmeraldHeroStageProps> = ({
   const auraConfig = useMemo(() => {
     if (isRelapseLock) {
       return {
-        primary: 'rgba(184, 90, 30, 0.38)',
-        secondary: 'rgba(239, 68, 68, 0.24)',
+        primary: 'rgba(184, 90, 30, 0.36)',
+        secondary: 'rgba(239, 68, 68, 0.22)',
         sconce: '#EF4444',
         rim: 'rgba(239, 68, 68, 0.44)',
         breathDuration: 5.6,
@@ -134,7 +142,7 @@ export const EmeraldHeroStage: React.FC<EmeraldHeroStageProps> = ({
     }
     if (isSleepDeprived) {
       return {
-        primary: 'rgba(200, 138, 59, 0.25)',
+        primary: 'rgba(200, 138, 59, 0.24)',
         secondary: 'rgba(14, 41, 30, 0.56)',
         sconce: '#C88A3B',
         rim: 'rgba(251, 191, 36, 0.32)',
@@ -145,8 +153,8 @@ export const EmeraldHeroStage: React.FC<EmeraldHeroStageProps> = ({
     }
     if (isBlackout) {
       return {
-        primary: 'rgba(184, 90, 30, 0.38)',
-        secondary: 'rgba(230, 181, 102, 0.25)',
+        primary: 'rgba(184, 90, 30, 0.36)',
+        secondary: 'rgba(230, 181, 102, 0.24)',
         sconce: '#B85A1E',
         rim: 'rgba(230, 181, 102, 0.46)',
         breathDuration: 4.5,
@@ -156,13 +164,13 @@ export const EmeraldHeroStage: React.FC<EmeraldHeroStageProps> = ({
     }
     const levelBoost = Math.min(0.18, Math.max(0, (level - 1) * 0.03) + buffCount * 0.025);
     return {
-      primary: `rgba(230, 181, 102, ${(0.3 + levelBoost).toFixed(2)})`,
-      secondary: `rgba(52, 211, 153, ${(0.16 + Math.min(0.14, buffCount * 0.04)).toFixed(2)})`,
+      primary: `rgba(230, 181, 102, ${(0.28 + levelBoost).toFixed(2)})`,
+      secondary: `rgba(52, 211, 153, ${(0.15 + Math.min(0.14, buffCount * 0.04)).toFixed(2)})`,
       sconce: '#E6B566',
       rim: 'rgba(230, 181, 102, 0.52)',
       breathDuration: buffCount > 0 ? 3.7 : 4.3,
       brightness: 1.0 + Math.min(0.08, buffCount * 0.02),
-      saturate: 1.05 + Math.min(0.1, buffCount * 0.03),
+      saturate: 1.04 + Math.min(0.1, buffCount * 0.03),
     };
   }, [isRelapseLock, isSleepDeprived, isBlackout, level, buffCount]);
 
@@ -178,7 +186,7 @@ export const EmeraldHeroStage: React.FC<EmeraldHeroStageProps> = ({
     setTapPulseCount((c) => c + 1);
     if (!prefersReducedMotion) {
       setIsBlinking(true);
-      window.setTimeout(() => setIsBlinking(false), 150);
+      window.setTimeout(() => setIsBlinking(false), 170);
     }
     onHeroTap?.();
   };
@@ -227,19 +235,34 @@ export const EmeraldHeroStage: React.FC<EmeraldHeroStageProps> = ({
       className="absolute inset-0 z-0 w-full h-full overflow-hidden bg-[#081711]"
       aria-hidden="false"
     >
-      {/* PLANE 0: 100% FULL-BLEED COLOR-MATCHED AMBIENT VAULT DEPTH */}
-      <picture className="pointer-events-none absolute inset-0 w-full h-full overflow-hidden">
-        <source srcSet={heroArtWebp} type="image/webp" />
-        <img
-          src={heroArtJpg}
-          alt=""
-          aria-hidden="true"
-          className="w-full h-full object-cover object-center scale-115 blur-2xl opacity-55 brightness-[0.62] saturate-[1.22] select-none"
-          decoding="async"
-        />
-      </picture>
+      {/* PLANE 0: TRUE PAINTERLY 16:9 3D ARCHITECTURAL EMERALD-BRONZE SANCTUARY ROOM (ZERO FLAT GREEN WALLS) */}
+      <motion.div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 w-full h-full overflow-hidden"
+        animate={
+          prefersReducedMotion
+            ? undefined
+            : {
+                scale: [1.0, 1.024, 1.0],
+              }
+        }
+        transition={{ duration: 15, repeat: Infinity, ease: 'easeInOut' }}
+      >
+        <picture className="w-full h-full block">
+          <source srcSet={roomBackdropWebp} type="image/webp" />
+          <img
+            src={roomBackdropJpg}
+            alt=""
+            aria-hidden="true"
+            data-painterly-room="true"
+            className="w-full h-full object-cover object-center brightness-[0.88] saturate-[1.06] select-none"
+            decoding="async"
+            fetchPriority="high"
+          />
+        </picture>
+      </motion.div>
 
-      {/* PLANE 1: DEEP 3-LAYER PERSPECTIVE EMERALD-BRONZE COMMAND ROOM (ZERO FLAT GREEN EDGES) */}
+      {/* PLANE 1: ANIMATED VOLUMETRIC LANTERN FLICKER, GOLDEN LIGHT SHAFTS & BRONZE FLOOR RUNE */}
       <svg
         viewBox="0 0 1440 900"
         preserveAspectRatio="xMidYMid slice"
@@ -247,165 +270,47 @@ export const EmeraldHeroStage: React.FC<EmeraldHeroStageProps> = ({
         aria-hidden="true"
       >
         <defs>
-          {/* Cathedral Room Atmospheric Gradient */}
-          <radialGradient id="roomSanctuaryGlow" cx="50%" cy="40%" r="65%">
-            <stop offset="0%" stopColor={auraConfig.primary} />
-            <stop offset="38%" stopColor="#143528" stopOpacity="0.86" />
-            <stop offset="74%" stopColor="#0B2017" stopOpacity="0.94" />
-            <stop offset="100%" stopColor="#06120D" stopOpacity="0.99" />
-          </radialGradient>
-
-          {/* Left & Right Wall Shading for 3D Depth */}
-          <linearGradient id="leftWallDepth" x1="0%" y1="50%" x2="100%" y2="50%">
-            <stop offset="0%" stopColor="#07150F" stopOpacity="0.92" />
-            <stop offset="55%" stopColor="#0E291E" stopOpacity="0.72" />
-            <stop offset="100%" stopColor="#143528" stopOpacity="0.15" />
-          </linearGradient>
-          <linearGradient id="rightWallDepth" x1="100%" y1="50%" x2="0%" y2="50%">
-            <stop offset="0%" stopColor="#07150F" stopOpacity="0.92" />
-            <stop offset="55%" stopColor="#0E291E" stopOpacity="0.72" />
-            <stop offset="100%" stopColor="#143528" stopOpacity="0.15" />
-          </linearGradient>
-
-          {/* Carved Fluted Column Shading */}
-          <linearGradient id="stonePillarShade" x1="0%" y1="0%" x2="100%" y2="0%">
-            <stop offset="0%" stopColor="#07140F" />
-            <stop offset="32%" stopColor="#143528" />
-            <stop offset="68%" stopColor="#0E291E" />
-            <stop offset="100%" stopColor="#06110C" />
-          </linearGradient>
-
-          {/* Antique Bronze Trim */}
-          <linearGradient id="bronzeArchMetal" x1="0%" y1="0%" x2="0%" y2="100%">
-            <stop offset="0%" stopColor="#E6B566" stopOpacity="0.72" />
-            <stop offset="48%" stopColor="#C88A3B" stopOpacity="0.46" />
-            <stop offset="100%" stopColor="#5C4018" stopOpacity="0.22" />
-          </linearGradient>
-
-          {/* Warm Wall Sconce Candle/Lantern Glow */}
           <radialGradient id="sconceWarmGlow" cx="50%" cy="50%" r="50%">
-            <stop offset="0%" stopColor={auraConfig.sconce} stopOpacity="0.58" />
-            <stop offset="40%" stopColor="#B85A1E" stopOpacity="0.22" />
+            <stop offset="0%" stopColor={auraConfig.sconce} stopOpacity="0.46" />
+            <stop offset="44%" stopColor="#B85A1E" stopOpacity="0.18" />
             <stop offset="100%" stopColor="#081711" stopOpacity="0" />
           </radialGradient>
-
-          {/* Clerestory Volumetric Light Shafts */}
           <linearGradient id="roomShaftLeft" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stopColor="#E6B566" stopOpacity="0.24" />
-            <stop offset="52%" stopColor="#C88A3B" stopOpacity="0.06" />
+            <stop offset="0%" stopColor="#E6B566" stopOpacity="0.2" />
+            <stop offset="52%" stopColor="#C88A3B" stopOpacity="0.05" />
             <stop offset="100%" stopColor="#081711" stopOpacity="0" />
           </linearGradient>
           <linearGradient id="roomShaftRight" x1="100%" y1="0%" x2="0%" y2="100%">
-            <stop offset="0%" stopColor="#34D399" stopOpacity="0.14" />
-            <stop offset="52%" stopColor="#E6B566" stopOpacity="0.09" />
+            <stop offset="0%" stopColor="#34D399" stopOpacity="0.11" />
+            <stop offset="52%" stopColor="#E6B566" stopOpacity="0.07" />
             <stop offset="100%" stopColor="#081711" stopOpacity="0" />
-          </linearGradient>
-
-          {/* Polished Malachite Stone Floor */}
-          <linearGradient id="roomMarbleFloor" x1="50%" y1="0%" x2="50%" y2="100%">
-            <stop offset="0%" stopColor="#143528" stopOpacity="0.32" />
-            <stop offset="45%" stopColor="#0C2219" stopOpacity="0.82" />
-            <stop offset="100%" stopColor="#06120D" stopOpacity="0.98" />
           </linearGradient>
         </defs>
 
-        {/* Base Vault Sanctuary Backdrop */}
-        <rect width="1440" height="900" fill="url(#roomSanctuaryGlow)" />
-
-        {/* Perspective Recessed Side Walls (Left & Right 3D Room Geometry) */}
-        <polygon points="0,0 410,130 410,700 0,880" fill="url(#leftWallDepth)" />
-        <polygon points="1440,0 1030,130 1030,700 1440,880" fill="url(#rightWallDepth)" />
-
-        {/* Distant Recessed Back Wall Alcoves & Clerestory Art-Deco Windows */}
-        <g fill="none" stroke="url(#bronzeArchMetal)">
-          {/* Recessed Left Alcove Window */}
-          <path d="M 95 660 L 95 275 Q 175 140 255 275 L 255 660" fill="#0B2017" fillOpacity="0.55" strokeWidth="2.4" />
-          <path d="M 118 640 L 118 292 Q 175 182 232 292 L 232 640" strokeWidth="1.1" strokeOpacity="0.5" />
-          <line x1="175" y1="190" x2="175" y2="640" strokeWidth="1" strokeOpacity="0.3" />
-          {/* Recessed Right Alcove Window */}
-          <path d="M 1185 660 L 1185 275 Q 1265 140 1345 275 L 1345 660" fill="#0B2017" fillOpacity="0.55" strokeWidth="2.4" />
-          <path d="M 1208 640 L 1208 292 Q 1265 182 1322 292 L 1322 640" strokeWidth="1.1" strokeOpacity="0.5" />
-          <line x1="1265" y1="190" x2="1265" y2="640" strokeWidth="1" strokeOpacity="0.3" />
-
-          {/* Upper Art-Deco Ceiling Vault Ribs */}
-          <path d="M 0 110 Q 720 -95 1440 110" strokeWidth="3.2" strokeOpacity="0.55" />
-          <path d="M 190 215 Q 720 -45 1250 215" strokeWidth="2.6" strokeOpacity="0.6" />
-          <path d="M 380 210 Q 720 10 1060 210" strokeWidth="3.4" strokeOpacity="0.72" />
-          <path d="M 435 235 Q 720 55 1005 235" strokeWidth="1.5" strokeOpacity="0.45" />
-          {/* Radial Keystone Filigree Lines */}
-          <line x1="720" y1="0" x2="420" y2="210" strokeWidth="1" strokeOpacity="0.22" />
-          <line x1="720" y1="0" x2="1020" y2="210" strokeWidth="1" strokeOpacity="0.22" />
-        </g>
-
-        {/* MIDGROUND CARVED ARCHITECTURAL PILLARS (LEFT & RIGHT FLANKS) */}
-        <g>
-          {/* Far Left Pillar */}
-          <rect x="0" y="0" width="64" height="860" fill="url(#stonePillarShade)" />
-          <line x1="64" y1="0" x2="64" y2="860" stroke="#C88A3B" strokeOpacity="0.48" strokeWidth="2" />
-          {/* Mid Left Pillar */}
-          <rect x="285" y="105" width="76" height="635" fill="url(#stonePillarShade)" />
-          <rect x="275" y="100" width="96" height="22" rx="2" fill="#143528" stroke="#C88A3B" strokeOpacity="0.65" strokeWidth="1.6" />
-          <rect x="275" y="725" width="96" height="26" rx="2" fill="#0E291E" stroke="#C88A3B" strokeOpacity="0.5" strokeWidth="1.4" />
-          <line x1="305" y1="126" x2="305" y2="720" stroke="#E6B566" strokeOpacity="0.16" strokeWidth="1.2" />
-          <line x1="341" y1="126" x2="341" y2="720" stroke="#E6B566" strokeOpacity="0.16" strokeWidth="1.2" />
-
-          {/* Mid Right Pillar */}
-          <rect x="1079" y="105" width="76" height="635" fill="url(#stonePillarShade)" />
-          <rect x="1069" y="100" width="96" height="22" rx="2" fill="#143528" stroke="#C88A3B" strokeOpacity="0.65" strokeWidth="1.6" />
-          <rect x="1069" y="725" width="96" height="26" rx="2" fill="#0E291E" stroke="#C88A3B" strokeOpacity="0.5" strokeWidth="1.4" />
-          <line x1="1099" y1="126" x2="1099" y2="720" stroke="#E6B566" strokeOpacity="0.16" strokeWidth="1.2" />
-          <line x1="1135" y1="126" x2="1135" y2="720" stroke="#E6B566" strokeOpacity="0.16" strokeWidth="1.2" />
-
-          {/* Far Right Pillar */}
-          <rect x="1376" y="0" width="64" height="860" fill="url(#stonePillarShade)" />
-          <line x1="1376" y1="0" x2="1376" y2="860" stroke="#C88A3B" strokeOpacity="0.48" strokeWidth="2" />
-        </g>
-
-        {/* WARM ART-DECO BRONZE WALL SCONCES WITH FLICKERING AMBIENT GLOW */}
+        {/* Warm flickering ambient glows aligned to the painted wall lanterns on left & right */}
         <g className={prefersReducedMotion ? undefined : 'room-sconce-flicker'}>
-          <circle cx="323" cy="365" r="145" fill="url(#sconceWarmGlow)" />
-          <circle cx="1117" cy="365" r="145" fill="url(#sconceWarmGlow)" />
-          <circle cx="175" cy="395" r="95" fill="url(#sconceWarmGlow)" opacity="0.65" />
-          <circle cx="1265" cy="395" r="95" fill="url(#sconceWarmGlow)" opacity="0.65" />
-        </g>
-        {/* Sconce Bronze Fixtures */}
-        <g fill="#E6B566" stroke="#C88A3B" strokeWidth="1.5">
-          <polygon points="315,350 331,350 326,382 320,382" fill="#FBBF24" fillOpacity="0.88" />
-          <rect x="313" y="382" width="20" height="5" rx="1" fill="#C88A3B" />
-          <polygon points="1109,350 1125,350 1120,382 1114,382" fill="#FBBF24" fillOpacity="0.88" />
-          <rect x="1107" y="382" width="20" height="5" rx="1" fill="#C88A3B" />
+          <circle cx="88" cy="415" r="140" fill="url(#sconceWarmGlow)" />
+          <circle cx="242" cy="455" r="105" fill="url(#sconceWarmGlow)" opacity="0.72" />
+          <circle cx="1352" cy="415" r="140" fill="url(#sconceWarmGlow)" />
+          <circle cx="1198" cy="455" r="105" fill="url(#sconceWarmGlow)" opacity="0.72" />
         </g>
 
-        {/* VOLUMETRIC DIAGONAL LIGHT SHAFTS */}
+        {/* Gently breathing diagonal shafts of warm cathedral light */}
         <polygon
-          points="20,0 440,0 960,900 220,900"
+          points="160,0 510,0 1010,900 320,900"
           fill="url(#roomShaftLeft)"
           className={prefersReducedMotion ? undefined : 'hero-beam-sway'}
         />
         <polygon
-          points="1420,0 1000,0 480,900 1220,900"
+          points="1280,0 930,0 430,900 1120,900"
           fill="url(#roomShaftRight)"
           className={prefersReducedMotion ? undefined : 'hero-beam-sway-alt'}
         />
 
-        {/* FOREGROUND POLISHED EMERALD STONE FLOOR + PERSPECTIVE TILES + BRONZE RUNE CIRCLE */}
-        <polygon points="0,700 1440,700 1440,900 0,900" fill="url(#roomMarbleFloor)" />
-        <g stroke="#C88A3B" strokeOpacity="0.22" strokeWidth="1.15">
-          <line x1="0" y1="700" x2="1440" y2="700" strokeOpacity="0.32" />
-          <line x1="0" y1="748" x2="1440" y2="748" />
-          <line x1="0" y1="812" x2="1440" y2="812" />
-          <line x1="720" y1="700" x2="720" y2="900" />
-          <line x1="560" y1="700" x2="310" y2="900" />
-          <line x1="880" y1="700" x2="1130" y2="900" />
-          <line x1="395" y1="700" x2="30" y2="900" />
-          <line x1="1045" y1="700" x2="1410" y2="900" />
-        </g>
-
         {/* Subtle Bronze Floor Medallion Ring Under Character Boots */}
-        <g opacity="0.55">
-          <ellipse cx="720" cy="792" rx="235" ry="34" fill="none" stroke="#E6B566" strokeWidth="1.8" strokeOpacity="0.55" />
-          <ellipse cx="720" cy="792" rx="185" ry="24" fill="none" stroke="#C88A3B" strokeWidth="1.1" strokeDasharray="8 6" strokeOpacity="0.65" />
-          <ellipse cx="720" cy="794" rx="140" ry="18" fill="#06110C" fillOpacity="0.62" />
+        <g opacity="0.52">
+          <ellipse cx="720" cy="792" rx="225" ry="32" fill="none" stroke="#E6B566" strokeWidth="1.6" strokeOpacity="0.5" />
+          <ellipse cx="720" cy="792" rx="175" ry="22" fill="none" stroke="#C88A3B" strokeWidth="1" strokeDasharray="8 6" strokeOpacity="0.6" />
         </g>
       </svg>
 
@@ -419,7 +324,7 @@ export const EmeraldHeroStage: React.FC<EmeraldHeroStageProps> = ({
       {/* PLANE 2: DYNAMIC STATE-REACTIVE HERO AURA & ACTION IMPULSE SHOCKWAVE */}
       <motion.div
         aria-hidden="true"
-        className="pointer-events-none absolute left-1/2 top-[46%] -translate-x-1/2 -translate-y-1/2 w-[94vw] max-w-[700px] aspect-square rounded-full"
+        className="pointer-events-none absolute left-1/2 top-[46%] -translate-x-1/2 -translate-y-1/2 w-[94vw] max-w-[680px] aspect-square rounded-full"
         style={{
           background: `radial-gradient(circle, ${auraConfig.primary} 0%, ${auraConfig.secondary} 44%, transparent 72%)`,
           filter: 'blur(28px)',
@@ -429,7 +334,7 @@ export const EmeraldHeroStage: React.FC<EmeraldHeroStageProps> = ({
             ? undefined
             : {
                 scale: [0.96, 1.07, 0.96],
-                opacity: [0.75, 1, 0.75],
+                opacity: [0.74, 1, 0.74],
               }
         }
         transition={{
@@ -454,7 +359,7 @@ export const EmeraldHeroStage: React.FC<EmeraldHeroStageProps> = ({
         />
       )}
 
-      {/* PLANE 3: LIVING 2D HERO CHARACTER (CHEST BREATHING, STANCE SWAY, BLINK, GAZE, TAP REACTION) */}
+      {/* PLANE 3: LIVING 2D HERO CHARACTER (BREATHING, STANCE SWAY, TRUE PIXEL-LOCKED PAINTERLY BLINK, TAP REACTION) */}
       <div className="absolute inset-0 flex items-center justify-center overflow-hidden">
         <motion.div
           role="button"
@@ -491,7 +396,6 @@ export const EmeraldHeroStage: React.FC<EmeraldHeroStageProps> = ({
             rotate: { duration: auraConfig.breathDuration * 2.2, repeat: Infinity, ease: 'easeInOut' },
           }}
         >
-          {/* Proportional 9:16 Stage Wrapper — unobstructed headroom on 375x667 AND 1280x720 */}
           <div className="relative h-full w-full sm:w-auto sm:h-full sm:pt-[108px] sm:pb-[82px] flex items-center justify-center">
             <div className="relative h-full w-full sm:h-full sm:w-auto sm:aspect-[9/16] flex items-center justify-center">
               {canRenderVideo ? (
@@ -506,45 +410,50 @@ export const EmeraldHeroStage: React.FC<EmeraldHeroStageProps> = ({
                   className="hero-stage-feather h-full w-full object-cover object-top translate-y-[12%] scale-[1.03] sm:translate-y-0 sm:scale-[1.08] sm:object-contain sm:object-center select-none pointer-events-none"
                 />
               ) : (
-                <picture className="h-full w-full flex items-center justify-center">
-                  <source srcSet={heroArtWebp} type="image/webp" />
-                  <img
-                    src={heroArtJpg}
-                    alt="Ян Драгинский — персонаж Усатый ЖИФ в тёмно-оливковой куртке с татуировкой на правом предплечье в объёмной изумрудно-бронзовой комнате"
-                    className="hero-stage-feather h-full w-full object-cover object-top translate-y-[12%] scale-[1.03] sm:translate-y-0 sm:scale-[1.08] sm:object-contain sm:object-center select-none pointer-events-none"
-                    decoding="async"
-                    fetchPriority="high"
-                  />
-                </picture>
+                <>
+                  {/* Open-Eyes Primary Hero Frame */}
+                  <picture className="h-full w-full flex items-center justify-center">
+                    <source srcSet={heroArtWebp} type="image/webp" />
+                    <img
+                      src={heroArtJpg}
+                      alt="Ян Драгинский — персонаж Усатый ЖИФ в тёмно-оливковой куртке с татуировкой на правом предплечье в объёмной изумрудно-бронзовой комнате"
+                      className="hero-stage-feather h-full w-full object-cover object-top translate-y-[12%] scale-[1.03] sm:translate-y-0 sm:scale-[1.08] sm:object-contain sm:object-center select-none pointer-events-none"
+                      decoding="async"
+                      fetchPriority="high"
+                    />
+                  </picture>
+
+                  {/* Pixel-Locked True Painterly Eye-Blink Frame (768x1376 exact match, zero shift!) */}
+                  {!prefersReducedMotion && (
+                    <picture
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0 h-full w-full flex items-center justify-center transition-opacity duration-75 ease-in-out"
+                      style={{ opacity: isBlinking ? 1 : 0 }}
+                    >
+                      <source srcSet={heroBlinkWebp} type="image/webp" />
+                      <img
+                        src={heroBlinkJpg}
+                        alt=""
+                        aria-hidden="true"
+                        data-hero-blink-frame="true"
+                        className="hero-stage-feather h-full w-full object-cover object-top translate-y-[12%] scale-[1.03] sm:translate-y-0 sm:scale-[1.08] sm:object-contain sm:object-center select-none pointer-events-none"
+                        decoding="async"
+                      />
+                    </picture>
+                  )}
+                </>
               )}
 
-              {/* Subtle Organic Eye Blink, Gaze Catchlight & Shoulder Rim Sheen */}
+              {/* Subtle Gaze Catchlight & Tap / Action Rim-Light Sweep */}
               {!canRenderVideo && !prefersReducedMotion && (
                 <div
                   aria-hidden="true"
                   className="pointer-events-none absolute inset-0 translate-y-[12%] scale-[1.03] sm:translate-y-0 sm:scale-[1.08]"
                 >
-                  <div
-                    className="absolute left-[46.1%] top-[18.2%] w-[2.9%] h-[1.15%] rounded-full bg-[#1C140E]/82 transition-transform duration-100 origin-top"
-                    style={{
-                      transform: isBlinking ? 'scaleY(1.06)' : 'scaleY(0)',
-                      opacity: isBlinking ? 0.92 : 0,
-                      filter: 'blur(0.6px)',
-                    }}
-                  />
-                  <div
-                    className="absolute left-[50.7%] top-[18.2%] w-[2.9%] h-[1.15%] rounded-full bg-[#1C140E]/82 transition-transform duration-100 origin-top"
-                    style={{
-                      transform: isBlinking ? 'scaleY(1.06)' : 'scaleY(0)',
-                      opacity: isBlinking ? 0.92 : 0,
-                      filter: 'blur(0.6px)',
-                    }}
-                  />
-
                   {!isSleepDeprived && !isBlinking && (
                     <>
-                      <span className="hero-eye-glint absolute left-[47.2%] top-[18.55%] w-[2px] h-[2px] rounded-full bg-[#FFF7E0]/88" />
-                      <span className="hero-eye-glint absolute left-[51.8%] top-[18.55%] w-[2px] h-[2px] rounded-full bg-[#FFF7E0]/88" />
+                      <span className="hero-eye-glint absolute left-[47.2%] top-[18.55%] w-[2px] h-[2px] rounded-full bg-[#FFF7E0]/85" />
+                      <span className="hero-eye-glint absolute left-[51.8%] top-[18.55%] w-[2px] h-[2px] rounded-full bg-[#FFF7E0]/85" />
                     </>
                   )}
 
@@ -568,7 +477,7 @@ export const EmeraldHeroStage: React.FC<EmeraldHeroStageProps> = ({
         </motion.div>
       </div>
 
-      {/* PLANE 4: FOREGROUND FLOATING GOLDEN SPARKS (IN FRONT OF CHARACTER DEPTH) */}
+      {/* PLANE 4: FOREGROUND FLOATING GOLDEN SPARKS */}
       {!prefersReducedMotion && (
         <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
           {renderSparks('front')}

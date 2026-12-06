@@ -341,6 +341,10 @@ export const StitchHudShell: React.FC<StitchHudShellProps> = ({
 
   const heroArtWebp = resolvePublicAsset('hero-stage-emerald.webp');
   const heroArtJpg = resolvePublicAsset('hero-stage-emerald.jpg');
+  const heroBlinkWebp = resolvePublicAsset('hero-stage-emerald-blink.webp');
+  const heroBlinkJpg = resolvePublicAsset('hero-stage-emerald-blink.jpg');
+  const roomBackdropWebp = resolvePublicAsset('emerald-room-backdrop.webp');
+  const roomBackdropJpg = resolvePublicAsset('emerald-room-backdrop.jpg');
   const coinLogoSrc = resolvePublicAsset('logo-zhif-coin.png');
 
   const syncLabel = (() => {
@@ -399,6 +403,10 @@ export const StitchHudShell: React.FC<StitchHudShellProps> = ({
           <EmeraldHeroStage
             heroArtWebp={heroArtWebp}
             heroArtJpg={heroArtJpg}
+            heroBlinkWebp={heroBlinkWebp}
+            heroBlinkJpg={heroBlinkJpg}
+            roomBackdropWebp={roomBackdropWebp}
+            roomBackdropJpg={roomBackdropJpg}
             livePortraitVideoUrl={state.flowStudio?.livePortraitVideoPath?.trim() || null}
             level={levelInfo.level}
             sleepHours={state.owner.sleepHours}
