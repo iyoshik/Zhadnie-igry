@@ -428,12 +428,12 @@ export const StitchHudShell: React.FC<StitchHudShellProps> = ({
         soundEngine.playClick();
         onOpenDrawer('body', 'trainer_food');
       }}
-      className="hud-card-live w-full rounded-xl bg-[#0E291E]/86 backdrop-blur-sm border border-[#C88A3B] hud-bevel px-2.5 py-2 sm:px-4 sm:py-3 text-left min-w-0"
+      className="hud-card-live w-full rounded-xl bg-[#0E291E]/86 backdrop-blur-sm border border-[#C88A3B] hud-bevel px-2.5 py-1.5 sm:px-4 sm:py-3 text-left min-w-0"
     >
-      <div className="flex items-center justify-between gap-1.5 min-w-0">
+      <div className="flex items-center justify-between gap-1 min-w-0">
         <div className="flex items-center gap-1.5 min-w-0">
           <Dumbbell className="w-4 h-4 sm:w-5 sm:h-5 text-[#E6B566] shrink-0" />
-          <span className="font-display text-[15.5px] sm:text-lg font-bold text-[#F4EFE6] truncate leading-tight">
+          <span className="font-display text-[15px] sm:text-lg font-bold text-[#F4EFE6] truncate leading-tight">
             Состояние
           </span>
         </div>
@@ -446,8 +446,8 @@ export const StitchHudShell: React.FC<StitchHudShellProps> = ({
       <p className="text-[11.5px] sm:text-[13px] font-semibold text-[#CFE2D7] tabular-nums truncate mt-0.5">
         {state.owner.weightKg.toFixed(1)} кг · Сон {state.owner.sleepHours.toFixed(1)}ч
       </p>
-      <p className="text-[11px] sm:text-[12px] font-semibold text-[#34D399] tabular-nums truncate">
-        {todayFoodTotals.kcal} ккал · Б {todayFoodTotals.protein} г
+      <p className="hidden sm:block text-[12px] font-semibold text-[#34D399] tabular-nums truncate">
+        {todayFoodTotals.kcal} ккал · Белок {todayFoodTotals.protein} г
       </p>
     </motion.button>
   );
@@ -460,14 +460,14 @@ export const StitchHudShell: React.FC<StitchHudShellProps> = ({
         soundEngine.playClick();
         onOpenDrawer('finance', 'finance');
       }}
-      className={`hud-card-live w-full rounded-xl bg-[#0E291E]/86 backdrop-blur-sm border border-[#C88A3B] hud-bevel px-2.5 py-2 sm:px-4 sm:py-3 text-left min-w-0 ${
+      className={`hud-card-live w-full rounded-xl bg-[#0E291E]/86 backdrop-blur-sm border border-[#C88A3B] hud-bevel px-2.5 py-1.5 sm:px-4 sm:py-3 text-left min-w-0 ${
         vitalDelta && vitalDelta.debt < 0 ? 'vital-flash-gold' : ''
       }`}
     >
-      <div className="flex items-center justify-between gap-1.5 min-w-0">
+      <div className="flex items-center justify-between gap-1 min-w-0">
         <div className="flex items-center gap-1.5 min-w-0">
           <Shield className="w-4 h-4 sm:w-5 sm:h-5 text-[#FBBF24] shrink-0" />
-          <span className="font-display text-[15.5px] sm:text-lg font-bold text-[#F4EFE6] truncate leading-tight">
+          <span className="font-display text-[15px] sm:text-lg font-bold text-[#F4EFE6] truncate leading-tight">
             Босс и Казна
           </span>
         </div>
@@ -478,10 +478,10 @@ export const StitchHudShell: React.FC<StitchHudShellProps> = ({
         )}
       </div>
       <p className="text-[11.5px] sm:text-[13px] font-semibold text-[#E6B566] tabular-nums truncate mt-0.5">
-        Долг: {remainingDebt} ₴
+        Долг {remainingDebt} ₴ · Фонды {fundsSaved} ₴
       </p>
-      <p className="text-[11px] sm:text-[12px] font-semibold text-[#CFE2D7] tabular-nums truncate">
-        Фонды: {fundsSaved} ₴ · AI ${state.finance.monthlyIncomeUsd}
+      <p className="hidden sm:block text-[12px] font-semibold text-[#CFE2D7] tabular-nums truncate">
+        Касса: {state.finance.cashUah} ₴ · AI ${state.finance.monthlyIncomeUsd}
       </p>
     </motion.button>
   );
@@ -611,7 +611,7 @@ export const StitchHudShell: React.FC<StitchHudShellProps> = ({
 
               <div className="flex-1 min-w-0 space-y-1.5 sm:space-y-2">
                 {/* Row 1: Character Name + Level + Compact Utilities */}
-                <div className="flex items-center justify-between gap-1">
+                <div className="flex items-center justify-between gap-1.5">
                   <div className="flex items-center gap-1.5 min-w-0">
                     <button
                       type="button"
@@ -619,7 +619,7 @@ export const StitchHudShell: React.FC<StitchHudShellProps> = ({
                         soundEngine.playClick();
                         onOpenDrawer('chronicle', 'cause_log');
                       }}
-                      className="font-display text-[16.5px] sm:text-2xl font-bold text-[#E6B566] whitespace-nowrap leading-none text-left hover:text-[#F4EFE6] transition-colors"
+                      className="font-display text-[15.5px] sm:text-2xl font-bold text-[#E6B566] whitespace-nowrap leading-none text-left hover:text-[#F4EFE6] transition-colors"
                       title="Открыть баффы, дебаффы и CauseLog"
                     >
                       Ян Драгинский

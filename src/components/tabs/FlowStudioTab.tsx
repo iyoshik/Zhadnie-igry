@@ -325,7 +325,7 @@ export const FlowStudioTab: React.FC<FlowStudioTabProps> = ({
               className="rounded-xl bg-[#0B2017]/90 border border-[#C88A3B]/45 p-3.5 space-y-2.5 flex flex-col justify-between"
             >
               <div className="space-y-1.5">
-                <div className="flex items-start justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
                   <a
                     href={repo.url}
                     target="_blank"
@@ -369,6 +369,15 @@ export const FlowStudioTab: React.FC<FlowStudioTabProps> = ({
               </div>
             </div>
           ))}
+        </div>
+
+        {/* Quick Transfer Guide for Open Falkon Tabs (Colab / Stitch / Flow) */}
+        <div className="rounded-lg bg-[#081711]/90 border border-[#C88A3B]/35 px-3 py-2.5 text-[11.5px] text-[#CFE2D7]/90 leading-relaxed">
+          <strong className="text-[#E6B566]">Быстрый перенос из Falkon (Colab / Stitch / Flow):</strong>{' '}
+          готовый WebM из <span className="font-mono text-[#34D399]">LivePortrait</span> клади в{' '}
+          <span className="font-mono text-[#F4EFE6]">public/hero-idle-liveportrait.webm</span>, а сжатый или пересобранный{' '}
+          <span className="font-mono text-[#E6B566]">.glb</span> из <span className="font-mono text-[#E6B566]">TRELLIS.2</span> — в{' '}
+          <span className="font-mono text-[#F4EFE6]">public/models/yoshik_avatar.glb</span> (либо загружай с Google Диска во вкладке «3D-Аватар»).
         </div>
 
         {/* LivePortrait Optional WebM Slot for 2D Hub */}

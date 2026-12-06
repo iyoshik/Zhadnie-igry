@@ -246,9 +246,13 @@ const CrestMedallionNode: React.FC<NodeProps<Node<CrestNodeData>>> = ({ data }) 
           </text>
         </svg>
 
-        {/* Center Portrait Coin (zoomed slightly so portrait fills medallion cleanly) */}
+        {/* Center Portrait Coin (zoomed cleanly onto portrait face/shoulders with zero duplicate rim text) */}
         <div className="relative z-10 w-[96px] h-[96px] rounded-full overflow-hidden border-2 border-[#E6B566] bg-[#0B2017] shadow-inner">
-          <img src={data.coinSrc} alt="Ян Драгинский" className="w-full h-full object-cover scale-[1.34]" />
+          <img
+            src={data.coinSrc}
+            alt="Ян Драгинский"
+            className="w-full h-full object-cover scale-[1.72] translate-y-[4%]"
+          />
         </div>
       </div>
 

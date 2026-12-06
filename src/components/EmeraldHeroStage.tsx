@@ -361,7 +361,7 @@ export const EmeraldHeroStage: React.FC<EmeraldHeroStageProps> = ({
                   muted
                   playsInline
                   onError={() => setVideoFailed(true)}
-                  className="hero-stage-feather h-full w-full object-cover object-top translate-y-[13%] scale-[1.06] sm:translate-y-0 sm:scale-[1.08] sm:object-contain sm:object-center select-none pointer-events-none"
+                  className="hero-stage-feather h-full w-full object-cover object-top translate-y-[16.5%] scale-[1.04] sm:translate-y-0 sm:scale-[1.08] sm:object-contain sm:object-center select-none pointer-events-none"
                 />
               ) : (
                 <picture className="h-full w-full flex items-center justify-center">
@@ -369,7 +369,7 @@ export const EmeraldHeroStage: React.FC<EmeraldHeroStageProps> = ({
                   <img
                     src={heroArtJpg}
                     alt="Ян Драгинский — персонаж Усатый ЖИФ в тёмно-оливковой куртке с татуировкой на правом предплечье в изумрудно-бронзовом зале"
-                    className="hero-stage-feather h-full w-full object-cover object-top translate-y-[13%] scale-[1.06] sm:translate-y-0 sm:scale-[1.08] sm:object-contain sm:object-center select-none pointer-events-none"
+                    className="hero-stage-feather h-full w-full object-cover object-top translate-y-[16.5%] scale-[1.04] sm:translate-y-0 sm:scale-[1.08] sm:object-contain sm:object-center select-none pointer-events-none"
                     decoding="async"
                     fetchPriority="high"
                   />
@@ -380,7 +380,7 @@ export const EmeraldHeroStage: React.FC<EmeraldHeroStageProps> = ({
               {!canRenderVideo && !prefersReducedMotion && (
                 <div
                   aria-hidden="true"
-                  className="pointer-events-none absolute inset-0 translate-y-[13%] scale-[1.06] sm:translate-y-0 sm:scale-[1.08]"
+                  className="pointer-events-none absolute inset-0 translate-y-[16.5%] scale-[1.04] sm:translate-y-0 sm:scale-[1.08]"
                 >
                   {/* Soft Eyelid Shadow Blink (left & right eyes) */}
                   <div
