@@ -10,7 +10,7 @@ import {
   formatAiHttpError,
   parseJsonFromAiText,
   resolveAiRuntimeConfig,
-} from './server/aiProvider';
+} from './server/aiProvider.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -763,7 +763,11 @@ async function startServer() {
     }
     if (fs.existsSync(distDir)) {
       app.use(express.static(distDir));
-      app.get('/{*splat}', (_req: Request, res: Response) => {
+      app.use((req: Request, res: Response, next) => {
+        if (req.method !== 'GET' || req.path.startsWith('/api/')) {
+          next();
+          return;
+        }
         res.sendFile(path.join(distDir, 'index.html'));
       });
     }
