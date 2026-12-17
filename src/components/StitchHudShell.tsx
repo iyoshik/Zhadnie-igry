@@ -20,7 +20,6 @@ import {
 } from 'lucide-react';
 import type {
   Avatar3DSettings,
-  DriveAutoSyncInfo,
   PlayerState,
   TabId,
 } from '../types/rpg';
@@ -134,7 +133,6 @@ interface StitchHudShellProps {
   state: PlayerState;
   activeDrawerTab: DrawerTabId | null;
   activeDrawerGroup: DrawerGroupId;
-  driveAutoSyncInfo: DriveAutoSyncInfo;
   supabaseSyncInfo?: SupabaseSyncInfo;
   isRestoringData: boolean;
   storageWarning: string | null;
@@ -182,7 +180,6 @@ export const StitchHudShell: React.FC<StitchHudShellProps> = ({
   state,
   activeDrawerTab,
   activeDrawerGroup,
-  driveAutoSyncInfo,
   supabaseSyncInfo,
   isRestoringData,
   storageWarning,
@@ -355,26 +352,17 @@ export const StitchHudShell: React.FC<StitchHudShellProps> = ({
   const syncLabel = (() => {
     const envPrefix = isDevProfile ? 'DEV·' : '';
     if (isRestoringData) return `${envPrefix}Восст...`;
+    const qCount = state.quarantine?.length ?? 0;
     if (supabaseSyncInfo) {
       if (supabaseSyncInfo.status === 'loading') return `${envPrefix}Загр...`;
       if (supabaseSyncInfo.status === 'syncing') return `${envPrefix}Синхр...`;
       if (supabaseSyncInfo.status === 'offline') return `${envPrefix}Офлайн`;
       if (supabaseSyncInfo.status === 'error') return `${envPrefix}Cloud!`;
       if (supabaseSyncInfo.status === 'synced') {
-        const qCount = state.quarantine?.length ?? 0;
         return qCount > 0 ? `${envPrefix}Cloud ✓·К${qCount}` : `${envPrefix}Cloud ✓`;
       }
     }
-    if (driveAutoSyncInfo.status === 'syncing') return `${envPrefix}Синхр...`;
-    if (driveAutoSyncInfo.status === 'checking') return `${envPrefix}Сверка...`;
-    if (driveAutoSyncInfo.status === 'needs_reauth') return `${envPrefix}Drive`;
-    if (driveAutoSyncInfo.status === 'error') return `${envPrefix}Drive!`;
-    const tag =
-      driveAutoSyncInfo.confirmedInSession && driveAutoSyncInfo.initialSyncComplete
-        ? 'Drive ✓'
-        : 'IDB ✓';
-    const qCount = state.quarantine?.length ?? 0;
-    return qCount > 0 ? `${envPrefix}${tag}·К${qCount}` : `${envPrefix}${tag}`;
+    return qCount > 0 ? `${envPrefix}IDB ✓·К${qCount}` : `${envPrefix}IDB ✓`;
   })();
 
   const topDebuff = statusEffects.debuffs[0] ?? null;
@@ -514,7 +502,7 @@ export const StitchHudShell: React.FC<StitchHudShellProps> = ({
                           ? 'border-amber-400/85 text-amber-200 hover:border-amber-300'
                           : 'border-[#C88A3B]/65 text-[#CFE2D7] hover:border-[#E6B566]'
                       }`}
-                      title={`Облачное автосохранение Supabase (${supabaseSyncInfo?.profileId ?? 'prod'} · ${supabaseSyncInfo?.envReason ?? 'авто'}), IndexedDB, Google Drive и бэкапы (${syncLabel})`}
+                      title={`Облако Supabase (${supabaseSyncInfo?.profileId ?? 'prod'} · ${supabaseSyncInfo?.envReason ?? 'авто'}), локальный кэш IndexedDB и JSON-бэкапы (${syncLabel})`}
                       aria-label={`Данные и синхронизация: ${syncLabel}`}
                     >
                       <Cloud
@@ -599,13 +587,36 @@ export const StitchHudShell: React.FC<StitchHudShellProps> = ({
                   </div>
                   <span className="text-[11px] sm:text-xs font-bold text-[#F4EFE6] tabular-nums whitespace-nowrap shrink-0">
                     {levelInfo.currentLevelXp}/{levelInfo.xpForNextLevel} XP
-                    {vitalDelta && vitalDelta.xp > 0 ? (
+                    {levelInfo.gateBlocked ? (
+                      <span className="text-[#FBBF24]"> · ПОТОЛОК ВОРОТ</span>
+                    ) : vitalDelta && vitalDelta.xp > 0 ? (
                       <span className="ml-1 text-[#34D399]">+{vitalDelta.xp}</span>
-                    ) : levelInfo.gateBlocked ? (
-                      <span className="text-[#FBBF24]"> · Ворота</span>
                     ) : null}
                   </span>
                 </div>
+
+                {levelInfo.gateBlocked && levelInfo.nextLevelGate && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundEngine.playClick();
+                      onOpenDrawer('day', 'day_season');
+                    }}
+                    className="w-full rounded-lg bg-amber-950/75 border border-amber-400/70 px-2.5 py-1 text-left flex items-center gap-1.5 text-[11px] text-amber-100 hover:bg-amber-900/75 transition-colors"
+                    title="Открыть окно дня и условия Ворот уровня"
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                    <span className="truncate">
+                      <strong className="text-amber-200">
+                        Потолок Ворот Ур.{levelInfo.level + 1} ({levelInfo.currentLevelXp}/{levelInfo.xpForNextLevel} XP):
+                      </strong>{' '}
+                      опыт остановлен до прохождения Ворот
+                      {levelInfo.nextLevelGate.missingRequirements[0]
+                        ? ` · ${levelInfo.nextLevelGate.missingRequirements[0].label}`
+                        : ''}
+                    </span>
+                  </button>
+                )}
 
                 {/* Row 3: 3 Pulsing Vital Gauges (HP / Focus-Mana / Spirit) */}
                 <div className="grid grid-cols-3 gap-1.5 text-[11.5px] sm:text-[12.5px] tabular-nums">

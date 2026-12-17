@@ -24,6 +24,11 @@ import {
   validateProofText,
 } from '../../utils/engine';
 import { buildFinanceStrategist } from '../../utils/advisors';
+import { getLocalDateKey } from '../../utils/pillarsCalendar';
+import {
+  findVerifiedProofForTarget,
+  PILLAR_PROOF_CONTRACTS,
+} from '../../utils/proofContract';
 import { soundEngine } from '../../utils/sound';
 
 const WEEKLY_TOUCHES_GOAL = 15;
@@ -936,7 +941,13 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
             {state.finance.quests.map((fq) => {
               const proofVal = questProofs[fq.id] ?? '';
               const proofCheck = validateProofText(proofVal);
-              const canComplete = !fq.completed && proofCheck.valid;
+              const financeProof = findVerifiedProofForTarget(state, {
+                dateKey: getLocalDateKey(),
+                targetType: 'pillar',
+                targetId: 'finance_income',
+                proofText: proofVal,
+              });
+              const canComplete = !fq.completed && proofCheck.valid && financeProof.verified;
 
               return (
                 <div key={fq.id} className="py-3.5 first:pt-1 last:pb-0 space-y-2">
@@ -964,7 +975,7 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
                           onChange={(e) =>
                             setQuestProofs((prev) => ({ ...prev, [fq.id]: e.target.value }))
                           }
-                          placeholder={`Что конкретно выполнено / результат (мин. ${MIN_PROOF_LENGTH} симв.)`}
+                          placeholder={`Что конкретно выполнено + ссылка-артефакт (или TG ${PILLAR_PROOF_CONTRACTS.finance_income.primaryHashtag})`}
                           className="flex-1 min-h-[38px] rounded-md bg-[#143528] border border-[#5C4018] px-2.5 text-xs text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#C88A3B]"
                         />
                         <button
@@ -984,9 +995,11 @@ export const FinanceTab: React.FC<FinanceTabProps> = ({
                           Зачесть (+{fq.baseXp} XP)
                         </button>
                       </div>
-                      {!proofCheck.valid && (
+                      {(!proofCheck.valid || !financeProof.verified) && (
                         <div className="text-[11px] text-amber-300/90">
-                          {proofCheck.reason}
+                          {!proofCheck.valid
+                            ? proofCheck.reason
+                            : PILLAR_PROOF_CONTRACTS.finance_income.hintText}
                         </div>
                       )}
                     </div>

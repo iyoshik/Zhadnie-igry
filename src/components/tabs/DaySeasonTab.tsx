@@ -65,6 +65,10 @@ import {
 } from '../../utils/advisors';
 import { evaluateProofEvidence } from '../../utils/proofTiers';
 import {
+  findVerifiedProofForTarget,
+  getProofHintForTask,
+} from '../../utils/proofContract';
+import {
   DAILY_PILLARS,
   DEFAULT_MAIN_STEP_TEXT,
   downloadPillarsIcs,
@@ -90,6 +94,7 @@ export interface QuestExecutionPayload {
   quest: Quest;
   autoResult: AutoDifficultyResult;
   proofText: string;
+  artifactUrl?: string;
   walkingMinutesAdded?: number;
   strengthExercise?: StrengthExerciseType;
   strengthReps?: number;
@@ -144,6 +149,7 @@ interface QuestFactDraft {
   exercise: StrengthExerciseType;
   isRecord: boolean;
   proofText: string;
+  artifactUrl: string;
 }
 
 function getDefaultDraftForQuest(quest: Quest): QuestFactDraft {
@@ -161,6 +167,7 @@ function getDefaultDraftForQuest(quest: Quest): QuestFactDraft {
       exercise,
       isRecord: false,
       proofText: '',
+      artifactUrl: '',
     };
   }
   return {
@@ -169,6 +176,7 @@ function getDefaultDraftForQuest(quest: Quest): QuestFactDraft {
     exercise: 'pushups',
     isRecord: false,
     proofText: '',
+    artifactUrl: '',
   };
 }
 
@@ -1931,8 +1939,22 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
             const crossWeights = CROSS_INFLUENCE[quest.category].weights;
             const isWalking = quest.category === 'road_3km';
             const isStrength = quest.category === 'strength_workout';
+            const proofHint = getProofHintForTask({
+              targetType: 'quest',
+              targetId: quest.id,
+              category: quest.category,
+              title: `${quest.title} ${quest.subtitle}`,
+            });
+            const verifiedProof = findVerifiedProofForTarget(state, {
+              dateKey: todayLocalKey,
+              targetType: proofHint.targetType,
+              targetId: quest.id,
+              artifactUrl: draft.artifactUrl,
+              proofText: draft.proofText,
+            });
             const proofEval = evaluateProofEvidence({
               proofText: draft.proofText,
+              artifactUrl: verifiedProof.proofRef,
               hasTimerOrStructuredLog: numericValue > 0,
               minRequiredTier: autoC.isRecord ? 'log_timer' : 'text_note',
               minLength: MIN_PROOF_LENGTH,
@@ -1946,7 +1968,8 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
               ? getExerciseBaseline(state.benchmarks, draft.exercise).base
               : 0;
 
-            const canComplete = numericValue > 0 && autoC.c > 0 && proofCheck.valid;
+            const canComplete =
+              numericValue > 0 && autoC.c > 0 && proofCheck.valid && verifiedProof.verified;
             const missingHint =
               numericValue <= 0
                 ? isStrength
@@ -1954,7 +1977,9 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                   : 'Введите фактические минуты (> 0)'
                 : !proofCheck.valid
                   ? proofCheck.reason
-                  : null;
+                  : !verifiedProof.verified
+                    ? proofHint.hintText
+                    : null;
 
             return (
               <div key={quest.id} className="py-4 first:pt-1 last:pb-1 space-y-3">
@@ -2112,50 +2137,75 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
                     )}
                   </div>
 
-                  {/* Mandatory Proof-of-Action Text Field */}
-                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                    <input
-                      type="text"
-                      value={draft.proofText}
-                      onChange={(e) => updateDraft(quest, { proofText: e.target.value })}
-                      placeholder="Что конкретно сделано / главный вывод (минимум 12 символов)..."
-                      className="flex-1 min-h-[40px] rounded-md bg-[#143528] border border-[#5C4018] px-3 text-xs text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#C88A3B]"
-                      aria-label={`Факт выполнения для ${quest.title}`}
-                    />
+                  {/* Mandatory Proof-of-Action Artifact URL / Telegram Proof + Text Field */}
+                  <div className="space-y-2">
+                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                      <input
+                        type="url"
+                        value={draft.artifactUrl}
+                        onChange={(e) => updateDraft(quest, { artifactUrl: e.target.value })}
+                        placeholder={`Ссылка-артефакт (или подтвердите в Telegram: ${proofHint.primaryHashtag})`}
+                        className="flex-1 min-h-[38px] rounded-md bg-[#143528] border border-[#C88A3B]/45 px-3 text-xs text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#E6B566]"
+                        aria-label={`Ссылка-артефакт для ${quest.title}`}
+                      />
+                      <span
+                        className={`px-2 py-1 rounded text-[10px] font-mono shrink-0 border ${
+                          verifiedProof.verified
+                            ? 'bg-emerald-950/50 border-emerald-500/50 text-emerald-200'
+                            : 'bg-amber-950/45 border-amber-500/45 text-amber-200'
+                        }`}
+                      >
+                        {verifiedProof.verified
+                          ? `✓ Улика (${verifiedProof.hashtag ?? verifiedProof.proofType})`
+                          : `TG: ${proofHint.primaryHashtag}`}
+                      </span>
+                    </div>
 
-                    <button
-                      type="button"
-                      disabled={!canComplete}
-                      onClick={(e) => {
-                        if (!canComplete) return;
-                        const rect = e.currentTarget.getBoundingClientRect();
-                        onCompleteQuest(
-                          {
-                            quest,
-                            autoResult: autoC,
-                            proofText: proofCheck.trimmed,
-                            walkingMinutesAdded: isWalking ? numericValue : undefined,
-                            strengthExercise: isStrength ? draft.exercise : undefined,
-                            strengthReps: isStrength ? numericValue : undefined,
-                          },
-                          {
-                            x: rect.left + rect.width / 2,
-                            y: rect.top,
-                          }
-                        );
-                        // Reset draft to empty to prevent duplicate empty clicks
-                        setQuestDrafts((prev) => ({
-                          ...prev,
-                          [quest.id]: getDefaultDraftForQuest(quest),
-                        }));
-                      }}
-                      className={`min-h-[40px] px-4 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed ${
-                        quest.completedToday ? 'btn-3d-navy text-emerald-300' : 'btn-3d-gold'
-                      }`}
-                    >
-                      <CheckCircle2 className="w-4 h-4 shrink-0" />
-                      <span>{quest.completedToday ? 'Ещё подход' : 'Зачесть факт'}</span>
-                    </button>
+                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                      <input
+                        type="text"
+                        value={draft.proofText}
+                        onChange={(e) => updateDraft(quest, { proofText: e.target.value })}
+                        placeholder="Что конкретно сделано / главный вывод (минимум 12 символов)..."
+                        className="flex-1 min-h-[40px] rounded-md bg-[#143528] border border-[#5C4018] px-3 text-xs text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#C88A3B]"
+                        aria-label={`Факт выполнения для ${quest.title}`}
+                      />
+
+                      <button
+                        type="button"
+                        disabled={!canComplete}
+                        onClick={(e) => {
+                          if (!canComplete) return;
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          onCompleteQuest(
+                            {
+                              quest,
+                              autoResult: autoC,
+                              proofText: proofCheck.trimmed,
+                              artifactUrl: verifiedProof.proofRef,
+                              walkingMinutesAdded: isWalking ? numericValue : undefined,
+                              strengthExercise: isStrength ? draft.exercise : undefined,
+                              strengthReps: isStrength ? numericValue : undefined,
+                            },
+                            {
+                              x: rect.left + rect.width / 2,
+                              y: rect.top,
+                            }
+                          );
+                          // Reset draft to empty to prevent duplicate empty clicks
+                          setQuestDrafts((prev) => ({
+                            ...prev,
+                            [quest.id]: getDefaultDraftForQuest(quest),
+                          }));
+                        }}
+                        className={`min-h-[40px] px-4 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed ${
+                          quest.completedToday ? 'btn-3d-navy text-emerald-300' : 'btn-3d-gold'
+                        }`}
+                      >
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                        <span>{quest.completedToday ? 'Ещё подход' : 'Зачесть факт'}</span>
+                      </button>
+                    </div>
                   </div>
 
                   {missingHint && (

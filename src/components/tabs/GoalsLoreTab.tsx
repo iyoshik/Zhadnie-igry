@@ -21,13 +21,18 @@ import {
   Youtube,
 } from 'lucide-react';
 import type {
-  DriveAutoSyncInfo,
   EventLogEntry,
   PersonalBeacon,
   PersonalProfile,
   PlayerState,
   StatKey,
 } from '../../types/rpg';
+import type { SupabaseSyncInfo } from '../../utils/supabaseSync';
+import { getLocalDateKey } from '../../utils/pillarsCalendar';
+import {
+  findVerifiedProofForTarget,
+  YOUTUBE_PROOF_CONTRACT,
+} from '../../utils/proofContract';
 import {
   evaluateSystemCascade,
   getLevelInfo,
@@ -47,14 +52,15 @@ import {
 
 interface GoalsLoreTabProps {
   state: PlayerState;
-  driveAutoSyncInfo: DriveAutoSyncInfo;
+  supabaseSyncInfo?: SupabaseSyncInfo;
   onOpenDataSettings: () => void;
   onUpdatePersonalProfile: (profile: PersonalProfile) => void;
   onUpdateYoutube: (
     subsDelta: number,
     hoursDelta: number,
     proofText: string,
-    coords: { x: number; y: number }
+    coords: { x: number; y: number },
+    artifactUrl?: string
   ) => void;
   onAddGoalArtifact?: (payload: { url: string; title: string; goalRef?: string }) => void;
   onRemoveGoalArtifact?: (artifactId: string) => void;
@@ -87,7 +93,7 @@ const EVENT_TYPE_META: Record<EventLogEntry['type'], { label: string; toneClass:
 
 export const GoalsLoreTab: React.FC<GoalsLoreTabProps> = ({
   state,
-  driveAutoSyncInfo,
+  supabaseSyncInfo,
   onOpenDataSettings,
   onUpdatePersonalProfile,
   onUpdateYoutube,
@@ -108,6 +114,8 @@ export const GoalsLoreTab: React.FC<GoalsLoreTabProps> = ({
   const [ytSubsInput, setYtSubsInput] = useState('');
   const [ytHoursInput, setYtHoursInput] = useState('');
   const [ytProof, setYtProof] = useState('');
+  const [ytArtifactUrl, setYtArtifactUrl] = useState('');
+  const [ytProofHintOpen, setYtProofHintOpen] = useState(false);
 
   // Editable Personal Profile & Beacons
   const [isEditingProfile, setIsEditingProfile] = useState(false);
@@ -176,11 +184,19 @@ export const GoalsLoreTab: React.FC<GoalsLoreTabProps> = ({
     Math.ceil((new Date('2027-02-01T00:00:00').getTime() - Date.now()) / (1000 * 60 * 60 * 24))
   );
 
+  const todayKey = getLocalDateKey();
   const parsedSubs = ytSubsInput.trim() === '' ? 0 : Math.max(0, Math.round(Number(ytSubsInput) || 0));
   const parsedHours =
     ytHoursInput.trim() === '' ? 0 : Math.max(0, Math.round(Number(ytHoursInput) || 0));
   const ytProofCheck = validateProofText(ytProof);
-  const canSubmitYt = (parsedSubs > 0 || parsedHours > 0) && ytProofCheck.valid;
+  const ytVerifiedProof = findVerifiedProofForTarget(state, {
+    dateKey: todayKey,
+    targetType: 'youtube',
+    targetId: 'youtube',
+    artifactUrl: ytArtifactUrl,
+    proofText: ytProof,
+  });
+  const canSubmitYt = (parsedSubs > 0 || parsedHours > 0) && ytProofCheck.valid && ytVerifiedProof.verified;
 
   const openProfileEditor = () => {
     setProfileDraft({
@@ -656,7 +672,7 @@ export const GoalsLoreTab: React.FC<GoalsLoreTabProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="font-semibold text-[#E6B566]">
                 {levelInfo.gateBlocked
-                  ? `Ворота Ур. ${levelInfo.level + 1} удерживают переход (запас +${levelInfo.overflowXp} XP)`
+                  ? `Потолок XP на Воротах Ур. ${levelInfo.level + 1} (${levelInfo.currentLevelXp}/${levelInfo.xpForNextLevel} XP) — дальнейший опыт остановлен до прохождения Ворот`
                   : `Ворота перехода на Ур. ${levelInfo.level + 1}`}
               </div>
               <span className="font-mono text-[11px] text-[#CFE2D7] tabular-nums">
@@ -764,37 +780,72 @@ export const GoalsLoreTab: React.FC<GoalsLoreTabProps> = ({
                 className="col-span-2 sm:col-span-5 min-h-[40px] rounded-lg bg-[#143528] border border-[#5C4018] px-3 text-xs text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#C88A3B]"
                 aria-label="Подтверждение роста YouTube"
               />
+              <input
+                type="url"
+                value={ytArtifactUrl}
+                onChange={(e) => {
+                  setYtArtifactUrl(e.target.value);
+                  setYtProofHintOpen(false);
+                }}
+                placeholder="Ссылка на YouTube/Shorts/Studio (или подтвердите в TG: #yt_video / #yt_draft)"
+                className="col-span-2 sm:col-span-9 min-h-[40px] rounded-lg bg-[#143528] border border-[#C88A3B]/45 px-3 text-xs text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#E6B566]"
+                aria-label="Ссылка-артефакт на видео или YouTube Studio"
+              />
               <button
                 type="button"
-                disabled={!canSubmitYt}
                 onClick={(e) => {
-                  if (!canSubmitYt) return;
+                  if (!canSubmitYt) {
+                    setYtProofHintOpen(true);
+                    return;
+                  }
                   const r = e.currentTarget.getBoundingClientRect();
-                  onUpdateYoutube(parsedSubs, parsedHours, ytProofCheck.trimmed, {
-                    x: r.left + r.width / 2,
-                    y: r.top,
-                  });
+                  onUpdateYoutube(
+                    parsedSubs,
+                    parsedHours,
+                    ytProofCheck.trimmed,
+                    {
+                      x: r.left + r.width / 2,
+                      y: r.top,
+                    },
+                    ytVerifiedProof.proofRef
+                  );
                   setYtSubsInput('');
                   setYtHoursInput('');
                   setYtProof('');
+                  setYtArtifactUrl('');
+                  setYtProofHintOpen(false);
                 }}
-                className="col-span-2 sm:col-span-3 btn-3d-gold min-h-[40px] px-3 rounded-lg text-xs whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
+                className={`col-span-2 sm:col-span-3 min-h-[40px] px-3 rounded-lg text-xs whitespace-nowrap ${
+                  canSubmitYt
+                    ? 'btn-3d-gold'
+                    : 'bg-[#143528] border border-amber-500/50 text-amber-200 hover:border-amber-400'
+                }`}
               >
                 Зачесть рост
               </button>
             </div>
-            {!canSubmitYt && (
-              <div className="text-[11px] text-amber-300/90 flex items-center gap-1">
-                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                <span>
-                  Нужно:{' '}
-                  {[
-                    parsedSubs <= 0 && parsedHours <= 0 ? 'прирост подписчиков или часов (> 0)' : null,
-                    !ytProofCheck.valid ? `отчёт из Studio (ещё ${ytProofCheck.remaining} симв.)` : null,
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')}
-                </span>
+            {(!canSubmitYt || ytProofHintOpen) && (
+              <div className="rounded-lg bg-amber-950/40 border border-amber-500/40 px-3 py-2 text-[11px] text-amber-200 space-y-1">
+                <div className="flex items-center gap-1 font-semibold">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    Нужно:{' '}
+                    {[
+                      parsedSubs <= 0 && parsedHours <= 0 ? 'прирост подписчиков или часов (> 0)' : null,
+                      !ytProofCheck.valid ? `отчёт из Studio (ещё ${ytProofCheck.remaining} симв.)` : null,
+                      !ytVerifiedProof.verified
+                        ? `ссылка на видео/артефакт или подтверждение в Telegram (${YOUTUBE_PROOF_CONTRACT.primaryHashtag} / #yt_draft)`
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </span>
+                </div>
+                {!ytVerifiedProof.verified && (
+                  <div className="text-[10.5px] text-amber-100/85">
+                    {YOUTUBE_PROOF_CONTRACT.hintText}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -991,23 +1042,23 @@ export const GoalsLoreTab: React.FC<GoalsLoreTabProps> = ({
         )}
       </div>
 
-      {/* Compact Unified Data, Backup & Sync Launcher (no duplicate Drive/JSON controls) */}
+      {/* Compact Unified Data, Backup & Sync Launcher */}
       <div className="deco-panel rounded-xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3 border-[#C88A3B]/35">
         <div className="space-y-1 min-w-0 flex-1">
           <div className="font-display text-lg font-bold text-[#E6B566] flex items-center gap-2">
             <Database className="w-4 h-4 text-[#C88A3B] shrink-0" />
-            <span>Данные, бэкапы и Google Drive</span>
+            <span>Данные, облако Supabase и JSON-бэкапы</span>
           </div>
           <p className="text-xs text-[#CFE2D7]/75 leading-relaxed">
-            Все настройки хранения, Google Drive, восстановление снимков, экспорт/импорт JSON и сброс сведены в одно окно · Сохранено:{' '}
+            Основное облако Supabase (prod/dev), локальный кэш IndexedDB, полевой мост Telegram и экспорт/импорт JSON · Сохранено:{' '}
             <span className="font-mono text-[#F4EFE6]/90">
               {new Date(state.lastSavedAt).toLocaleTimeString('ru-RU')}
             </span>{' '}
             ·{' '}
             <span className="font-mono text-emerald-300">
-              {driveAutoSyncInfo.confirmedInSession && driveAutoSyncInfo.initialSyncComplete
-                ? 'Drive автосинхр. ВКЛ'
-                : 'Локально (IndexedDB)'}
+              {supabaseSyncInfo?.status === 'synced'
+                ? `Supabase (${supabaseSyncInfo.profileId}) ✓`
+                : 'Локальный кэш (IndexedDB)'}
             </span>
           </p>
         </div>

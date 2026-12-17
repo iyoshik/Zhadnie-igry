@@ -18,10 +18,18 @@ import assert from 'node:assert/strict';
 import { createInitialState } from '../src/data/initialState.ts';
 import {
   calculateActionScore,
+  clampTotalXpByLevelGates,
   evaluateLevelGate,
   evaluateSystemCascade,
   getLevelInfo,
+  getXpRequiredForLevel,
 } from '../src/utils/engine.ts';
+import {
+  evaluateWorkoutDayConfirmations,
+  findVerifiedProofForTarget,
+  parseTargetSetCount,
+  validateWorkoutSetConfirmation,
+} from '../src/utils/proofContract.ts';
 import {
   appendEventToLog,
   canAdvanceToCalendarDay,
@@ -217,12 +225,14 @@ runStep('6. Босс «Чистый ноль» (1050 грн), замок сет�
   const debtSum = st.finance.debts.reduce((s, d) => s + d.remaining, 0);
   assert.equal(debtSum, 1050, 'Starter Boss «Чистый ноль» must be 200 + 250 + 600 = 1050 грн');
 
-  // Relapse active -> 0% sets lock & Level Gate blocked even with high XP
+  // Relapse active -> 0% sets lock & Level Gate hard ceiling (no overflow above gate threshold)
   st.totalXp = 5000;
   st.relapseControl.debuffActive = true;
   const lvlBlocked = getLevelInfo(st.totalXp, st);
   assert.equal(lvlBlocked.gateBlocked, true);
-  assert.ok(lvlBlocked.overflowXp > 0);
+  assert.equal(lvlBlocked.currentLevelXp, 1000, 'Gate-blocked XP must be hard-capped at 1000/1000');
+  assert.equal(lvlBlocked.xpForNextLevel, 1000);
+  assert.equal(lvlBlocked.overflowXp, 0, 'No XP overflow above current Gate ceiling');
 
   const combosLocked = evaluateSynergyCombos(st);
   assert.ok(combosLocked.every((c) => c.effectiveBonusXp === 0));
@@ -838,4 +848,203 @@ await runStep(
   }
 );
 
-console.log('=== ВСЕ 12 ПРОВЕРОК ПРОЙДЕНЫ УСПЕШНО ===');
+// 13. L2 XP progression (1000 XP for L1->2, strictly increasing upward) + hard Gate ceiling (Math.min)
+await runStep('13. Шкала XP в стиле L2 (1000 XP на 1→2 и рост вверх) + жёсткий потолок на Воротах', () => {
+  assert.equal(getXpRequiredForLevel(1), 1000, 'L1->2 must require 1000 XP');
+  let prevReq = getXpRequiredForLevel(1);
+  for (let lvl = 2; lvl <= 10; lvl += 1) {
+    const nextReq = getXpRequiredForLevel(lvl);
+    assert.ok(nextReq > prevReq, `L${lvl}->${lvl + 1} (${nextReq}) must exceed previous (${prevReq})`);
+    prevReq = nextReq;
+  }
+
+  // Player at Level 1 with unpassed Gate 2 cannot accumulate XP past 1000
+  const st = createInitialState();
+  st.totalXp = 960;
+  st.streakDays = 0;
+  st.relapseControl.cleanDaysStreak = 0;
+  const capRes = clampTotalXpByLevelGates(st.totalXp + 150, st);
+  assert.equal(capRes.cappedByGate, true);
+  assert.equal(capRes.blockedTargetLevel, 2);
+  assert.equal(capRes.clampedTotalXp, 1000, 'totalXp must clamp with Math.min at 1000 while Gate 2 is open');
+
+  const infoAtCap = getLevelInfo(capRes.clampedTotalXp, { ...st, totalXp: capRes.clampedTotalXp });
+  assert.equal(infoAtCap.level, 1);
+  assert.equal(infoAtCap.gateBlocked, true);
+  assert.equal(infoAtCap.currentLevelXp, 1000);
+  assert.equal(infoAtCap.xpForNextLevel, 1000);
+  assert.equal(infoAtCap.overflowXp, 0);
+
+  // Once Gate 2 requirements pass, Level 2 unlocks cleanly and next threshold is > 1000
+  const gatePassedState = {
+    ...st,
+    totalXp: 1120,
+    streakDays: 3,
+    relapseControl: { ...st.relapseControl, debuffActive: false, cleanDaysStreak: 3 },
+    resources: { hp: 80, mana: 80, spirit: 80 },
+    owner: { ...st.owner, sleepHours: 8.0, blackoutMode: false },
+    eventLog: [
+      ...st.eventLog,
+      { id: 'ev_g1', timestamp: '10:00', title: 'Факт 1', detail: 'd', proofText: 'Подтверждённый факт №1', xpDelta: 40, type: 'quest' },
+      { id: 'ev_g2', timestamp: '11:00', title: 'Факт 2', detail: 'd', proofText: 'Подтверждённый факт №2', xpDelta: 40, type: 'quest' },
+      { id: 'ev_g3', timestamp: '12:00', title: 'Факт 3', detail: 'd', proofText: 'Подтверждённый факт №3', xpDelta: 40, type: 'quest' },
+    ],
+  };
+  const infoL2 = getLevelInfo(gatePassedState.totalXp, gatePassedState);
+  assert.equal(infoL2.level, 2, 'Passing Gate 2 must unlock Level 2');
+  assert.equal(infoL2.currentLevelXp, 120);
+  assert.equal(infoL2.xpForNextLevel, getXpRequiredForLevel(2));
+  assert.ok(infoL2.xpForNextLevel > 1000);
+});
+
+// 14. Strict Proof-of-Action contract: workout set cubes (>=45s), Telegram hashtags & zero empty clicks
+await runStep('14. Строгий Proof-of-Action: кубики подходов (≥45с), Telegram-контракт и запрет пустых галочек', () => {
+  const st = createInitialState();
+  const todayKey = getLocalDateKey();
+  const day = st.workoutProgram[0];
+  assert.ok(day && day.exercises.length > 0);
+  const firstEx = day.exercises[0];
+  const expectedSets = parseTargetSetCount(firstEx.targetSets);
+  assert.ok(expectedSets >= 1);
+
+  // Initially 0 sets confirmed -> workout cannot be closed
+  const prog0 = evaluateWorkoutDayConfirmations(day, todayKey, st.workoutSetConfirmations);
+  assert.equal(prog0.confirmedSets, 0);
+  assert.equal(prog0.allConfirmed, false);
+
+  // Set #1 confirmed at T=0 via video_note
+  const t0 = new Date('2026-12-17T10:00:00.000Z').toISOString();
+  const s1 = validateWorkoutSetConfirmation({
+    existingConfirmations: [],
+    dateKey: todayKey,
+    programId: day.id,
+    exerciseId: firstEx.id,
+    setIndex: 1,
+    timestampIso: t0,
+    proofType: 'video_note',
+    proofRef: 'tg_1001',
+    hashtag: '#set1',
+    source: 'telegram',
+  });
+  assert.equal(s1.ok, true);
+  assert.ok(s1.confirmation);
+
+  // Set #2 at T+30s MUST be rejected (< 45s minimum interval)
+  const t30 = new Date('2026-12-17T10:00:30.000Z').toISOString();
+  const s2TooFast = validateWorkoutSetConfirmation({
+    existingConfirmations: [s1.confirmation],
+    dateKey: todayKey,
+    programId: day.id,
+    exerciseId: firstEx.id,
+    setIndex: 2,
+    timestampIso: t30,
+    proofType: 'video_note',
+    proofRef: 'tg_1002',
+    hashtag: '#set2',
+    source: 'telegram',
+  });
+  assert.equal(s2TooFast.ok, false, 'Set interval < 45s must be rejected');
+  assert.equal(s2TooFast.waitSecondsRemaining, 15);
+
+  // Set #2 at T+50s MUST succeed
+  const t50 = new Date('2026-12-17T10:00:50.000Z').toISOString();
+  const s2Ok = validateWorkoutSetConfirmation({
+    existingConfirmations: [s1.confirmation],
+    dateKey: todayKey,
+    programId: day.id,
+    exerciseId: firstEx.id,
+    setIndex: 2,
+    timestampIso: t50,
+    proofType: 'video',
+    proofRef: 'tg_1003',
+    hashtag: '#set2',
+    source: 'telegram',
+  });
+  assert.equal(s2Ok.ok, true);
+
+  // Empty click check: main step / pillar / script draft without proof -> verified=false
+  assert.equal(
+    findVerifiedProofForTarget(st, { dateKey: todayKey, targetType: 'main_step', targetId: 'main_step' }).verified,
+    false
+  );
+  assert.equal(
+    findVerifiedProofForTarget(st, { dateKey: todayKey, targetType: 'pillar', targetId: 'vibe_coding' }).verified,
+    false
+  );
+
+  // Telegram Field Bridge enforces photo for #script_draft and timing for #set1/#set2
+  const tgRecords = [
+    {
+      externalId: 'tg_set_1',
+      kind: 'action',
+      title: 'Подход 1',
+      proofText: 'Турник #set1',
+      tags: ['#set1'],
+      mediaType: 'video_note',
+      hasVoiceOrVideo: true,
+      recordedAt: t0,
+      isoDate: todayKey,
+    },
+    {
+      externalId: 'tg_set_2_fast',
+      kind: 'action',
+      title: 'Подход 2 слишком быстро',
+      proofText: 'Турник #set2',
+      tags: ['#set2'],
+      mediaType: 'video_note',
+      hasVoiceOrVideo: true,
+      recordedAt: t30,
+      isoDate: todayKey,
+    },
+    {
+      externalId: 'tg_script_no_photo',
+      kind: 'action',
+      title: 'Черновик сценария без фото',
+      proofText: 'Написал хук выпуска #script_draft',
+      tags: ['#script_draft'],
+      mediaType: 'text',
+      recordedAt: t50,
+      isoDate: todayKey,
+    },
+    {
+      externalId: 'tg_script_photo',
+      kind: 'action',
+      title: 'Черновик сценария фото',
+      proofText: 'Фото листа сценария #script_draft',
+      tags: ['#script_draft'],
+      mediaType: 'photo',
+      hasPhoto: true,
+      recordedAt: t50,
+      isoDate: todayKey,
+    },
+    {
+      externalId: 'tg_pillar_code',
+      kind: 'action',
+      title: 'Столп кода',
+      proofText: 'Коммит в GitHub https://github.com/iyoshik/Zhadnie-igry/commit/abc1234 #столп_код',
+      tags: ['#столп_код'],
+      artifactUrl: 'https://github.com/iyoshik/Zhadnie-igry/commit/abc1234',
+      recordedAt: t50,
+      isoDate: todayKey,
+    },
+  ];
+  const { nextState: afterTg, report } = applyFieldInboxRecords(st, tgRecords);
+  assert.equal(report.items.find((i) => i.externalId === 'tg_set_1')?.status, 'imported');
+  assert.equal(report.items.find((i) => i.externalId === 'tg_set_2_fast')?.status, 'rejected');
+  assert.equal(report.items.find((i) => i.externalId === 'tg_script_no_photo')?.status, 'rejected');
+  assert.equal(report.items.find((i) => i.externalId === 'tg_script_photo')?.status, 'imported');
+  assert.equal(report.items.find((i) => i.externalId === 'tg_pillar_code')?.status, 'imported');
+
+  assert.equal(
+    findVerifiedProofForTarget(afterTg, { dateKey: todayKey, targetType: 'script_draft', targetId: 'script_draft' }).verified,
+    true,
+    'Photo #script_draft from Telegram must unlock script draft proof'
+  );
+  assert.equal(
+    findVerifiedProofForTarget(afterTg, { dateKey: todayKey, targetType: 'pillar', targetId: 'vibe_coding' }).verified,
+    true,
+    '#столп_код with GitHub link from Telegram must unlock coding pillar'
+  );
+});
+
+console.log('=== ВСЕ 14 ПРОВЕРОК ПРОЙДЕНЫ УСПЕШНО ===');

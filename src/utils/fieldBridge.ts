@@ -1,5 +1,6 @@
 import type {
   ActionCategory,
+  ActionProofMediaType,
   EventLogEntry,
   FoodEntry,
   GoalArtifact,
@@ -17,6 +18,7 @@ import {
   calculateFocusAutoC,
   calculateStrengthAutoC,
   calculateWalkingAutoC,
+  clampTotalXpByLevelGates,
   computeEffectiveStats,
   evaluateSystemCascade,
   getLevelInfo,
@@ -24,6 +26,11 @@ import {
   getSleepMultiplier,
   STAT_META,
 } from './engine';
+import {
+  resolveTelegramProofTarget,
+  resolveWorkoutSetTargetFromTags,
+  validateWorkoutSetConfirmation,
+} from './proofContract';
 import {
   appendEventToLog,
   createEventId,
@@ -610,6 +617,8 @@ export function applyFieldInboxRecords(
     thoughts: [...prevState.thoughts],
     weightHistory: [...prevState.weightHistory],
     goalArtifacts: [...(prevState.goalArtifacts ?? [])],
+    workoutSetConfirmations: [...(prevState.workoutSetConfirmations ?? [])],
+    actionProofConfirmations: [...(prevState.actionProofConfirmations ?? [])],
     eventLog: [...prevState.eventLog],
     quarantine: [...(prevState.quarantine ?? [])],
   };
@@ -935,8 +944,10 @@ export function applyFieldInboxRecords(
         hasVoiceInput: rec.hasVoiceOrVideo,
       });
 
-      working.totalXp += score.finalXp;
-      totalXpDelta += score.finalXp;
+      const capRes = clampTotalXpByLevelGates(working.totalXp + score.finalXp, working);
+      const awardedXp = Math.max(0, capRes.clampedTotalXp - working.totalXp);
+      working.totalXp = capRes.clampedTotalXp;
+      totalXpDelta += awardedXp;
       for (const [k, delta] of Object.entries(score.statDeltas) as [keyof PlayerState['baseStats'], number][]) {
         if (delta > 0) {
           working.baseStats[k] = Math.min(100, Number((working.baseStats[k] + delta).toFixed(2)));
@@ -984,6 +995,166 @@ export function applyFieldInboxRecords(
         proofTier: proofEval.tier,
       });
       continue;
+    }
+
+    // 4b. Unified Telegram Proof-of-Action contract: workout set (#set1/#set2/#set3) with >= 45s interval
+    const workoutTarget = resolveWorkoutSetTargetFromTags(
+      working,
+      isoDate,
+      rec.tags ?? [],
+      `${rec.title} ${rec.proofText}`
+    );
+    if (workoutTarget) {
+      const resolvedUrl =
+        normalizeArtifactUrl(rec.artifactUrl) ??
+        evaluateProofEvidence({ proofText: rec.proofText, minLength: 2 }).resolvedArtifactUrl;
+      const proofType: ActionProofMediaType | null =
+        rec.mediaType === 'video_note'
+          ? 'video_note'
+          : rec.mediaType === 'video' || rec.hasVoiceOrVideo
+            ? 'video'
+            : rec.mediaType === 'photo' || rec.hasPhoto
+              ? 'photo'
+              : resolvedUrl
+                ? 'link'
+                : null;
+      const proofRef =
+        resolvedUrl ||
+        (proofType ? `tg:${rec.externalId}` : '');
+
+      if (!proofType || !proofRef) {
+        rejectedCount += 1;
+        const reason = `Подход ${workoutTarget.hashtag} требует видеокружок/видео (или ссылку/фото) в Telegram-боте.`;
+        pushToQuarantine(rec, 'invalid_record', reason);
+        items.push({
+          externalId: rec.externalId,
+          title: rec.title,
+          kind: rec.kind,
+          status: 'rejected',
+          reason,
+          xpDelta: 0,
+        });
+        continue;
+      }
+
+      const setValidation = validateWorkoutSetConfirmation({
+        existingConfirmations: working.workoutSetConfirmations ?? [],
+        dateKey: isoDate,
+        programId: workoutTarget.programId,
+        exerciseId: workoutTarget.exercise.id,
+        setIndex: workoutTarget.setIndex,
+        timestampIso: recordedAt,
+        proofType,
+        proofRef,
+        hashtag: workoutTarget.hashtag,
+        source: 'telegram',
+      });
+
+      if (!setValidation.ok || !setValidation.confirmation) {
+        rejectedCount += 1;
+        const reason = setValidation.reason ?? 'Подход отклонён проверкой тайминга/улики.';
+        pushToQuarantine(rec, 'invalid_record', reason);
+        items.push({
+          externalId: rec.externalId,
+          title: rec.title,
+          kind: rec.kind,
+          status: 'rejected',
+          reason,
+          xpDelta: 0,
+        });
+        continue;
+      }
+
+      working.workoutSetConfirmations = [
+        setValidation.confirmation,
+        ...(working.workoutSetConfirmations ?? []),
+      ].slice(0, 200);
+
+      working.eventLog = appendEventToLog(working.eventLog, {
+        id: createEventId('ev_tg_set'),
+        timestamp,
+        isoDate,
+        recordedAt,
+        actionKey,
+        title: `Подход подтверждён (${workoutTarget.hashtag}): ${workoutTarget.exercise.name}`,
+        detail: `Улика: ${proofType} (${proofRef}) · интервал ≥ 45 сек соблюдён`,
+        proofText: rec.proofText,
+        proofTier: proofType === 'video_note' || proofType === 'video' ? 'video_voice_verified' : proofType === 'link' ? 'link_artifact' : 'photo_screen',
+        classificationLabel,
+        type: 'stat',
+      });
+
+      importedCount += 1;
+      importedExternalIds.push(rec.externalId);
+      items.push({
+        externalId: rec.externalId,
+        title: `${workoutTarget.exercise.name} ${workoutTarget.hashtag}`,
+        kind: rec.kind,
+        status: 'imported',
+        xpDelta: 0,
+        proofTier: proofType === 'video_note' || proofType === 'video' ? 'video_voice_verified' : 'photo_screen',
+      });
+      continue;
+    }
+
+    // 4c. Unified Telegram Proof-of-Action target tags (#главныйшаг, #столп_*, #script_draft, #yt_video, #yt_draft)
+    const proofTarget = resolveTelegramProofTarget(rec.tags ?? [], `${rec.title} ${rec.proofText}`);
+    if (proofTarget) {
+      const resolvedUrl =
+        normalizeArtifactUrl(rec.artifactUrl) ??
+        evaluateProofEvidence({ proofText: rec.proofText, minLength: 2 }).resolvedArtifactUrl;
+      const proofType: ActionProofMediaType | null =
+        rec.mediaType === 'video_note'
+          ? 'video_note'
+          : rec.mediaType === 'video' || rec.hasVoiceOrVideo
+            ? 'video'
+            : rec.mediaType === 'photo' || rec.hasPhoto
+              ? 'photo'
+              : resolvedUrl
+                ? 'link'
+                : null;
+      if (!proofType || (proofTarget.requiresPhoto && proofType !== 'photo' && proofType !== 'link')) {
+        rejectedCount += 1;
+        const reason = proofTarget.requiresPhoto
+          ? `Тег ${proofTarget.hashtag} требует фото черновика или ссылку на документ.`
+          : `Тег ${proofTarget.hashtag} требует медиа-улику (фото/видео/кружочек) или ссылку-артефакт.`;
+        pushToQuarantine(rec, 'invalid_record', reason);
+        items.push({
+          externalId: rec.externalId,
+          title: rec.title,
+          kind: rec.kind,
+          status: 'rejected',
+          reason,
+          xpDelta: 0,
+        });
+        continue;
+      }
+
+      const proofRef = resolvedUrl || `tg:${rec.externalId}`;
+      working.actionProofConfirmations = [
+        {
+          id: createEventId('ap_tg'),
+          dateKey: isoDate,
+          targetType: proofTarget.targetType,
+          targetId: proofTarget.targetId,
+          timestamp: recordedAt,
+          proofType,
+          proofRef,
+          hashtag: proofTarget.hashtag,
+          source: 'telegram' as const,
+        },
+        ...(working.actionProofConfirmations ?? []),
+      ].slice(0, 200);
+
+      if (resolvedUrl && proofTarget.targetType === 'pillar') {
+        working.pillarArtifactsByDate = {
+          ...(working.pillarArtifactsByDate ?? {}),
+          [isoDate]: {
+            ...(working.pillarArtifactsByDate?.[isoDate] ?? {}),
+            [proofTarget.targetId]: resolvedUrl,
+          },
+        };
+      }
     }
 
     // 5. Action / Quick fact / Thought — full Proof-of-Action + Anti-Farm + Cascade math
@@ -1056,8 +1227,10 @@ export function applyFieldInboxRecords(
       proofTierOverride: effectiveTier,
     });
 
-    working.totalXp += score.finalXp;
-    totalXpDelta += score.finalXp;
+    const capRes = clampTotalXpByLevelGates(working.totalXp + score.finalXp, working);
+    const awardedXp = Math.max(0, capRes.clampedTotalXp - working.totalXp);
+    working.totalXp = capRes.clampedTotalXp;
+    totalXpDelta += awardedXp;
 
     for (const [k, delta] of Object.entries(score.statDeltas) as [keyof PlayerState['baseStats'], number][]) {
       if (delta > 0) {

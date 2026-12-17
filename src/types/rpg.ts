@@ -349,6 +349,33 @@ export interface WorkoutProgramDay {
   exercises: WorkoutExercisePlan[];
 }
 
+export type ActionProofMediaType = 'video_note' | 'video' | 'photo' | 'link';
+
+export interface WorkoutSetConfirmation {
+  id: string;
+  dateKey: string; // YYYY-MM-DD
+  programId: string;
+  exerciseId: string;
+  setIndex: number; // 1-based (#set1, #set2, #set3...)
+  timestamp: string; // ISO timestamp
+  proofType: ActionProofMediaType;
+  proofRef: string;
+  hashtag: string;
+  source?: 'telegram' | 'manual_artifact';
+}
+
+export interface ActionProofConfirmation {
+  id: string;
+  dateKey: string; // YYYY-MM-DD
+  targetType: 'pillar' | 'main_step' | 'quest' | 'youtube' | 'script_draft' | 'blackout';
+  targetId: string;
+  timestamp: string; // ISO timestamp
+  proofType: ActionProofMediaType;
+  proofRef: string;
+  hashtag: string;
+  source?: 'telegram' | 'manual_artifact';
+}
+
 export interface WorkoutSessionRecord {
   id: string;
   timestamp: string;
@@ -592,6 +619,8 @@ export interface PlayerState {
   weightHistory: WeightMeasurement[];
   workoutProgram: WorkoutProgramDay[];
   workoutHistory: WorkoutSessionRecord[];
+  workoutSetConfirmations?: WorkoutSetConfirmation[];
+  actionProofConfirmations?: ActionProofConfirmation[];
   lastOutcomeCard: ActionOutcomeCard | null;
   quests: Quest[];
   thoughts: ThoughtEntry[];

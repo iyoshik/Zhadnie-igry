@@ -1026,14 +1026,65 @@ export function calculateActionScore(
 }
 
 /**
- * Nonlinear Lineage-style XP curve: each level increases the step size non-linearly.
- * L1->2: 250, L2->3: 405, L3->4: 716, L4->5: 1197, L5->6: 1867, L6->7: 2752...
+ * Nonlinear Lineage 2-style XP curve: each level strictly increases XP requirements upward.
+ * L1->2: 1000, L2->3: 1630, L3->4: 2904, L4->5: 4878, L5->6: 7627, L6->7: 11254...
  */
 export function getXpRequiredForLevel(level: number): number {
   const safeLevel = Math.max(1, Math.floor(level));
-  if (safeLevel === 1) return 250;
+  if (safeLevel === 1) return 1000;
   const step = safeLevel - 1;
-  return Math.round(250 * Math.pow(1.38, step) + 60 * step * step);
+  return Math.round(1000 * Math.pow(1.38, step) + 250 * step * step);
+}
+
+/**
+ * Hard XP ceiling at the current unpassed Level Gate using Math.min.
+ * While a Level Gate is not passed, XP cannot accumulate above the current gate threshold
+ * (overflow like 418/250 or 1250/1000 is strictly impossible).
+ */
+export function clampTotalXpByLevelGates(
+  candidateTotalXp: number,
+  state: PlayerState
+): {
+  clampedTotalXp: number;
+  cappedByGate: boolean;
+  blockedTargetLevel: number | null;
+  gateCapTotalXp: number | null;
+} {
+  const safeCandidate = Math.max(0, Math.round(candidateTotalXp));
+  let level = 1;
+  let cumulative = 0;
+
+  while (level < 100) {
+    const required = getXpRequiredForLevel(level);
+    const gateThreshold = cumulative + required;
+    if (safeCandidate < gateThreshold) {
+      return {
+        clampedTotalXp: safeCandidate,
+        cappedByGate: false,
+        blockedTargetLevel: null,
+        gateCapTotalXp: null,
+      };
+    }
+    const gate = evaluateLevelGate(level + 1, state);
+    if (!gate.passed) {
+      const clampedTotalXp = Math.min(safeCandidate, gateThreshold);
+      return {
+        clampedTotalXp,
+        cappedByGate: true,
+        blockedTargetLevel: level + 1,
+        gateCapTotalXp: gateThreshold,
+      };
+    }
+    cumulative = gateThreshold;
+    level += 1;
+  }
+
+  return {
+    clampedTotalXp: safeCandidate,
+    cappedByGate: false,
+    blockedTargetLevel: null,
+    gateCapTotalXp: null,
+  };
 }
 
 export interface LevelGateRequirement {
@@ -1378,14 +1429,17 @@ export function getLevelInfo(totalXp: number, state?: PlayerState): LevelInfoRes
     nextLevelGate = evaluateLevelGate(level + 1, state);
   }
 
-  const overflowXp = gateBlocked ? Math.max(0, Math.round(remaining - required)) : 0;
+  const clampedCurrentLevelXp = gateBlocked
+    ? Math.min(Math.round(remaining), required)
+    : Math.round(remaining);
+  const overflowXp = 0;
 
   return {
     level,
     xpOnlyLevel,
-    currentLevelXp: Math.round(remaining),
+    currentLevelXp: clampedCurrentLevelXp,
     xpForNextLevel: required,
-    progressPct: Math.min(100, Math.round((remaining / required) * 100)),
+    progressPct: Math.min(100, Math.round((clampedCurrentLevelXp / required) * 100)),
     gateBlocked,
     overflowXp,
     nextLevelGate,

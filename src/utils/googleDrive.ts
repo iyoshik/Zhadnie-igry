@@ -1400,6 +1400,16 @@ export function deepMergePlayerStates(
     secondary.aiHqFavorites ?? []
   ).slice(0, 50);
 
+  const mergedWorkoutSetConfirmations = mergeById(
+    primary.workoutSetConfirmations ?? [],
+    secondary.workoutSetConfirmations ?? []
+  ).slice(0, 200);
+
+  const mergedActionProofConfirmations = mergeById(
+    primary.actionProofConfirmations ?? [],
+    secondary.actionProofConfirmations ?? []
+  ).slice(0, 200);
+
   return {
     ...primary,
     owner: {
@@ -1440,6 +1450,10 @@ export function deepMergePlayerStates(
       watchHours: Math.max(localState.youtube?.watchHours ?? 0, cloudState.youtube?.watchHours ?? 0),
     },
     workoutProgram: preferNonEmptyArray(primary.workoutProgram, secondary.workoutProgram),
+    workoutSetConfirmations:
+      mergedWorkoutSetConfirmations.length > 0 ? mergedWorkoutSetConfirmations : undefined,
+    actionProofConfirmations:
+      mergedActionProofConfirmations.length > 0 ? mergedActionProofConfirmations : undefined,
     version: Math.max(localState.version ?? 1, cloudState.version ?? 1),
     lastActiveDate: mergedLastActiveDate,
     totalXp: Math.max(localState.totalXp ?? 0, cloudState.totalXp ?? 0),

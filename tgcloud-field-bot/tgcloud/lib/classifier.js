@@ -74,13 +74,13 @@ function inferKind(tagsLower, textLower, parsedMetrics, artifactUrl) {
 }
 
 function inferCategory(haystack) {
-  if (/(youtube|ютуб|усатый|жиф|shorts|шортс|ролик|монтаж|превью|сценари)/i.test(haystack)) {
+  if (/(youtube|ютуб|усатый|жиф|shorts|шортс|ролик|монтаж|превью|сценари|#yt_video|#yt_draft|#script_draft|#scenario)/i.test(haystack)) {
     return 'youtube';
   }
-  if (/(англи|english|#en\b|слова|аудир|b1|a2)/i.test(haystack)) {
+  if (/(англи|english|#en\b|#столп_англ|слова|аудир|b1|a2)/i.test(haystack)) {
     return 'english';
   }
-  if (/(турник|подтяг|отжим|присед|брусь|гантел|тренир|силов|планк)/i.test(haystack)) {
+  if (/(турник|подтяг|отжим|присед|брусь|гантел|тренир|силов|планк|#set\d+|#столп_тело)/i.test(haystack)) {
     return 'strength_workout';
   }
   if (/(3\s*км|дорог|ходьб|прогулк|шаг|бег|кардио|маршрут)/i.test(haystack)) {

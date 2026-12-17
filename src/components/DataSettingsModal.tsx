@@ -14,7 +14,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { DriveAutoSyncInfo, PlayerState, QuarantineRecord } from '../types/rpg';
+import type { PlayerState, QuarantineRecord } from '../types/rpg';
 import { computeEventLedgerSummary } from '../utils/eventLedger';
 import {
   FIELD_BRIDGE_SCHEMA_VERSION,
@@ -31,19 +31,16 @@ import {
 import type { SupabaseProfileId, SupabaseSyncInfo } from '../utils/supabaseSync';
 import { PLAYER_STATE_SCHEMA_VERSION } from '../utils/storageGuard';
 import { soundEngine } from '../utils/sound';
-import { GoogleDrivePanel } from './GoogleDrivePanel';
 
 interface DataSettingsModalProps {
   open: boolean;
   onClose: () => void;
   state: PlayerState;
-  driveAutoSyncInfo: DriveAutoSyncInfo;
   supabaseSyncInfo?: SupabaseSyncInfo;
   onSwitchSupabaseProfile?: (mode: SupabaseProfileId | 'auto') => Promise<void> | void;
   onSyncSupabaseNow?: () => void;
   isRestoringData: boolean;
   restoreNotice: { kind: 'ok' | 'info' | 'err'; text: string } | null;
-  onConfirmSessionAutoSync: (enabled: boolean, options?: { syncNow?: boolean }) => void;
   onRestoreLatestData: () => Promise<{ ok: boolean; message: string }>;
   onExportBackup: () => void;
   onImportBackup: (
@@ -61,13 +58,11 @@ export const DataSettingsModal: React.FC<DataSettingsModalProps> = ({
   open,
   onClose,
   state,
-  driveAutoSyncInfo,
   supabaseSyncInfo,
   onSwitchSupabaseProfile,
   onSyncSupabaseNow,
   isRestoringData,
   restoreNotice,
-  onConfirmSessionAutoSync,
   onRestoreLatestData,
   onExportBackup,
   onImportBackup,
@@ -289,7 +284,7 @@ export const DataSettingsModal: React.FC<DataSettingsModalProps> = ({
               <span>Данные, синхронизация и бэкапы</span>
             </h3>
             <p className="text-xs text-[#CFE2D7]/75 mt-0.5">
-              Единый центр управления: Supabase (облако prod/dev) + IndexedDB + Google Drive + экспорт/импорт JSON
+              Основное облако: Supabase (prod / dev) · локальный кэш и офлайн-буфер (IndexedDB) · экспорт/импорт JSON
             </p>
           </div>
           <button
@@ -543,7 +538,7 @@ export const DataSettingsModal: React.FC<DataSettingsModalProps> = ({
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
             <span className="text-[11px] text-[#CFE2D7]/75">
-              Объединяет IndexedDB, резервные и дневные снапшоты, зеркало и Google Drive без потерь:
+              Объединяет Supabase ({supabaseSyncInfo?.profileId ?? 'prod'}), локальный кэш IndexedDB и зеркало без потерь:
             </span>
             <button
               type="button"
@@ -575,14 +570,6 @@ export const DataSettingsModal: React.FC<DataSettingsModalProps> = ({
             </div>
           )}
         </div>
-
-        {/* Google Drive Sync Panel */}
-        <GoogleDrivePanel
-          state={state}
-          autoSyncInfo={driveAutoSyncInfo}
-          onConfirmSessionAutoSync={onConfirmSessionAutoSync}
-          onImportBackup={onImportBackup}
-        />
 
         {/* Field Bridge Contour: iPhone SE 2020 -> tgcloud (SQLite) -> Zhadnie-igry */}
         <div className="rounded-xl bg-[#0B2017]/85 border border-[#C88A3B]/50 p-4 space-y-3">

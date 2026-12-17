@@ -35,6 +35,7 @@ import {
   YAxis,
 } from 'recharts';
 import type {
+  ActionProofMediaType,
   FoodEntry,
   PlayerState,
   WorkoutExercisePlan,
@@ -60,6 +61,11 @@ import {
   inferSleepTimesFromFallback,
 } from '../../utils/adaptiveSteps';
 import { formatMediaPermissionError } from '../../utils/habitsAndBlindSpots';
+import {
+  evaluateWorkoutDayConfirmations,
+  formatSetHashtag,
+  MIN_WORKOUT_SET_INTERVAL_SECONDS,
+} from '../../utils/proofContract';
 
 type BenchmarkField = 'pullups' | 'pushups' | 'squats60s';
 
@@ -110,6 +116,15 @@ interface TrainerFoodTabProps {
     coords: { x: number; y: number }
   ) => void;
   onUpdateWorkoutProgram: (program: WorkoutProgramDay[]) => void;
+  onConfirmWorkoutSet?: (payload: {
+    dateKey: string;
+    programId: string;
+    exerciseId: string;
+    setIndex: number;
+    proofType: ActionProofMediaType;
+    proofRef: string;
+    hashtag: string;
+  }) => { ok: boolean; reason?: string; waitSecondsRemaining?: number };
   onLogStructuredWorkout: (
     payload: StructuredWorkoutPayload,
     coords: { x: number; y: number }
@@ -246,6 +261,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
   onDeleteWeightPhoto,
   onUpdateBenchmark,
   onUpdateWorkoutProgram,
+  onConfirmWorkoutSet,
   onLogStructuredWorkout,
   onAddFood,
   onAddFoodBatch,
@@ -367,6 +383,18 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
   const [newExEquip, setNewExEquip] = useState('');
 
   const [workoutDrafts, setWorkoutDrafts] = useState<Record<string, WorkoutFormDraft>>({});
+  const [activeSetPrompt, setActiveSetPrompt] = useState<{
+    programId: string;
+    exerciseId: string;
+    exerciseName: string;
+    setIndex: number;
+  } | null>(null);
+  const [setProofType, setSetProofType] = useState<ActionProofMediaType>('link');
+  const [setProofRef, setSetProofRef] = useState('');
+  const [setProofNotice, setSetProofNotice] = useState<{
+    kind: 'ok' | 'err';
+    text: string;
+  } | null>(null);
 
   const targets = calculateNutritionTargets(
     state.owner.weightKg,
@@ -1642,7 +1670,13 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                   : calculateWalkingAutoC(0)
                 : calculateFocusAutoC(parsedMin);
             const scorePreview = calculateActionScore(state, day.baseXp, day.category, autoRes.c);
-            const canSubmit = parsedMin > 0 && actualSummaryValid && proofCheck.valid;
+            const setProgress = evaluateWorkoutDayConfirmations(
+              day,
+              todayDateKey,
+              state.workoutSetConfirmations
+            );
+            const canSubmit =
+              setProgress.allConfirmed && parsedMin > 0 && actualSummaryValid && proofCheck.valid;
 
             const coachPreview =
               parsedMin > 0
@@ -1658,6 +1692,11 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                 : null;
 
             const missing: string[] = [];
+            if (!setProgress.allConfirmed) {
+              missing.push(
+                `подтвердить все подходы (${setProgress.confirmedSets}/${setProgress.totalSets} кубиков через кружочек/видео в Telegram #set1..#setN, интервал ≥${MIN_WORKOUT_SET_INTERVAL_SECONDS}с)`
+              );
+            }
             if (parsedMin <= 0) missing.push('минуты (> 0)');
             if (!actualSummaryValid) missing.push('факт подходов/повторов');
             if (!proofCheck.valid) missing.push(`ощущения/факт (ещё ${proofCheck.remaining} симв.)`);
@@ -1702,21 +1741,199 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                   )}
                 </div>
 
-                {/* Plan Exercise List OR Inline Editor */}
+                {/* Plan Exercise List with Strict Set Confirmation Cubes OR Inline Editor */}
                 {!isEditing ? (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                    {day.exercises.map((ex) => (
-                      <div
-                        key={ex.id}
-                        className="rounded-md bg-[#143528]/70 border border-[#5C4018] px-2.5 py-2 space-y-0.5"
+                  <div className="space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <span className="text-[#CFE2D7]/80">
+                        Подтверждение подходов (кружочек/видео в Telegram <code className="font-mono text-[#E6B566]">#set1..#setN</code>, пауза ≥ {MIN_WORKOUT_SET_INTERVAL_SECONDS}с):
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded font-mono font-bold tabular-nums border ${
+                          setProgress.allConfirmed
+                            ? 'bg-emerald-950/60 border-emerald-400/70 text-emerald-200'
+                            : 'bg-amber-950/50 border-amber-500/50 text-amber-200'
+                        }`}
                       >
-                        <div className="font-semibold text-[#F4EFE6]">{ex.name}</div>
-                        <div className="font-mono text-[11px] text-[#E6B566] tabular-nums">
-                          {ex.targetSets} × {ex.targetReps} ·{' '}
-                          <span className="font-sans text-[#CFE2D7]/75">{ex.equipment}</span>
+                        Подходы: {setProgress.confirmedSets}/{setProgress.totalSets}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                      {day.exercises.map((ex) => {
+                        const exProg = setProgress.byExercise[ex.id];
+                        const setCount = exProg?.targetCount ?? 3;
+                        const confirmedMap = exProg?.confirmedMap ?? {};
+                        return (
+                          <div
+                            key={ex.id}
+                            className="rounded-md bg-[#143528]/70 border border-[#5C4018] px-2.5 py-2 space-y-2"
+                          >
+                            <div>
+                              <div className="font-semibold text-[#F4EFE6]">{ex.name}</div>
+                              <div className="font-mono text-[11px] text-[#E6B566] tabular-nums">
+                                {ex.targetSets} × {ex.targetReps} ·{' '}
+                                <span className="font-sans text-[#CFE2D7]/75">{ex.equipment}</span>
+                              </div>
+                            </div>
+
+                            {/* Set Confirmation Cubes */}
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {Array.from({ length: setCount }, (_, idx) => {
+                                const setIndex = idx + 1;
+                                const conf = confirmedMap[setIndex];
+                                const tag = formatSetHashtag(setIndex);
+                                const isSelected =
+                                  activeSetPrompt?.programId === day.id &&
+                                  activeSetPrompt?.exerciseId === ex.id &&
+                                  activeSetPrompt?.setIndex === setIndex;
+                                return (
+                                  <button
+                                    key={`${ex.id}_set_${setIndex}`}
+                                    type="button"
+                                    onClick={() => {
+                                      setSetProofNotice(null);
+                                      if (conf) {
+                                        setSetProofNotice({
+                                          kind: 'ok',
+                                          text: `${ex.name} ${tag} подтверждён (${conf.proofType} · ${new Date(conf.timestamp).toLocaleTimeString('ru-RU')})`,
+                                        });
+                                        return;
+                                      }
+                                      setActiveSetPrompt(
+                                        isSelected
+                                          ? null
+                                          : {
+                                              programId: day.id,
+                                              exerciseId: ex.id,
+                                              exerciseName: ex.name,
+                                              setIndex,
+                                            }
+                                      );
+                                      setSetProofRef('');
+                                    }}
+                                    title={
+                                      conf
+                                        ? `Подтверждён ${tag} (${conf.proofType}, ${new Date(conf.timestamp).toLocaleTimeString('ru-RU')})`
+                                        : `Подход ${tag} не подтверждён — нажмите для инструкции Telegram / ссылки`
+                                    }
+                                    className={`min-w-[44px] h-7 px-1.5 rounded border font-mono text-[10px] font-bold flex items-center justify-center gap-1 transition-colors ${
+                                      conf
+                                        ? 'bg-emerald-500/85 border-emerald-300 text-[#081711]'
+                                        : isSelected
+                                          ? 'bg-amber-950/70 border-[#E6B566] text-[#E6B566]'
+                                          : 'bg-[#081711] border-[#5C4018] text-[#CFE2D7]/70 hover:border-amber-400'
+                                    }`}
+                                  >
+                                    <span>{conf ? '✓' : '□'}</span>
+                                    <span>{tag}</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Inline Set Proof Panel (shows Telegram hashtag + link/proof confirmation with 45s check) */}
+                    {activeSetPrompt && activeSetPrompt.programId === day.id && (
+                      <div className="rounded-lg bg-[#081711]/95 border border-amber-500/55 p-3 space-y-2 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="font-semibold text-amber-200">
+                            Подтверждение подхода {formatSetHashtag(activeSetPrompt.setIndex)} ·{' '}
+                            {activeSetPrompt.exerciseName}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setActiveSetPrompt(null)}
+                            className="text-[#CFE2D7]/70 hover:text-white"
+                            aria-label="Закрыть панель подтверждения подхода"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
                         </div>
+                        <p className="text-[11px] text-[#CFE2D7]/85 leading-snug">
+                          Пустой клик не засчитывает подход. Отправьте кружочек/видео в Telegram-бот с тегом{' '}
+                          <code className="font-mono text-[#E6B566]">
+                            {formatSetHashtag(activeSetPrompt.setIndex)}
+                          </code>{' '}
+                          (или прикрепите ссылку на видео/фото подхода ниже). Между подходами проверяется интервал минимум{' '}
+                          <strong className="text-[#E6B566]">{MIN_WORKOUT_SET_INTERVAL_SECONDS} сек</strong>.
+                        </p>
+                        {onConfirmWorkoutSet && (
+                          <div className="flex flex-col sm:flex-row gap-1.5">
+                            <select
+                              value={setProofType}
+                              onChange={(e) =>
+                                setSetProofType(e.target.value as ActionProofMediaType)
+                              }
+                              className="min-h-[36px] rounded bg-[#143528] border border-[#5C4018] px-2 text-xs text-[#F4EFE6]"
+                              aria-label="Тип доказательства подхода"
+                            >
+                              <option value="link">Ссылка (видео/фото)</option>
+                              <option value="video_note">Кружочек (TG ref)</option>
+                              <option value="video">Видео (TG ref)</option>
+                              <option value="photo">Фото (TG ref)</option>
+                            </select>
+                            <input
+                              type="text"
+                              value={setProofRef}
+                              onChange={(e) => setSetProofRef(e.target.value)}
+                              placeholder={
+                                setProofType === 'link'
+                                  ? 'https://... (ссылка на видео/фото подхода)'
+                                  : 'ID сообщения Telegram (напр. tg_12345) или ссылка'
+                              }
+                              className="flex-1 min-h-[36px] rounded bg-[#143528] border border-[#5C4018] px-2.5 text-xs text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#E6B566]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const res = onConfirmWorkoutSet({
+                                  dateKey: todayDateKey,
+                                  programId: activeSetPrompt.programId,
+                                  exerciseId: activeSetPrompt.exerciseId,
+                                  setIndex: activeSetPrompt.setIndex,
+                                  proofType: setProofType,
+                                  proofRef: setProofRef,
+                                  hashtag: formatSetHashtag(activeSetPrompt.setIndex),
+                                });
+                                if (res.ok) {
+                                  setSetProofNotice({
+                                    kind: 'ok',
+                                    text: `Подход ${formatSetHashtag(activeSetPrompt.setIndex)} (${activeSetPrompt.exerciseName}) подтверждён.`,
+                                  });
+                                  setSetProofRef('');
+                                  setActiveSetPrompt(null);
+                                } else {
+                                  onPlayErrorSound();
+                                  setSetProofNotice({
+                                    kind: 'err',
+                                    text: res.reason ?? 'Не удалось подтвердить подход.',
+                                  });
+                                }
+                              }}
+                              className="btn-3d-gold min-h-[36px] px-3 rounded text-xs shrink-0 whitespace-nowrap"
+                            >
+                              Подтвердить {formatSetHashtag(activeSetPrompt.setIndex)}
+                            </button>
+                          </div>
+                        )}
                       </div>
-                    ))}
+                    )}
+
+                    {setProofNotice && (
+                      <div
+                        className={`rounded-md px-2.5 py-1.5 text-[11px] border ${
+                          setProofNotice.kind === 'ok'
+                            ? 'bg-emerald-950/45 border-emerald-500/45 text-emerald-200'
+                            : 'bg-rose-950/50 border-rose-500/45 text-rose-200'
+                        }`}
+                      >
+                        {setProofNotice.text}
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <div className="space-y-2 rounded-lg bg-[#143528]/80 border border-[#C88A3B]/35 p-3">

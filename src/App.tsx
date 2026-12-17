@@ -1,7 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  CloudDownload,
   Download,
   ShieldCheck,
   X,
@@ -9,6 +8,7 @@ import {
 import type {
   ActionCategory,
   ActionOutcomeCard,
+  ActionProofMediaType,
   AiHqFavoriteItem,
   AutoDifficultyResult,
   Avatar3DSettings,
@@ -16,7 +16,6 @@ import type {
   AvatarViewMode,
   BookItem,
   DeferredTaskItem,
-  DriveAutoSyncInfo,
   EventLogEntry,
   FinanceWeeklyFunnelState,
   FlowPipelineTarget,
@@ -58,6 +57,7 @@ import {
   calculateActionScore,
   calculateFocusAutoC,
   calculateWalkingAutoC,
+  clampTotalXpByLevelGates,
   createInitialRecoveryProgress,
   getLevelInfo,
   getSleepMultiplier,
@@ -66,6 +66,12 @@ import {
   STAT_META,
   validateProofText,
 } from './utils/engine';
+import {
+  evaluateWorkoutDayConfirmations,
+  findVerifiedProofForTarget,
+  getProofHintForTask,
+  validateWorkoutSetConfirmation,
+} from './utils/proofContract';
 import {
   applyFieldInboxRecords,
   buildFieldBridgeExportSnapshot,
@@ -78,22 +84,6 @@ import {
 import {
   compareLocalVsDriveTimestamps,
   deepMergePlayerStates,
-  downloadDriveFileText,
-  DRIVE_AUTH_EVENT,
-  DRIVE_SYNC_FILENAME,
-  DriveAuthExpiredError,
-  findBackupFolder,
-  findLatestSyncBackupInFolder,
-  getAccessToken,
-  isDriveAutoSyncConfirmed,
-  isInitialDriveSyncCompleted,
-  loadDriveSyncMeta,
-  setDriveAutoSyncConfirmed,
-  setInitialDriveSyncCompleted,
-  syncStateToDriveCanonicalFile,
-  updateDriveSyncMeta,
-  type CloudRegressionRisk,
-  type DriveFileItem,
 } from './utils/googleDrive';
 import {
   DAILY_PILLARS,
@@ -599,6 +589,12 @@ function mergeWithBaseState(
         ? parsed.workoutProgram
         : base.workoutProgram,
     workoutHistory: Array.isArray(parsed.workoutHistory) ? parsed.workoutHistory : [],
+    workoutSetConfirmations: Array.isArray(parsed.workoutSetConfirmations)
+      ? parsed.workoutSetConfirmations.slice(0, 200)
+      : undefined,
+    actionProofConfirmations: Array.isArray(parsed.actionProofConfirmations)
+      ? parsed.actionProofConfirmations.slice(0, 200)
+      : undefined,
     lastOutcomeCard: parsed.lastOutcomeCard ?? null,
   };
 
@@ -654,12 +650,6 @@ export default function App() {
   const [activeDrawerGroup, setActiveDrawerGroup] = useState<DrawerGroupId>('day');
   const [particles, setParticles] = useState<XpParticle[]>([]);
   const [hudImpulse, setHudImpulse] = useState<HudImpulseEvent | null>(null);
-  const [driveAutoSyncInfo, setDriveAutoSyncInfo] = useState<DriveAutoSyncInfo>(() => ({
-    confirmedInSession: isDriveAutoSyncConfirmed(),
-    initialSyncComplete: isInitialDriveSyncCompleted(),
-    status: 'idle',
-    lastSyncedAt: loadDriveSyncMeta()?.lastSyncedAt,
-  }));
   const [supabaseSyncInfo, setSupabaseSyncInfo] = useState<SupabaseSyncInfo>(() => {
     const resolvedEnv = resolveSupabaseEnv();
     // Ensure local IDB/localStorage namespace matches resolved profile BEFORE boot hydration reads local storage
@@ -673,26 +663,12 @@ export default function App() {
     };
   });
 
-  const [blockedDriveConflict, setBlockedDriveConflict] = useState<{
-    file: DriveFileItem;
-    cloudJson: string;
-    cloudState: Partial<PlayerState>;
-    risk: CloudRegressionRisk;
-  } | null>(null);
-
   const isIdbHydratedRef = useRef(false);
   const idbBootStartedRef = useRef(false);
   const storageWriteBlockedRef = useRef(false);
   const lastPersistedStateRef = useRef<PlayerState | null>(null);
   const lastQueuedPersistStateRef = useRef<PlayerState | null>(null);
   const lastQuickActionSubmitRef = useRef<{ sig: string; at: number } | null>(null);
-  const suppressNextAutoSyncRef = useRef(false);
-  const autoSyncTimerRef = useRef<number | null>(null);
-  const driveRetryTimerRef = useRef<number | null>(null);
-  const driveRetryCountRef = useRef(0);
-  const driveDirtyRef = useRef(false);
-  const drivePullInFlightRef = useRef(false);
-  const lastDrivePullAtRef = useRef(0);
   const supabaseProfileRef = useRef<SupabaseProfileId>(supabaseSyncInfo.profileId);
   const supabaseInitialPullDoneRef = useRef(false);
   const supabasePullInFlightRef = useRef(false);
@@ -815,7 +791,6 @@ export default function App() {
       }
 
       if (cancelled) return;
-      suppressNextAutoSyncRef.current = true;
       suppressNextSupabasePushRef.current = true;
       latestStateRef.current = hydrated;
       markHydrationComplete();
@@ -853,248 +828,6 @@ export default function App() {
   useEffect(() => {
     soundEngine.setEnabled(state.soundEnabled);
   }, [state.soundEnabled]);
-
-  const pushLocalToDriveNow = useCallback(
-    async (
-      snapshot?: PlayerState,
-      options?: { bypassGuard?: boolean; isRetry?: boolean }
-    ): Promise<{ ok: boolean; error?: string; blocked?: boolean }> => {
-      if (!isIdbHydratedRef.current) {
-        return { ok: false, error: 'Ожидание загрузки IndexedDB перед синхронизацией.' };
-      }
-
-      if (driveRetryTimerRef.current !== null) {
-        window.clearTimeout(driveRetryTimerRef.current);
-        driveRetryTimerRef.current = null;
-      }
-
-      const token = await getAccessToken();
-      if (!token) {
-        setDriveAutoSyncConfirmed(false);
-        setDriveAutoSyncInfo((prev) => ({
-          ...prev,
-          confirmedInSession: false,
-          status: 'needs_reauth',
-          errorMessage: 'Обновите доступ Google Drive в 1 клик (данные надёжно сохранены в IndexedDB).',
-        }));
-        return {
-          ok: false,
-          error: 'Требуется обновить доступ к Google Drive.',
-        };
-      }
-
-      setDriveAutoSyncInfo((prev) => ({
-        ...prev,
-        status: 'syncing',
-        errorMessage: undefined,
-      }));
-
-      try {
-        const targetState = snapshot ?? latestStateRef.current;
-        const jsonContent = JSON.stringify(targetState, null, 2);
-        const result = await syncStateToDriveCanonicalFile(
-          token,
-          jsonContent,
-          loadDriveSyncMeta(),
-          options?.bypassGuard
-            ? undefined
-            : {
-                guardAgainstRegression: true,
-                localState: targetState,
-                todayDateKey: getTodayIso(),
-              }
-        );
-
-        if (result.blocked) {
-          soundEngine.playError();
-          setBlockedDriveConflict({
-            file: result.file,
-            cloudJson: result.cloudJson,
-            cloudState: result.cloudState,
-            risk: result.risk,
-          });
-          setDriveAutoSyncInfo((prev) => ({
-            ...prev,
-            status: 'error',
-            errorMessage:
-              'Автоперезапись Drive остановлена: в облаке больше записей. Выберите «Объединить» или «Восстановить из облака».',
-          }));
-          return {
-            ok: false,
-            blocked: true,
-            error: 'Перезапись заблокирована защитой от потери данных — выберите слияние или восстановление.',
-          };
-        }
-
-        driveDirtyRef.current = false;
-        driveRetryCountRef.current = 0;
-        setDriveAutoSyncInfo((prev) => ({
-          ...prev,
-          confirmedInSession: true,
-          initialSyncComplete: true,
-          status: 'synced',
-          lastSyncedAt: result.meta.lastSyncedAt ?? new Date().toISOString(),
-          errorMessage: undefined,
-        }));
-        return { ok: true };
-      } catch (err) {
-        if (err instanceof DriveAuthExpiredError) {
-          driveRetryCountRef.current = 0;
-          setDriveAutoSyncInfo((prev) => ({
-            ...prev,
-            confirmedInSession: false,
-            status: 'needs_reauth',
-            errorMessage: err.message,
-          }));
-          return { ok: false, error: err.message };
-        }
-
-        driveDirtyRef.current = true;
-        const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
-        const nextRetryNum = driveRetryCountRef.current + 1;
-        if (!offline && nextRetryNum <= 2) {
-          driveRetryCountRef.current = nextRetryNum;
-          const delayMs = nextRetryNum === 1 ? 4500 : 12000;
-          setDriveAutoSyncInfo((prev) => ({
-            ...prev,
-            status: 'error',
-            errorMessage: `Временный сбой сети — автоповтор синхронизации #${nextRetryNum} (данные сохранены в IndexedDB).`,
-          }));
-          driveRetryTimerRef.current = window.setTimeout(() => {
-            driveRetryTimerRef.current = null;
-            void pushLocalToDriveNow(latestStateRef.current, { isRetry: true });
-          }, delayMs);
-        } else {
-          driveRetryCountRef.current = 0;
-          const msg = offline
-            ? 'Нет сети · изменения сохранены в IndexedDB и отправятся при появлении интернета.'
-            : err instanceof Error
-              ? err.message
-              : 'Ошибка автосинхронизации с Google Drive (данные сохранены в IndexedDB).';
-          setDriveAutoSyncInfo((prev) => ({
-            ...prev,
-            status: 'error',
-            errorMessage: msg,
-          }));
-        }
-        return {
-          ok: false,
-          error: err instanceof Error ? err.message : 'Ошибка автосинхронизации с Google Drive.',
-        };
-      }
-    },
-    []
-  );
-
-  // Primary Hydration Lock gate & background pull+merge from dedicated Google Drive folder
-  const pullAndMergeFromDrive = useCallback(
-    async (options?: { pushIfChanged?: boolean; silent?: boolean }): Promise<{ ok: boolean; error?: string }> => {
-      if (!isIdbHydratedRef.current || drivePullInFlightRef.current) {
-        return { ok: false };
-      }
-
-      const token = await getAccessToken();
-      if (!token) {
-        return { ok: false };
-      }
-
-      drivePullInFlightRef.current = true;
-      lastDrivePullAtRef.current = Date.now();
-      if (!options?.silent) {
-        setDriveAutoSyncInfo((prev) => ({
-          ...prev,
-          status: 'checking',
-          errorMessage: undefined,
-        }));
-      }
-
-      try {
-        const folder = await findBackupFolder(token);
-        let cloudFound = false;
-        let finalState = latestStateRef.current;
-
-        if (folder) {
-          const latest = await findLatestSyncBackupInFolder(token, folder.id);
-          if (latest) {
-            cloudFound = true;
-            const cloudText = await downloadDriveFileText(token, latest.id);
-            const cloudParsed = JSON.parse(cloudText) as Partial<PlayerState>;
-            if (cloudParsed && typeof cloudParsed === 'object' && cloudParsed.owner) {
-              const hydratedCloud = mergeWithBaseState(cloudParsed, false);
-              const merged = mergeWithBaseState(
-                deepMergePlayerStates(latestStateRef.current, hydratedCloud),
-                false
-              );
-              merged.lastSavedAt =
-                typeof merged.lastSavedAt === 'string' && merged.lastSavedAt
-                  ? merged.lastSavedAt
-                  : new Date().toISOString();
-
-              storageWriteBlockedRef.current = false;
-              latestStateRef.current = merged;
-              finalState = merged;
-              await persistStateToIdb(merged);
-              suppressNextAutoSyncRef.current = true;
-              setState(merged);
-              updateDriveSyncMeta({
-                folderId: folder.id,
-                folderName: folder.name,
-                fileId: latest.id,
-                lastFileName: latest.name,
-                lastSyncedAt: latest.modifiedTime ?? new Date().toISOString(),
-              });
-            }
-          }
-        }
-
-        // Release Hydration Lock & activate automatic session sync
-        setInitialDriveSyncCompleted(true);
-        setDriveAutoSyncConfirmed(true);
-        const syncedMeta = loadDriveSyncMeta();
-
-        if (!cloudFound || options?.pushIfChanged || driveDirtyRef.current) {
-          const pushRes = await pushLocalToDriveNow(finalState, { bypassGuard: true });
-          return { ok: pushRes.ok, error: pushRes.error };
-        }
-
-        setDriveAutoSyncInfo((prev) => ({
-          ...prev,
-          confirmedInSession: true,
-          initialSyncComplete: true,
-          status: 'synced',
-          lastSyncedAt: syncedMeta?.lastSyncedAt ?? new Date().toISOString(),
-          errorMessage: undefined,
-        }));
-        return { ok: true };
-      } catch (err) {
-        if (err instanceof DriveAuthExpiredError) {
-          setDriveAutoSyncInfo((prev) => ({
-            ...prev,
-            confirmedInSession: false,
-            initialSyncComplete: false,
-            status: 'needs_reauth',
-            errorMessage: err.message,
-          }));
-          return { ok: false, error: err.message };
-        }
-        const msg =
-          err instanceof Error
-            ? err.message
-            : 'Не удалось проверить папку Google Drive — запись в облако временно приостановлена для защиты данных.';
-        if (!options?.silent) {
-          setDriveAutoSyncInfo((prev) => ({
-            ...prev,
-            status: 'error',
-            errorMessage: msg,
-          }));
-        }
-        return { ok: false, error: msg };
-      } finally {
-        drivePullInFlightRef.current = false;
-      }
-    },
-    [persistStateToIdb, pushLocalToDriveNow]
-  );
 
   const pushLocalToSupabaseNow = useCallback(
     async (
@@ -1231,7 +964,6 @@ export default function App() {
           await persistStateToIdb(nextState, {
             allowStarterReset: Boolean(options?.replaceLocal),
           });
-          suppressNextAutoSyncRef.current = true;
           suppressNextSupabasePushRef.current = true;
           setState(nextState);
           supabaseInitialPullDoneRef.current = true;
@@ -1325,7 +1057,6 @@ export default function App() {
       }
       const nextLocalState = mergeWithBaseState(localTarget ?? {}, true);
       latestStateRef.current = nextLocalState;
-      suppressNextAutoSyncRef.current = true;
       suppressNextSupabasePushRef.current = true;
       setState(nextLocalState);
 
@@ -1345,36 +1076,7 @@ export default function App() {
     void pullAndSyncFromSupabase({ pushIfLocalNewer: true, silent: false });
   }, [idbHydrated, pullAndSyncFromSupabase]);
 
-  // Automatic initial pull+merge whenever IndexedDB is ready AND Drive token becomes available
-  useEffect(() => {
-    if (!idbHydrated) return;
-
-    const handleAuthOrReady = () => {
-      const meta = loadDriveSyncMeta();
-      const confirmed = isDriveAutoSyncConfirmed();
-      const initialDone = isInitialDriveSyncCompleted();
-      setDriveAutoSyncInfo((prev) => ({
-        ...prev,
-        confirmedInSession: confirmed,
-        initialSyncComplete: initialDone,
-        lastSyncedAt: meta?.lastSyncedAt ?? prev.lastSyncedAt,
-        status: !confirmed && prev.status === 'syncing' ? 'idle' : prev.status,
-      }));
-
-      void (async () => {
-        const token = await getAccessToken();
-        if (token && !isInitialDriveSyncCompleted()) {
-          await pullAndMergeFromDrive({ pushIfChanged: true, silent: false });
-        }
-      })();
-    };
-
-    handleAuthOrReady();
-    window.addEventListener(DRIVE_AUTH_EVENT, handleAuthOrReady);
-    return () => window.removeEventListener(DRIVE_AUTH_EVENT, handleAuthOrReady);
-  }, [idbHydrated, pullAndMergeFromDrive]);
-
-  // Automatic background sync on visibilitychange, pagehide, focus, and online events
+  // Automatic background sync on visibilitychange, pagehide, focus, and online events (Supabase + local cache)
   useEffect(() => {
     if (!idbHydrated) return;
 
@@ -1392,17 +1094,6 @@ export default function App() {
       ) {
         void pushLocalToSupabaseNow(latestStateRef.current, { keepalive: true });
       }
-      if (
-        driveDirtyRef.current &&
-        isDriveAutoSyncConfirmed() &&
-        isInitialDriveSyncCompleted()
-      ) {
-        if (autoSyncTimerRef.current !== null) {
-          window.clearTimeout(autoSyncTimerRef.current);
-          autoSyncTimerRef.current = null;
-        }
-        void pushLocalToDriveNow(latestStateRef.current);
-      }
     };
 
     const handleVisibilityChange = () => {
@@ -1418,10 +1109,6 @@ export default function App() {
             pushIfLocalNewer: supabaseDirtyRef.current,
             silent: true,
           });
-        }
-        const elapsed = Date.now() - lastDrivePullAtRef.current;
-        if (elapsed >= 20_000) {
-          void pullAndMergeFromDrive({ pushIfChanged: driveDirtyRef.current, silent: true });
         }
       }
     };
@@ -1442,15 +1129,10 @@ export default function App() {
           silent: true,
         });
       }
-      const elapsed = Date.now() - lastDrivePullAtRef.current;
-      if (elapsed >= 25_000) {
-        void pullAndMergeFromDrive({ pushIfChanged: driveDirtyRef.current, silent: true });
-      }
     };
 
     const handleOnline = () => {
       void pullAndSyncFromSupabase({ pushIfLocalNewer: true, silent: true });
-      void pullAndMergeFromDrive({ pushIfChanged: true, silent: true });
     };
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
@@ -1465,74 +1147,9 @@ export default function App() {
       window.removeEventListener('focus', handleFocus);
       window.removeEventListener('online', handleOnline);
     };
-  }, [
-    idbHydrated,
-    pullAndMergeFromDrive,
-    pullAndSyncFromSupabase,
-    pushLocalToDriveNow,
-    pushLocalToSupabaseNow,
-  ]);
+  }, [idbHydrated, pullAndSyncFromSupabase, pushLocalToSupabaseNow]);
 
-  // Clean up any pending retry timer on unmount
-  useEffect(() => {
-    return () => {
-      if (driveRetryTimerRef.current !== null) {
-        window.clearTimeout(driveRetryTimerRef.current);
-      }
-    };
-  }, []);
-
-  const handleConfirmSessionAutoSync = useCallback(
-    (enabled: boolean, options?: { syncNow?: boolean }) => {
-      if (!enabled) {
-        setDriveAutoSyncConfirmed(false);
-        setDriveAutoSyncInfo((prev) => ({
-          ...prev,
-          confirmedInSession: false,
-          status: 'idle',
-          errorMessage: undefined,
-        }));
-        return;
-      }
-
-      void (async () => {
-        const token = await getAccessToken();
-        if (!token) {
-          setDriveAutoSyncConfirmed(false);
-          setDriveAutoSyncInfo((prev) => ({
-            ...prev,
-            confirmedInSession: false,
-            status: 'needs_reauth',
-            errorMessage: 'Войдите в Google Drive — после этого автосинхронизация заработает автоматически.',
-          }));
-          return;
-        }
-
-        if (!isInitialDriveSyncCompleted()) {
-          await pullAndMergeFromDrive({
-            pushIfChanged: options?.syncNow !== false,
-            silent: false,
-          });
-          return;
-        }
-
-        setDriveAutoSyncConfirmed(true);
-        const isNowConfirmed = isDriveAutoSyncConfirmed();
-        setDriveAutoSyncInfo((prev) => ({
-          ...prev,
-          confirmedInSession: isNowConfirmed,
-          initialSyncComplete: isInitialDriveSyncCompleted(),
-          errorMessage: undefined,
-        }));
-        if (isNowConfirmed && options?.syncNow !== false) {
-          void pushLocalToDriveNow(latestStateRef.current);
-        }
-      })();
-    },
-    [pullAndMergeFromDrive, pushLocalToDriveNow]
-  );
-
-  // Autosave to IndexedDB + fast debounced (1.2s) auto-sync to Supabase & Google Drive once Hydration Lock is cleared
+  // Autosave to IndexedDB + fast debounced (1.2s) auto-sync to Supabase once Hydration Lock is cleared
   useEffect(() => {
     if (!idbHydrated || storageWriteBlockedRef.current) {
       return;
@@ -1542,7 +1159,6 @@ export default function App() {
       void persistStateToIdb(state);
     }
 
-    // 1. Supabase cloud autosave (primary cloud source of truth)
     if (suppressNextSupabasePushRef.current) {
       suppressNextSupabasePushRef.current = false;
     } else {
@@ -1558,39 +1174,12 @@ export default function App() {
       }
     }
 
-    // 2. Optional Google Drive mirror autosave
-    if (suppressNextAutoSyncRef.current) {
-      suppressNextAutoSyncRef.current = false;
-    } else {
-      driveDirtyRef.current = true;
-      if (driveAutoSyncInfo.confirmedInSession && driveAutoSyncInfo.initialSyncComplete) {
-        if (autoSyncTimerRef.current !== null) {
-          window.clearTimeout(autoSyncTimerRef.current);
-        }
-        autoSyncTimerRef.current = window.setTimeout(() => {
-          autoSyncTimerRef.current = null;
-          void pushLocalToDriveNow(latestStateRef.current);
-        }, 1200);
-      }
-    }
-
     return () => {
       if (supabaseDebounceTimerRef.current !== null) {
         window.clearTimeout(supabaseDebounceTimerRef.current);
       }
-      if (autoSyncTimerRef.current !== null) {
-        window.clearTimeout(autoSyncTimerRef.current);
-      }
     };
-  }, [
-    idbHydrated,
-    state,
-    driveAutoSyncInfo.confirmedInSession,
-    driveAutoSyncInfo.initialSyncComplete,
-    persistStateToIdb,
-    pushLocalToDriveNow,
-    pushLocalToSupabaseNow,
-  ]);
+  }, [idbHydrated, state, persistStateToIdb, pushLocalToSupabaseNow]);
 
   const spawnParticle = useCallback(
     (x: number, y: number, text: string, subtext?: string, tone: XpParticle['tone'] = 'gold') => {
@@ -1677,7 +1266,6 @@ export default function App() {
           statSummaryParts.push(`${STAT_META[k].short} +${delta.toFixed(1)}`);
         }
 
-        const nextTotalXp = prev.totalXp + score.finalXp;
         const nowLabel = formatNow();
         const nowIso = new Date().toISOString();
         const outcomeKind: ActionOutcomeCard['kind'] =
@@ -1705,6 +1293,22 @@ export default function App() {
 
         const appliedResDeltas = score.resourceDelta;
 
+        const nextResources = {
+          hp: Math.min(100, Math.max(0, Math.round(prev.resources.hp + appliedResDeltas.hp))),
+          mana: Math.min(100, Math.max(0, Math.round(prev.resources.mana + appliedResDeltas.mana))),
+          spirit: Math.min(100, Math.max(0, Math.round(prev.resources.spirit + appliedResDeltas.spirit))),
+        };
+
+        const gateCapProbe: PlayerState = {
+          ...prev,
+          baseStats: nextBaseStats,
+          goalArtifacts: nextGoalArtifacts,
+          resources: nextResources,
+        };
+        const gateCapRes = clampTotalXpByLevelGates(prev.totalXp + score.finalXp, gateCapProbe);
+        const nextTotalXp = gateCapRes.clampedTotalXp;
+        const appliedXpDelta = Math.max(0, nextTotalXp - prev.totalXp);
+
         const createdEvent: EventLogEntry = {
           id: createEventId('ev'),
           timestamp: nowLabel,
@@ -1713,7 +1317,11 @@ export default function App() {
           ...(options?.actionKey ? { actionKey: options.actionKey } : {}),
           semanticActionTag: score.semanticActionTag,
           title,
-          detail: `Факт: ${autoResult.factSummary} → Авто-C ${autoResult.c.toFixed(1)}× (${autoResult.tierLabel}) · Улика: ${score.proofTierLabel} · ${score.antiFarmSummary}`,
+          detail: `Факт: ${autoResult.factSummary} → Авто-C ${autoResult.c.toFixed(1)}× (${autoResult.tierLabel}) · Улика: ${score.proofTierLabel} · ${score.antiFarmSummary}${
+            gateCapRes.cappedByGate && appliedXpDelta < score.finalXp
+              ? ` · Потолок Ворот Ур.${gateCapRes.blockedTargetLevel}`
+              : ''
+          }`,
           proofText: trimmedProof,
           proofTier: score.proofTier,
           proofTierMultiplier: score.proofTierMult,
@@ -1723,8 +1331,11 @@ export default function App() {
                 artifactLabel: formatArtifactLabel(resolvedArtifactUrl),
               }
             : {}),
-          formula: score.formulaText,
-          xpDelta: score.finalXp,
+          formula:
+            gateCapRes.cappedByGate && appliedXpDelta < score.finalXp
+              ? `${score.formulaText} → потолок Ворот Ур.${gateCapRes.blockedTargetLevel} (+${appliedXpDelta} XP)`
+              : score.formulaText,
+          xpDelta: appliedXpDelta,
           statDeltas: score.statDeltas,
           resourceDeltas: appliedResDeltas,
           type: options?.eventType ?? 'quest',
@@ -1740,23 +1351,25 @@ export default function App() {
             c: autoResult.c,
             tierLabel: autoResult.tierLabel,
             category,
-            formulaText: score.formulaText,
+            formulaText: createdEvent.formula,
           },
           todayCategoryCounts: {
             ...prev.todayCategoryCounts,
             [category]: (prev.todayCategoryCounts[category] ?? 0) + 1,
           },
-          resources: {
-            hp: Math.min(100, Math.max(0, Math.round(prev.resources.hp + appliedResDeltas.hp))),
-            mana: Math.min(100, Math.max(0, Math.round(prev.resources.mana + appliedResDeltas.mana))),
-            spirit: Math.min(100, Math.max(0, Math.round(prev.resources.spirit + appliedResDeltas.spirit))),
-          },
+          resources: nextResources,
           eventLog: appendEventToLog(prev.eventLog, createdEvent),
           lastSavedAt: nowIso,
         };
 
         if (options?.extraUpdater) {
-          next = options.extraUpdater(next, score.finalXp);
+          next = options.extraUpdater(next, appliedXpDelta);
+        }
+
+        // Re-check hard gate cap after extraUpdater (in case extraUpdater closed a gate or modified debts/artifacts)
+        const finalCapRes = clampTotalXpByLevelGates(next.totalXp, next);
+        if (finalCapRes.clampedTotalXp !== next.totalXp) {
+          next = { ...next, totalXp: finalCapRes.clampedTotalXp };
         }
 
         const nextLevelInfo = getLevelInfo(next.totalXp, next);
@@ -1771,17 +1384,26 @@ export default function App() {
             coords.x,
             coords.y - 24,
             `УРОВЕНЬ ${nextLevel}!`,
-            `+${score.finalXp} XP`,
+            `+${appliedXpDelta} XP`,
             'emerald'
+          );
+        } else if (nextLevelInfo.gateBlocked && appliedXpDelta === 0) {
+          soundEngine.playClick();
+          spawnParticle(
+            coords.x,
+            coords.y,
+            `Потолок ${nextLevelInfo.currentLevelXp}/${nextLevelInfo.xpForNextLevel} XP`,
+            `Закройте Ворота Ур.${nextLevel + 1}`,
+            'boss'
           );
         } else {
           soundEngine.playXpGain();
           spawnParticle(
             coords.x,
             coords.y,
-            `+${score.finalXp} XP`,
+            `+${appliedXpDelta} XP`,
             nextLevelInfo.gateBlocked
-              ? `XP в запасе · Ворота Ур.${nextLevel + 1}`
+              ? `Потолок Ворот Ур.${nextLevel + 1} · XP остановлен`
               : statSummaryParts.join(' · '),
             options?.eventType === 'recovery' ? 'emerald' : 'gold'
           );
@@ -1948,16 +1570,41 @@ export default function App() {
 
   // Day & Season Handlers
   const handleCompleteQuest = (payload: QuestExecutionPayload, coords: { x: number; y: number }) => {
-    const { quest, autoResult, proofText, walkingMinutesAdded, strengthExercise, strengthReps } =
-      payload;
+    const {
+      quest,
+      autoResult,
+      proofText,
+      artifactUrl,
+      walkingMinutesAdded,
+      strengthExercise,
+      strengthReps,
+    } = payload;
 
-    if (autoResult.c <= 0 || !validateProofText(proofText).valid) {
+    const todayKey = getTodayIso();
+    const proofHint = getProofHintForTask({
+      targetType: 'quest',
+      targetId: quest.id,
+      category: quest.category,
+      title: `${quest.title} ${quest.subtitle}`,
+    });
+    const verifiedProof = findVerifiedProofForTarget(state, {
+      dateKey: todayKey,
+      targetType: proofHint.targetType,
+      targetId: quest.id,
+      artifactUrl,
+      proofText,
+    });
+
+    if (autoResult.c <= 0 || !validateProofText(proofText).valid || !verifiedProof.verified) {
       soundEngine.playError();
       return;
     }
 
     applyScoredAction(quest.title, quest.category, quest.baseXp, coords, autoResult, proofText, {
       eventType: 'quest',
+      artifactUrl: verifiedProof.proofType === 'link' ? verifiedProof.proofRef : normalizeArtifactUrl(artifactUrl),
+      hasPhoto: verifiedProof.proofType === 'photo',
+      hasVoiceInput: verifiedProof.proofType === 'video' || verifiedProof.proofType === 'video_note',
       extraUpdater: (draft) => {
         const nextBenchmarks = { ...draft.benchmarks };
         // Update personal baseline only when strictly positive and above previous baseline
@@ -2031,7 +1678,9 @@ export default function App() {
 
       const isNegative = evalResult.polarity === 'negative';
       const prevLevel = getLevelInfo(prev.totalXp, prev).level;
-      const nextTotalXp = prev.totalXp + (isNegative ? 0 : evalResult.xpDelta);
+      const rawQuickXp = isNegative ? 0 : evalResult.xpDelta;
+      const quickCapRes = clampTotalXpByLevelGates(prev.totalXp + rawQuickXp, prev);
+      const nextTotalXp = quickCapRes.clampedTotalXp;
       const nextLevel = getLevelInfo(nextTotalXp, { ...prev, totalXp: nextTotalXp }).level;
 
       const nextBaseStats = { ...prev.baseStats };
@@ -3433,14 +3082,66 @@ export default function App() {
     }
   };
 
+  const handleConfirmWorkoutSet = (payload: {
+    dateKey: string;
+    programId: string;
+    exerciseId: string;
+    setIndex: number;
+    proofType: ActionProofMediaType;
+    proofRef: string;
+    hashtag: string;
+  }): { ok: boolean; reason?: string; waitSecondsRemaining?: number } => {
+    const validation = validateWorkoutSetConfirmation({
+      existingConfirmations: latestStateRef.current.workoutSetConfirmations ?? [],
+      dateKey: payload.dateKey || getTodayIso(),
+      programId: payload.programId,
+      exerciseId: payload.exerciseId,
+      setIndex: payload.setIndex,
+      proofType: payload.proofType,
+      proofRef: payload.proofRef,
+      hashtag: payload.hashtag,
+      source: 'manual_artifact',
+    });
+
+    if (!validation.ok || !validation.confirmation) {
+      soundEngine.playError();
+      return {
+        ok: false,
+        reason: validation.reason,
+        waitSecondsRemaining: validation.waitSecondsRemaining,
+      };
+    }
+
+    const confirmation = validation.confirmation;
+    soundEngine.playClick();
+    const nowIso = new Date().toISOString();
+    setState((prev) =>
+      commitImmediateState({
+        ...prev,
+        workoutSetConfirmations: [
+          confirmation,
+          ...(prev.workoutSetConfirmations ?? []),
+        ].slice(0, 200),
+        lastSavedAt: nowIso,
+      })
+    );
+    return { ok: true };
+  };
+
   const handleLogStructuredWorkout = (
     payload: StructuredWorkoutPayload,
     coords: { x: number; y: number }
   ) => {
+    const todayKey = getTodayIso();
+    const setProgress = evaluateWorkoutDayConfirmations(
+      payload.programDay,
+      todayKey,
+      latestStateRef.current.workoutSetConfirmations
+    );
     const safeMin = Math.round(payload.actualMinutes);
     const actualCheck = validateProofText(payload.actualSummary, 8);
     const proofCheck = validateProofText(payload.proofText);
-    if (safeMin <= 0 || !actualCheck.valid || !proofCheck.valid) {
+    if (!setProgress.allConfirmed || safeMin <= 0 || !actualCheck.valid || !proofCheck.valid) {
       soundEngine.playError();
       return;
     }
@@ -3786,7 +3487,13 @@ export default function App() {
   ) => {
     const fq = state.finance.quests.find((q) => q.id === questId);
     const proofCheck = validateProofText(proofText);
-    if (!fq || fq.completed || !proofCheck.valid) {
+    const financeProof = findVerifiedProofForTarget(state, {
+      dateKey: getTodayIso(),
+      targetType: 'pillar',
+      targetId: 'finance_income',
+      proofText,
+    });
+    if (!fq || fq.completed || !proofCheck.valid || !financeProof.verified) {
       soundEngine.playError();
       return;
     }
@@ -4023,6 +3730,16 @@ export default function App() {
     const actionKey = `main_step:${dk}`;
 
     if (payload.completed) {
+      const mainProof = findVerifiedProofForTarget(latestStateRef.current, {
+        dateKey: dk,
+        targetType: 'main_step',
+        targetId: 'main_step',
+        artifactUrl: cleanUrl,
+      });
+      if (!mainProof.verified) {
+        soundEngine.playError();
+        return;
+      }
       const coords = payload.coords ?? {
         x: typeof window !== 'undefined' ? window.innerWidth / 2 : 240,
         y: typeof window !== 'undefined' ? window.innerHeight / 3 : 240,
@@ -4045,7 +3762,9 @@ export default function App() {
           outcomeKind: 'quest',
           actionKey,
           isoDateOverride: dk,
-          artifactUrl: cleanUrl,
+          artifactUrl: cleanUrl ?? (mainProof.proofType === 'link' ? mainProof.proofRef : undefined),
+          hasPhoto: mainProof.proofType === 'photo',
+          hasVoiceInput: mainProof.proofType === 'video' || mainProof.proofType === 'video_note',
           highlightText: 'Главный шаг дня (Деньги / Продукт) выполнен · Приоритет 1.2×',
           extraUpdater: (draft) => {
             const nowIso = new Date().toISOString();
@@ -4123,8 +3842,24 @@ export default function App() {
   const handleCompleteBlackoutAction = (payload: {
     title: string;
     category: 'road_3km' | 'youtube' | 'strength_workout';
+    artifactUrl?: string;
     coords?: { x: number; y: number };
   }) => {
+    const hint = getProofHintForTask({
+      targetType: 'blackout',
+      category: payload.category,
+      title: payload.title,
+    });
+    const verified = findVerifiedProofForTarget(latestStateRef.current, {
+      dateKey: getTodayIso(),
+      targetType: hint.targetType,
+      targetId: hint.targetType,
+      artifactUrl: payload.artifactUrl,
+    });
+    if (!verified.verified) {
+      soundEngine.playError();
+      return;
+    }
     const coords = payload.coords ?? {
       x: typeof window !== 'undefined' ? window.innerWidth / 2 : 240,
       y: typeof window !== 'undefined' ? window.innerHeight / 3 : 240,
@@ -4145,6 +3880,9 @@ export default function App() {
       {
         eventType: 'quest',
         outcomeKind: 'quest',
+        artifactUrl: verified.proofType === 'link' ? verified.proofRef : normalizeArtifactUrl(payload.artifactUrl),
+        hasPhoto: verified.proofType === 'photo',
+        hasVoiceInput: verified.proofType === 'video' || verified.proofType === 'video_note',
         highlightText: '[Блэкаут-режим] Автономный контур удержан',
       }
     );
@@ -4430,12 +4168,17 @@ export default function App() {
       };
 
       const prevLevel = getLevelInfo(prev.totalXp, prev).level;
-      const nextTotalXp = prev.totalXp + totalAwardXp;
-      const nextLevel = getLevelInfo(nextTotalXp, {
+      const habitGateProbe: PlayerState = {
         ...prev,
-        totalXp: nextTotalXp,
         baseStats: nextBaseStats,
         resources: nextResources,
+      };
+      const habitCapRes = clampTotalXpByLevelGates(prev.totalXp + totalAwardXp, habitGateProbe);
+      const nextTotalXp = habitCapRes.clampedTotalXp;
+      const appliedHabitXp = Math.max(0, nextTotalXp - prev.totalXp);
+      const nextLevel = getLevelInfo(nextTotalXp, {
+        ...habitGateProbe,
+        totalXp: nextTotalXp,
       }).level;
 
       if (nextLevel > prevLevel || streakMilestone !== null) {
@@ -4452,9 +4195,11 @@ export default function App() {
         spawnParticle(
           coords.x,
           coords.y,
-          `+${totalAwardXp} XP`,
+          habitCapRes.cappedByGate && appliedHabitXp === 0
+            ? `Потолок Ворот Ур.${nextLevel + 1}`
+            : `+${appliedHabitXp} XP`,
           `Нед.${metrics.currentWeekNumber}: ${metrics.currentWeekFilled}/7 · ${metrics.totalCycleDays}/21`,
-          'gold'
+          habitCapRes.cappedByGate && appliedHabitXp === 0 ? 'boss' : 'gold'
         );
       }
 
@@ -4680,16 +4425,20 @@ export default function App() {
       const formulaLine = `База ${combo.bonusXp} XP × Вес приоритета ${Math.round(evaluated.priorityWeightFactor * 100)}% × Контур ${evaluated.contourMultiplier.toFixed(2)}× × ${evaluated.evidenceTier.label} (${evaluated.evidenceTier.multiplier.toFixed(2)}×) = +${effectiveBonusXp} XP`;
 
       const prevLevel = getLevelInfo(prev.totalXp, prev).level;
-      const nextTotalXp = prev.totalXp + effectiveBonusXp;
-      const nextDraft: PlayerState = {
+      const comboGateProbe: PlayerState = {
         ...prev,
-        totalXp: nextTotalXp,
         baseStats: nextBaseStats,
         resources: nextResources,
         habitComboClaims: {
           ...(prev.habitComboClaims ?? {}),
           [weekKey]: nowIso,
         },
+      };
+      const comboCapRes = clampTotalXpByLevelGates(prev.totalXp + effectiveBonusXp, comboGateProbe);
+      const nextTotalXp = comboCapRes.clampedTotalXp;
+      const nextDraft: PlayerState = {
+        ...comboGateProbe,
+        totalXp: nextTotalXp,
         eventLog: appendEventToLog(prev.eventLog, {
           id: createEventId('ev_combo'),
           timestamp: nowLabel,
@@ -4859,6 +4608,16 @@ export default function App() {
     const actionKey = `pillar:${dk}:${payload.pillarId}`;
 
     if (payload.completed) {
+      const pillarProof = findVerifiedProofForTarget(latestStateRef.current, {
+        dateKey: dk,
+        targetType: 'pillar',
+        targetId: payload.pillarId,
+        artifactUrl: cleanArtifactUrl,
+      });
+      if (!pillarProof.verified) {
+        soundEngine.playError();
+        return;
+      }
       const category: ActionCategory = pillarCategoryMap[payload.pillarId] ?? 'strength_workout';
       const coords = payload.coords ?? {
         x: typeof window !== 'undefined' ? window.innerWidth / 2 : 240,
@@ -4884,7 +4643,11 @@ export default function App() {
           outcomeKind: 'quest',
           actionKey,
           isoDateOverride: dk,
-          artifactUrl: cleanArtifactUrl,
+          artifactUrl:
+            cleanArtifactUrl ?? (pillarProof.proofType === 'link' ? pillarProof.proofRef : undefined),
+          hasPhoto: pillarProof.proofType === 'photo',
+          hasVoiceInput:
+            pillarProof.proofType === 'video' || pillarProof.proofType === 'video_note',
           highlightText: `4 Столпа дня: ${payload.completedCount}/${payload.totalCount}`,
           extraUpdater: (draft) => ({
             ...draft,
@@ -4944,12 +4707,20 @@ export default function App() {
     subsDelta: number,
     hoursDelta: number,
     proofText: string,
-    coords: { x: number; y: number }
+    coords: { x: number; y: number },
+    artifactUrl?: string
   ) => {
     const safeSubs = Math.max(0, Math.round(subsDelta));
     const safeHours = Math.max(0, Math.round(hoursDelta));
     const proofCheck = validateProofText(proofText);
-    if ((safeSubs <= 0 && safeHours <= 0) || !proofCheck.valid) {
+    const ytProof = findVerifiedProofForTarget(latestStateRef.current, {
+      dateKey: getTodayIso(),
+      targetType: 'youtube',
+      targetId: 'youtube',
+      artifactUrl,
+      proofText,
+    });
+    if ((safeSubs <= 0 && safeHours <= 0) || !proofCheck.valid || !ytProof.verified) {
       soundEngine.playError();
       return;
     }
@@ -4972,6 +4743,9 @@ export default function App() {
       proofCheck.trimmed,
       {
         eventType: 'quest',
+        artifactUrl: ytProof.proofType === 'link' ? ytProof.proofRef : normalizeArtifactUrl(artifactUrl),
+        hasPhoto: ytProof.proofType === 'photo',
+        hasVoiceInput: ytProof.proofType === 'video' || ytProof.proofType === 'video_note',
         extraUpdater: (draft) => ({
           ...draft,
           youtube: {
@@ -5076,17 +4850,9 @@ export default function App() {
       : restoredCloud;
     finalState.schemaVersion = PLAYER_STATE_SCHEMA_VERSION;
 
-    if (options?.fromDrive && !options?.mergeWithLocal) {
-      suppressNextAutoSyncRef.current = true;
-      finalState.lastSavedAt =
-        typeof parsed.lastSavedAt === 'string' && parsed.lastSavedAt
-          ? parsed.lastSavedAt
-          : (options.fallbackTimestamp ?? new Date().toISOString());
-    } else {
-      finalState.lastSavedAt = new Date().toISOString();
-    }
+    finalState.lastSavedAt = new Date().toISOString();
 
-    // Immediately update ref & persist to IndexedDB before any Drive sync
+    // Immediately update ref & persist to IndexedDB
     storageWriteBlockedRef.current = false;
     latestStateRef.current = finalState;
     void persistStateToIdb(finalState);
@@ -5095,37 +4861,6 @@ export default function App() {
     setState(finalState);
     setStorageWarning(null);
     return { ok: true, mergedState: finalState };
-  };
-
-  const handleResolveBlockedDriveMerge = async () => {
-    if (!blockedDriveConflict) return;
-    const conflict = blockedDriveConflict;
-    setBlockedDriveConflict(null);
-    const hydratedCloud = mergeWithBaseState(conflict.cloudState, false);
-    const merged = mergeWithBaseState(
-      deepMergePlayerStates(latestStateRef.current, hydratedCloud),
-      false
-    );
-    merged.lastSavedAt = new Date().toISOString();
-    storageWriteBlockedRef.current = false;
-    latestStateRef.current = merged;
-    await persistStateToIdb(merged);
-    setStorageWarning(null);
-    suppressNextAutoSyncRef.current = true;
-    setState(merged);
-    soundEngine.playLevelUp();
-    await pushLocalToDriveNow(merged, { bypassGuard: true });
-  };
-
-  const handleResolveBlockedDriveRestore = () => {
-    if (!blockedDriveConflict) return;
-    const conflict = blockedDriveConflict;
-    setBlockedDriveConflict(null);
-    handleImportBackup(conflict.cloudJson, {
-      fromDrive: true,
-      fallbackTimestamp: conflict.file.modifiedTime,
-      mergeWithLocal: false,
-    });
   };
 
   const handleSaveAiHqFavorite = useCallback(
@@ -5213,52 +4948,9 @@ export default function App() {
         supabaseInitialPullDoneRef.current = true;
       }
 
-      // 2. If Google Drive token is active, also pull & merge the latest canonical cloud file
-      let driveChecked = false;
-      let driveHadCloud = false;
-      const token = await getAccessToken();
-      if (token) {
-        driveChecked = true;
-        try {
-          const folder = await findBackupFolder(token);
-          if (folder) {
-            const latest = await findLatestSyncBackupInFolder(token, folder.id);
-            if (latest) {
-              const cloudText = await downloadDriveFileText(token, latest.id);
-              const cloudParsed = JSON.parse(cloudText) as Partial<PlayerState>;
-              if (cloudParsed && typeof cloudParsed === 'object' && cloudParsed.owner) {
-                const hydratedCloud = mergeWithBaseState(cloudParsed, false);
-                merged = mergeWithBaseState(deepMergePlayerStates(merged, hydratedCloud), false);
-                driveHadCloud = true;
-                sourcesUsed.push('Google Диск');
-                updateDriveSyncMeta({
-                  folderId: folder.id,
-                  folderName: folder.name,
-                  fileId: latest.id,
-                  lastFileName: latest.name,
-                  lastSyncedAt: latest.modifiedTime ?? new Date().toISOString(),
-                });
-              }
-            }
-          }
-          setInitialDriveSyncCompleted(true);
-          setDriveAutoSyncConfirmed(true);
-        } catch (driveErr) {
-          if (driveErr instanceof DriveAuthExpiredError) {
-            setDriveAutoSyncInfo((prev) => ({
-              ...prev,
-              confirmedInSession: false,
-              status: 'needs_reauth',
-              errorMessage: driveErr.message,
-            }));
-          }
-        }
-      }
-
       storageWriteBlockedRef.current = false;
       latestStateRef.current = merged;
       await persistStateToIdb(merged);
-      suppressNextAutoSyncRef.current = true;
       setState(merged);
       setStorageWarning(null);
 
@@ -5283,13 +4975,8 @@ export default function App() {
       const uniqueSources = Array.from(new Set(sourcesUsed));
       const sourcesText =
         uniqueSources.length > 0 ? uniqueSources.join(' + ') : 'текущий локальный снимок';
-      const driveHint = !driveChecked
-        ? ' (если данные на другом устройстве — нажмите «Обновить доступ Drive» в полосе выше)'
-        : !driveHadCloud
-          ? ' (в Google Диске файл пока пуст — локальный прогресс сохранён)'
-          : '';
 
-      const msg = `Восстановлено (${sourcesText}, снимок ${savedTimeLabel}): питание сегодня ${foodTodayCount} · всего еды ${merged.foodLog.length} · сон ${sleepDaysCount} дн. · столпы сегодня ${pillarsTodayCount}/4 · избранное AI-Штаба ${favsCount} · ${merged.totalXp} XP.${driveHint}`;
+      const msg = `Восстановлено (${sourcesText}, снимок ${savedTimeLabel}): питание сегодня ${foodTodayCount} · всего еды ${merged.foodLog.length} · сон ${sleepDaysCount} дн. · столпы сегодня ${pillarsTodayCount}/4 · избранное AI-Штаба ${favsCount} · ${merged.totalXp} XP.`;
 
       soundEngine.playLevelUp();
       setRestoreNotice({
@@ -5557,7 +5244,6 @@ export default function App() {
         open={showDataSettingsModal}
         onClose={() => setShowDataSettingsModal(false)}
         state={state}
-        driveAutoSyncInfo={driveAutoSyncInfo}
         supabaseSyncInfo={supabaseSyncInfo}
         onSwitchSupabaseProfile={handleSwitchSupabaseProfile}
         onSyncSupabaseNow={() =>
@@ -5565,7 +5251,6 @@ export default function App() {
         }
         isRestoringData={isRestoringData}
         restoreNotice={restoreNotice}
-        onConfirmSessionAutoSync={handleConfirmSessionAutoSync}
         onRestoreLatestData={handleRestoreLatestData}
         onExportBackup={handleExportBackup}
         onImportBackup={handleImportBackup}
@@ -5601,102 +5286,11 @@ export default function App() {
         </div>
       )}
 
-      {/* Drive Auto-Overwrite Protection Modal */}
-      {blockedDriveConflict && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="drive-regression-guard-title"
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
-        >
-          <div className="deco-panel w-full max-w-lg rounded-xl p-4 sm:p-5 space-y-4 border-amber-400/70">
-            <div className="flex items-start justify-between gap-2">
-              <div className="flex items-center gap-2 text-amber-300">
-                <AlertTriangle className="w-5 h-5 shrink-0" />
-                <h4 id="drive-regression-guard-title" className="font-display text-lg font-bold">
-                  Автоперезапись Google Drive заблокирована
-                </h4>
-              </div>
-              <button
-                type="button"
-                onClick={() => setBlockedDriveConflict(null)}
-                className="w-8 h-8 rounded-md bg-[#143528] border border-[#5C4018] text-[#CFE2D7] hover:text-[#F4EFE6] hover:border-[#C88A3B] flex items-center justify-center"
-                aria-label="Закрыть предупреждение"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="space-y-3 text-xs text-[#CFE2D7] leading-relaxed">
-              <p>
-                Защита прогресса остановила запись в{' '}
-                <strong className="text-[#E6B566]">{DRIVE_SYNC_FILENAME}</strong>, потому что в
-                облачном файле сейчас больше данных, чем в локальном состоянии:
-              </p>
-
-              <ul className="rounded-lg bg-amber-950/40 border border-amber-500/40 p-3 space-y-1 text-amber-100 list-disc pl-6">
-                {blockedDriveConflict.risk.reasons.map((reason) => (
-                  <li key={reason}>{reason}</li>
-                ))}
-              </ul>
-
-              <div className="grid grid-cols-2 gap-2 font-mono text-[11px]">
-                <div className="rounded-lg bg-[#081711]/85 border border-[#5C4018] p-2.5 space-y-1">
-                  <div className="text-[#CFE2D7]/75 font-sans font-semibold">Локально сейчас</div>
-                  <div>Питание сегодня: {blockedDriveConflict.risk.localSummary.foodToday}</div>
-                  <div>4 Столпа сегодня: {blockedDriveConflict.risk.localSummary.pillarsToday}/4</div>
-                  <div>Привычки сегодня: {blockedDriveConflict.risk.localSummary.habitsToday}</div>
-                  <div>Ссылки-артефакты: {blockedDriveConflict.risk.localSummary.goalArtifactsCount}</div>
-                  <div>Хроника: {blockedDriveConflict.risk.localSummary.chronicleTotal}</div>
-                  <div>Опыт: {blockedDriveConflict.risk.localSummary.totalXp} XP</div>
-                </div>
-                <div className="rounded-lg bg-emerald-950/30 border border-emerald-500/40 p-2.5 space-y-1 text-emerald-100">
-                  <div className="text-emerald-300 font-sans font-semibold">В Google Drive</div>
-                  <div>Питание сегодня: {blockedDriveConflict.risk.cloudSummary.foodToday}</div>
-                  <div>4 Столпа сегодня: {blockedDriveConflict.risk.cloudSummary.pillarsToday}/4</div>
-                  <div>Привычки сегодня: {blockedDriveConflict.risk.cloudSummary.habitsToday}</div>
-                  <div>Ссылки-артефакты: {blockedDriveConflict.risk.cloudSummary.goalArtifactsCount}</div>
-                  <div>Хроника: {blockedDriveConflict.risk.cloudSummary.chronicleTotal}</div>
-                  <div>Опыт: {blockedDriveConflict.risk.cloudSummary.totalXp} XP</div>
-                </div>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setBlockedDriveConflict(null)}
-                className="btn-3d-navy min-h-[38px] px-3 rounded-lg text-xs text-[#F4EFE6]"
-              >
-                Отмена
-              </button>
-              <button
-                type="button"
-                onClick={handleResolveBlockedDriveRestore}
-                className="btn-3d-navy min-h-[38px] px-3.5 rounded-lg text-xs text-[#E6B566] flex items-center gap-1.5"
-              >
-                <CloudDownload className="w-3.5 h-3.5" />
-                <span>Восстановить из облака</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleResolveBlockedDriveMerge()}
-                className="btn-3d-emerald min-h-[38px] px-4 rounded-lg text-xs font-bold flex items-center gap-1.5"
-              >
-                <ShieldCheck className="w-3.5 h-3.5" />
-                <span>Объединить данные (без потерь)</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Stitch MMORPG HUD Command Hub + Deep Overlay Drawers */}
       <StitchHudShell
         state={state}
         activeDrawerTab={activeDrawerTab}
         activeDrawerGroup={activeDrawerGroup}
-        driveAutoSyncInfo={driveAutoSyncInfo}
         supabaseSyncInfo={supabaseSyncInfo}
         isRestoringData={isRestoringData}
         storageWarning={storageWarning}
@@ -5940,6 +5534,7 @@ export default function App() {
                 onDeleteWeightPhoto={handleDeleteWeightPhoto}
                 onUpdateBenchmark={handleUpdateBenchmark}
                 onUpdateWorkoutProgram={handleUpdateWorkoutProgram}
+                onConfirmWorkoutSet={handleConfirmWorkoutSet}
                 onLogStructuredWorkout={handleLogStructuredWorkout}
                 onAddFood={handleAddFood}
                 onAddFoodBatch={handleAddFoodBatch}
@@ -5975,7 +5570,7 @@ export default function App() {
                 onPlayScanSound={() => soundEngine.playScan()}
                 onPlayErrorSound={() => soundEngine.playError()}
                 onConfirmMediaPermission={handleConfirmMediaPermission}
-                driveAutoSyncActive={driveAutoSyncInfo.confirmedInSession}
+                driveAutoSyncActive={supabaseSyncInfo.status === 'synced'}
               />
             )}
 
@@ -5996,7 +5591,7 @@ export default function App() {
             {drawerTab === 'goals_lore' && (
               <GoalsLoreTab
                 state={state}
-                driveAutoSyncInfo={driveAutoSyncInfo}
+                supabaseSyncInfo={supabaseSyncInfo}
                 onOpenDataSettings={() => setShowDataSettingsModal(true)}
                 onUpdatePersonalProfile={handleUpdatePersonalProfile}
                 onUpdateYoutube={handleUpdateYoutube}
