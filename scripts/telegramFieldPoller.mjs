@@ -19,6 +19,11 @@ import {
   classifyTelegramMessage,
   rowToBridgeRecord,
 } from '../tgcloud-field-bot/tgcloud/lib/classifier.js';
+import {
+  extractCommand as extractEnglishCommand,
+  handleEnglishTrainerInput,
+  isEnglishModeActive,
+} from '../server/englishTrainer.ts';
 
 // Предотвращаем IPv6/autoSelectFamily таймауты built-in fetch на Linux к api.telegram.org
 dns.setDefaultResultOrder('ipv4first');
@@ -141,6 +146,8 @@ function appendInboxRecord(bridgeRecord) {
   fs.appendFileSync(INBOX_PATH, `${line}\n`, 'utf8');
 }
 
+const MAX_TELEGRAM_VOICE_BYTES = 8 * 1024 * 1024;
+
 async function callTelegramApi(token, method, params = {}) {
   const url = `https://api.telegram.org/bot${token}/${method}`;
   const res = await fetch(url, {
@@ -156,12 +163,72 @@ async function callTelegramApi(token, method, params = {}) {
   return data.result;
 }
 
+async function safeSendChatAction(token, chatId, action = 'typing') {
+  try {
+    await callTelegramApi(token, 'sendChatAction', { chat_id: chatId, action });
+  } catch {
+    // ignore transient typing indicator error
+  }
+}
+
+async function downloadTelegramVoice(token, fileId, mimeTypeHint) {
+  const fileMeta = await callTelegramApi(token, 'getFile', { file_id: fileId });
+  if (!fileMeta?.file_path) {
+    throw new Error('Telegram getFile не вернул file_path.');
+  }
+  if (typeof fileMeta.file_size === 'number' && fileMeta.file_size > MAX_TELEGRAM_VOICE_BYTES) {
+    throw new Error('Голосовое слишком большое (максимум 8 МБ). Запиши ответ покороче.');
+  }
+  const fileUrl = `https://api.telegram.org/file/bot${token}/${fileMeta.file_path}`;
+  const resp = await fetch(fileUrl);
+  if (!resp.ok) {
+    throw new Error(`Не удалось скачать голосовое из Telegram (HTTP ${resp.status}).`);
+  }
+  const arrBuf = await resp.arrayBuffer();
+  const buf = Buffer.from(arrBuf);
+  if (buf.length > MAX_TELEGRAM_VOICE_BYTES) {
+    throw new Error('Голосовое превышает лимит 8 МБ.');
+  }
+  return {
+    mimeType: mimeTypeHint || 'audio/ogg',
+    data: buf.toString('base64'),
+  };
+}
+
+async function safeSendVoice(token, chatId, voice) {
+  if (!voice?.buffer || voice.buffer.length === 0) return;
+  try {
+    const method = voice.mimeType === 'audio/ogg' ? 'sendVoice' : 'sendAudio';
+    const fieldName = voice.mimeType === 'audio/ogg' ? 'voice' : 'audio';
+    const form = new FormData();
+    form.append('chat_id', String(chatId));
+    form.append(
+      fieldName,
+      new Blob([voice.buffer], { type: voice.mimeType }),
+      voice.filename || (voice.mimeType === 'audio/ogg' ? 'english-reply.ogg' : 'english-reply.mp3')
+    );
+
+    const url = `https://api.telegram.org/bot${token}/${method}`;
+    const res = await fetch(url, { method: 'POST', body: form });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data || data.ok !== true) {
+      throw new Error(data?.description || `HTTP ${res.status}`);
+    }
+  } catch (err) {
+    console.warn(`[tg-poller] Не удалось отправить голосовое в чат ${chatId}: ${err.message}`);
+  }
+}
+
 async function safeSendMessage(token, chatId, text) {
   try {
-    await callTelegramApi(token, 'sendMessage', {
-      chat_id: chatId,
-      text,
-    });
+    const MAX_LEN = 3900;
+    const str = String(text || '');
+    for (let i = 0; i < str.length; i += MAX_LEN) {
+      await callTelegramApi(token, 'sendMessage', {
+        chat_id: chatId,
+        text: str.slice(i, i + MAX_LEN),
+      });
+    }
   } catch (err) {
     console.warn(`[tg-poller] Не удалось отправить ответ в чат ${chatId}: ${err.message}`);
   }
@@ -225,7 +292,13 @@ async function processUpdates(token, updates, state, existingIds) {
           '• Еда: "#еда Курица 220г 320 ккал Б:52 Ж:6 У:2"',
           '• Вес: "#вес 75.8 кг утром натощак"',
           '',
-          'На ноутбуке выполни `npm run bot:pull`, затем в приложении открой «Данные → Забрать из /api/field/inbox».',
+          'Разговорный тренер английского:',
+          '• /english — начать знакомство/калибровку или тренировку (10–15 мин)',
+          '• /english_reset — сбросить профиль и пройти знакомство заново',
+          '• /english_status — текущий профиль и счётчик памяти',
+          '• Finish / Закончили — завершить тренировку, получить итог и начислить XP',
+          '',
+          'На ноутбуке выполни `npm run bot:poll` (или `npm run bot:pull`), затем в приложении открой «Данные → Забрать из /api/field/inbox».',
         ].join('\n')
       );
       continue;
@@ -240,6 +313,72 @@ async function processUpdates(token, updates, state, existingIds) {
         `Локальный буфер (data/field-inbox.jsonl): ожидают забора ${pendingLines} · всего принято ботом: ${state.totalSaved}.`
       );
       continue;
+    }
+
+    // Модуль «Разговорный тренер английского» (/english, /english_reset, активная сессия)
+    const englishCmd = extractEnglishCommand(text);
+    const isEnglishCmd =
+      englishCmd === '/english' ||
+      englishCmd === '/english_reset' ||
+      englishCmd === '/english_status' ||
+      englishCmd === '/english_finish';
+    const englishActive = isEnglishModeActive(chatId);
+    const shouldRouteToEnglish =
+      isEnglishCmd || (englishActive && (!cmd || cmd === '/finish'));
+
+    if (shouldRouteToEnglish) {
+      commandsHandled += 1;
+      await safeSendChatAction(token, chatId, 'typing');
+      try {
+        let audioPayload;
+        const voiceObj = message.voice || message.audio;
+        if (voiceObj?.file_id) {
+          audioPayload = await downloadTelegramVoice(
+            token,
+            voiceObj.file_id,
+            voiceObj.mime_type || 'audio/ogg'
+          );
+        }
+
+        const trainerText = String(message.text || message.caption || '').trim();
+        if (!trainerText && !audioPayload) {
+          await safeSendMessage(
+            token,
+            chatId,
+            'В режиме тренера английского отправь текст или голосовое сообщение (или напиши «Закончили» / «Finish» для выхода).'
+          );
+          continue;
+        }
+
+        const result = await handleEnglishTrainerInput({
+          chatId,
+          text: trainerText,
+          audio: audioPayload,
+          withVoice: true,
+        });
+
+        if (result.handled) {
+          if (result.textReply) {
+            await safeSendMessage(token, chatId, result.textReply);
+          }
+          if (result.voice) {
+            await safeSendChatAction(token, chatId, 'record_voice');
+            await safeSendVoice(token, chatId, result.voice);
+          }
+          if (result.xpRecord?.externalId) {
+            existingIds.add(result.xpRecord.externalId);
+          }
+          continue;
+        }
+      } catch (err) {
+        console.error(`[tg-poller][english] Ошибка тренера: ${err.message}`);
+        await safeSendMessage(
+          token,
+          chatId,
+          `⚠️ Тренер английского временно не ответил: ${err.message}\nСессия сохранена — попробуй повторить сообщение или напиши /english_status.`
+        );
+        continue;
+      }
     }
 
     const row = classifyTelegramMessage(message);

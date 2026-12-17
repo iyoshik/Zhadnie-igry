@@ -65,6 +65,7 @@ export interface AiRuntimeConfig {
   baseUrl?: string;
   textModels: string[];
   visionModels: string[];
+  audioModels: string[];
   timeoutMs: number;
 }
 
@@ -100,6 +101,7 @@ export function resolveAiRuntimeConfig(): AiRuntimeConfig {
 
   const envModels = parseModelListEnv(process.env.AI_MODELS || process.env.AI_MODEL);
   const envVisionModels = parseModelListEnv(process.env.AI_VISION_MODELS);
+  const envAudioModels = parseModelListEnv(process.env.AI_AUDIO_MODELS);
 
   const defaultCascade =
     provider === 'gemini'
@@ -108,6 +110,7 @@ export function resolveAiRuntimeConfig(): AiRuntimeConfig {
 
   const textModels = envModels.length > 0 ? envModels : defaultCascade;
   const visionModels = envVisionModels.length > 0 ? envVisionModels : textModels;
+  const audioModels = envAudioModels.length > 0 ? envAudioModels : textModels;
 
   const parsedTimeout = Number(process.env.AI_TIMEOUT_MS);
   const timeoutMs =
@@ -126,6 +129,7 @@ export function resolveAiRuntimeConfig(): AiRuntimeConfig {
     baseUrl,
     textModels,
     visionModels,
+    audioModels,
     timeoutMs,
   };
 }
@@ -305,10 +309,14 @@ function classifyProviderError(err: unknown): ClassifiedError {
 }
 
 export interface AiCallOptions {
-  kind: 'text' | 'vision';
+  kind: 'text' | 'vision' | 'audio';
   systemInstruction?: string;
   userPrompt: string;
   image?: {
+    mimeType: string;
+    data: string;
+  };
+  audio?: {
     mimeType: string;
     data: string;
   };
@@ -394,11 +402,20 @@ async function invokeGeminiModel(
           },
         });
       }
+      if (options.audio) {
+        parts.push({
+          inlineData: {
+            mimeType: options.audio.mimeType,
+            data: options.audio.data,
+          },
+        });
+      }
       parts.push({ text: options.userPrompt });
 
+      const hasInlineMedia = Boolean(options.image || options.audio);
       const response = await client.models.generateContent({
         model,
-        contents: options.image ? { parts } : options.userPrompt,
+        contents: hasInlineMedia ? { parts } : options.userPrompt,
         config: {
           ...(options.systemInstruction ? { systemInstruction: options.systemInstruction } : {}),
           ...(options.jsonMode ? { responseMimeType: 'application/json' } : {}),
@@ -515,7 +532,19 @@ export async function callAiWithCascade(options: AiCallOptions): Promise<AiCallR
     );
   }
 
-  const models = options.kind === 'vision' ? cfg.visionModels : cfg.textModels;
+  const models =
+    options.kind === 'vision'
+      ? cfg.visionModels
+      : options.kind === 'audio'
+        ? cfg.audioModels
+        : cfg.textModels;
+
+  if (options.audio && cfg.provider !== 'gemini') {
+    throw new AiProviderError(
+      'Распознавание голосовых (.ogg) требует AI_PROVIDER=gemini и ключа GEMINI_API_KEY.',
+      { status: 400, code: 'PROVIDER_ERROR', retryable: false }
+    );
+  }
   const geminiClient =
     cfg.provider === 'gemini'
       ? new GoogleGenAI({

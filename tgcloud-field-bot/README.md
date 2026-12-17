@@ -38,3 +38,6 @@
 - **Выгрузка в приложение:**
   - Отправь `/export` — бот пришлёт готовый файл `tgcloud-field-YYYY-MM-DD.json` (в Telegram Desktop достаточно сохранить его и загрузить в **«Жадные Игры → Данные → Импорт .json / .jsonl»**) + текст JSON для вставки с телефона, затем отправь `/ack`.
   - Опционально (если есть HTTPS-туннель к локальному `server.ts`): `/set_bridge https://<host>/api/field/inbox [токен]` → `/push` → в приложении нажать **«Забрать из /api/field/inbox»**.
+- **Разговорный тренер английского (`ENGLISH_TRAINER_SPEC.md`):**
+  - Команды `/english`, `/english_reset`, `/english_status`, завершение фразой `Finish` / `Закончили`.
+  - В локальном режиме работает через `npm run bot:poll` напрямую с Gemini API и `edge-tts`; в облачном `tgcloud` — проксируется на `/api/english/message` через заданный `/set_bridge`.

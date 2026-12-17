@@ -1,4 +1,4 @@
-import 'dotenv/config';
+import dotenv from 'dotenv';
 import express from 'express';
 import type { Request, Response } from 'express';
 import path from 'node:path';
@@ -11,9 +11,17 @@ import {
   parseJsonFromAiText,
   resolveAiRuntimeConfig,
 } from './server/aiProvider.ts';
+import {
+  getEnglishPublicSnapshot,
+  handleEnglishTrainerInput,
+} from './server/englishTrainer.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+// Загружаем .env.local и .env без перезаписи уже заданных переменных окружения
+dotenv.config({ path: path.join(__dirname, '.env.local') });
+dotenv.config({ path: path.join(__dirname, '.env') });
 
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -434,6 +442,105 @@ async function startServer() {
     } catch (err) {
       console.error('[Field Inbox Ack Error]', err);
       res.status(500).json({ error: 'Не удалось подтвердить очистку буфера.' });
+    }
+  });
+
+  // Разговорный тренер английского (ENGLISH_TRAINER_SPEC.md)
+  // Работает строго по явному запросу (/english, /english_reset, сообщения в сессии, Finish/Закончили)
+  app.get('/api/english/state', (req: Request, res: Response) => {
+    if (!checkFieldBridgeAuth(req, res)) return;
+    const chatId = String(req.query.chatId || 'default').trim() || 'default';
+    res.json({
+      ok: true,
+      chatId,
+      ...getEnglishPublicSnapshot(chatId),
+    });
+  });
+
+  app.post('/api/english/reset', async (req: Request, res: Response) => {
+    if (!checkFieldBridgeAuth(req, res)) return;
+    try {
+      const body = (req.body || {}) as { chatId?: string | number; all?: boolean };
+      const chatId = body.chatId ?? 'default';
+      const result = await handleEnglishTrainerInput({
+        chatId,
+        text: body.all ? '/english_reset all' : '/english_reset',
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      console.error('[English Reset Error]', err);
+      const formatted = formatAiHttpError(err);
+      res.status(formatted.status).json({ error: formatted.error, code: formatted.code });
+    }
+  });
+
+  app.post('/api/english/message', async (req: Request, res: Response) => {
+    if (!checkFieldBridgeAuth(req, res)) return;
+    const abortCtrl = createRequestAbortController(res);
+    try {
+      const body = (req.body || {}) as {
+        chatId?: string | number;
+        text?: unknown;
+        audioBase64?: unknown;
+        audioMimeType?: unknown;
+        withVoice?: unknown;
+      };
+
+      const chatId = body.chatId ?? 'default';
+      const text = typeof body.text === 'string' ? body.text.trim() : '';
+      const rawAudio = typeof body.audioBase64 === 'string' ? body.audioBase64.trim() : '';
+      const audioMimeType =
+        typeof body.audioMimeType === 'string' && body.audioMimeType.startsWith('audio/')
+          ? body.audioMimeType
+          : 'audio/ogg';
+      const cleanAudio = rawAudio.includes(',') ? rawAudio.split(',')[1] : rawAudio;
+
+      if (!text && cleanAudio.length < 32) {
+        res.status(400).json({
+          error: 'Передайте text (например /english, реплику или Finish) либо audioBase64 (.ogg).',
+        });
+        return;
+      }
+
+      const result = await handleEnglishTrainerInput({
+        chatId,
+        text,
+        ...(cleanAudio.length >= 32 ? { audio: { mimeType: audioMimeType, data: cleanAudio } } : {}),
+        withVoice: Boolean(body.withVoice),
+        signal: abortCtrl.signal,
+      });
+
+      res.json({
+        ok: true,
+        handled: result.handled,
+        mode: result.mode,
+        phase: result.phase,
+        textReply: result.textReply,
+        ...(result.voiceText ? { voiceText: result.voiceText } : {}),
+        ...(result.transcript ? { transcript: result.transcript } : {}),
+        ...(result.voice
+          ? {
+              voiceBase64: result.voice.buffer.toString('base64'),
+              voiceMimeType: result.voice.mimeType,
+              voiceFilename: result.voice.filename,
+              voiceEngine: result.voice.engine,
+            }
+          : {}),
+        ...(result.profileSaved ? { profileSaved: result.profileSaved } : {}),
+        ...(result.xpRecord ? { xpRecord: result.xpRecord, xpQueued: Boolean(result.xpQueued) } : {}),
+        ...(result.modelUsed ? { modelUsed: result.modelUsed } : {}),
+      });
+    } catch (err) {
+      if (abortCtrl.signal.aborted) return;
+      console.error('[English Message Error]', err);
+      const formatted = formatAiHttpError(err);
+      res.status(formatted.status).json({
+        error: formatted.error,
+        code: formatted.code,
+        retryable: formatted.retryable,
+      });
+    } finally {
+      abortCtrl.cleanup();
     }
   });
 

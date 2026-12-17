@@ -51,6 +51,131 @@ async function sendChunkedText(chatId, text) {
   }
 }
 
+function bytesToBase64(bytes) {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(b64) {
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+function deriveEnglishApiUrl(bridgeInboxUrl) {
+  if (!bridgeInboxUrl) return '';
+  if (/\/api\/field\/inbox\/?$/i.test(bridgeInboxUrl)) {
+    return bridgeInboxUrl.replace(/\/api\/field\/inbox\/?$/i, '/api/english/message');
+  }
+  return `${bridgeInboxUrl.replace(/\/+$/, '')}/api/english/message`;
+}
+
+async function resolveTelegramVoiceBase64(message) {
+  const voiceObj = message.voice || message.audio;
+  if (!voiceObj?.file_id) return null;
+  if (typeof api.downloadFile === 'function') {
+    const raw = await api.downloadFile(voiceObj.file_id);
+    const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+    return {
+      audioBase64: bytesToBase64(bytes),
+      audioMimeType: voiceObj.mime_type || 'audio/ogg',
+    };
+  }
+  return null;
+}
+
+async function forwardToEnglishBridge(chatId, message) {
+  const bridgeUrl = await getConfigValue('bridge_inbox_url');
+  const englishUrl = deriveEnglishApiUrl(bridgeUrl);
+  if (!englishUrl) {
+    await api.sendMessage({
+      chat_id: chatId,
+      text: [
+        'Для разговорного тренера английского (Gemini + edge-tts) нужен локальный сервер Zhadnie-igry.',
+        'Вариант 1 (без туннеля): запусти на ноутбуке `npm run bot:poll` — команды /english и /english_reset заработают сразу с голосом.',
+        'Вариант 2 (через tgcloud): привяжи HTTPS-адрес сервера командой `/set_bridge https://<host>/api/field/inbox [токен]`.',
+      ].join('\n'),
+    });
+    return;
+  }
+
+  const token = await getConfigValue('field_bridge_token');
+  const headers = { 'Content-Type': 'application/json' };
+  if (token) headers['X-Field-Token'] = token;
+
+  const payload = {
+    chatId,
+    text: String(message.text || message.caption || '').trim(),
+    withVoice: true,
+  };
+
+  try {
+    const voiceData = await resolveTelegramVoiceBase64(message);
+    if (voiceData) {
+      payload.audioBase64 = voiceData.audioBase64;
+      payload.audioMimeType = voiceData.audioMimeType;
+    }
+  } catch (voiceErr) {
+    await api.sendMessage({
+      chat_id: chatId,
+      text: `Не удалось передать голосовое на сервер (${voiceErr instanceof Error ? voiceErr.message : 'ошибка'}). Попробуй ответить текстом или через локальный npm run bot:poll.`,
+    });
+    return;
+  }
+
+  try {
+    const resp = await fetch(englishUrl, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    });
+    const data = await resp.json().catch(() => null);
+    if (!resp.ok || !data?.ok) {
+      await api.sendMessage({
+        chat_id: chatId,
+        text: `Сервер тренера английского вернул ошибку: ${data?.error || `HTTP ${resp.status}`}`,
+      });
+      return;
+    }
+
+    const activeFlag = data.mode && data.mode !== 'idle' ? '1' : '0';
+    await setConfigValue(`english_active_${chatId}`, activeFlag);
+
+    if (data.textReply) {
+      await sendChunkedText(chatId, data.textReply);
+    }
+
+    if (data.voiceBase64) {
+      const bytes = base64ToBytes(data.voiceBase64);
+      const mimeType = data.voiceMimeType || 'audio/ogg';
+      const filename = data.voiceFilename || 'english-reply.ogg';
+      if (mimeType === 'audio/ogg' && typeof api.sendVoice === 'function') {
+        await api.sendVoice({
+          chat_id: chatId,
+          voice: new InputFile(bytes, filename, { type: mimeType }),
+        });
+      } else if (typeof api.sendAudio === 'function') {
+        await api.sendAudio({
+          chat_id: chatId,
+          audio: new InputFile(bytes, filename, { type: mimeType }),
+        });
+      }
+    }
+  } catch (err) {
+    await api.sendMessage({
+      chat_id: chatId,
+      text: `Нет связи с сервером тренера английского (${err instanceof Error ? err.message : 'сеть'}).`,
+    });
+  }
+}
+
 /**
  * Основной обработчик входящих сообщений Telegram Serverless (@tgcloud/cli 0.2.0).
  * Принимает текст, фото, голосовые, видеокружки (video_note) и ссылки с iPhone SE 2020,
@@ -101,6 +226,9 @@ export default async function handleMessage(message) {
           '/ack [externalId] — пометить записи как принятые в Zhadnie-igry',
           '/set_bridge <https-url> [token] — сохранить URL /api/field/inbox в SQLite',
           '/push — отправить очередь на сохранённый /api/field/inbox',
+          '/english — разговорный тренер английского (знакомство или тренировка 10–15 мин)',
+          '/english_reset — сбросить профиль тренера английского',
+          '/english_status — статус профиля и памяти тренера',
         ].join('\n'),
     });
     return;
@@ -282,6 +410,18 @@ export default async function handleMessage(message) {
         text: `Нет соединения с ${inboxUrl} (${err instanceof Error ? err.message : 'сеть'}). Используй /export.`,
       });
     }
+    return;
+  }
+
+  // Маршрутизация модуля «Разговорный тренер английского» через мост server.ts (/api/english/message)
+  const isEnglishCmd =
+    cmd === '/english' ||
+    cmd === '/english_reset' ||
+    cmd === '/english_status' ||
+    cmd === '/english_finish';
+  const isEnglishActive = (await getConfigValue(`english_active_${chatId}`)) === '1';
+  if (isEnglishCmd || (isEnglishActive && (!cmd || cmd === '/finish'))) {
+    await forwardToEnglishBridge(chatId, message);
     return;
   }
 
