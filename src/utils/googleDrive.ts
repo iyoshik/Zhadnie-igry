@@ -33,6 +33,7 @@ import {
   resolveFoodEntryDateKey,
 } from './pillarsCalendar';
 import { normalizeUniqueSortedDates } from './habitsAndBlindSpots';
+import { isLikelyEmptyDefaultState } from './stateStorage';
 
 export const SCOPES = [
   'https://www.googleapis.com/auth/drive',
@@ -965,54 +966,6 @@ function mergeRecordNonEmpty<T>(
   return result;
 }
 
-function isLikelyFreshStarterState(st: Partial<PlayerState>): boolean {
-  const xp = typeof st.totalXp === 'number' ? st.totalXp : 0;
-  const foods = Array.isArray(st.foodLog) ? st.foodLog.length : 0;
-  const events = Array.isArray(st.eventLog) ? st.eventLog.length : 0;
-  const quickCount = Array.isArray(st.quickActionLog) ? st.quickActionLog.length : 0;
-  const sleepLogs = st.sleepLogByDate ? Object.keys(st.sleepLogByDate).length : 0;
-  const sleepHoursCount = st.sleepByDate ? Object.keys(st.sleepByDate).length : 0;
-  const hasManualSleep =
-    typeof st.sleepManuallySetAt === 'string' && st.sleepManuallySetAt.trim().length > 0;
-  const favs = Array.isArray(st.aiHqFavorites) ? st.aiHqFavorites.length : 0;
-  const habitCheckins = Array.isArray(st.habits)
-    ? st.habits.reduce((s, h) => s + (Array.isArray(h.completedDates) ? h.completedDates.length : 0), 0)
-    : 0;
-  const completedPillars = st.dailyPillarsByDate
-    ? Object.values(st.dailyPillarsByDate).reduce(
-        (acc, dayMap) => acc + Object.values(dayMap ?? {}).filter(Boolean).length,
-        0
-      )
-    : 0;
-  const completedMainSteps = st.mainStepByDate
-    ? Object.values(st.mainStepByDate).filter((m) => Boolean(m && (m.completed || m.artifactUrl)))
-        .length
-    : 0;
-  const completedQuests = Array.isArray(st.quests)
-    ? st.quests.filter((q) => Boolean(q?.completedToday || (q?.completedCount ?? 0) > 0)).length
-    : 0;
-  const workoutsCount = Array.isArray(st.workoutHistory) ? st.workoutHistory.length : 0;
-  const thoughtsCount = Array.isArray(st.thoughts) ? st.thoughts.length : 0;
-  const streakDays = typeof st.streakDays === 'number' ? st.streakDays : 0;
-  return (
-    xp <= 120 &&
-    foods === 0 &&
-    events <= 4 &&
-    quickCount === 0 &&
-    sleepLogs === 0 &&
-    sleepHoursCount === 0 &&
-    !hasManualSleep &&
-    favs === 0 &&
-    habitCheckins === 0 &&
-    completedPillars === 0 &&
-    completedMainSteps === 0 &&
-    completedQuests === 0 &&
-    workoutsCount === 0 &&
-    thoughtsCount === 0 &&
-    streakDays === 0
-  );
-}
-
 /**
  * Non-destructive deep field-level merge of local and cloud PlayerState objects.
  * Preserves food, sleep, 21-day habits & streaks, goals/steps/artifacts, relapses,
@@ -1024,8 +977,8 @@ export function deepMergePlayerStates(
   cloudState: PlayerState
 ): PlayerState {
   const cmp = compareLocalVsDriveTimestamps(localState.lastSavedAt, undefined, cloudState.lastSavedAt);
-  const localLooksFresh = isLikelyFreshStarterState(localState);
-  const cloudLooksFresh = isLikelyFreshStarterState(cloudState);
+  const localLooksFresh = isLikelyEmptyDefaultState(localState);
+  const cloudLooksFresh = isLikelyEmptyDefaultState(cloudState);
   const localXp = typeof localState.totalXp === 'number' ? localState.totalXp : 0;
   const cloudXp = typeof cloudState.totalXp === 'number' ? cloudState.totalXp : 0;
   const countActivityRecords = (st: PlayerState): number => {

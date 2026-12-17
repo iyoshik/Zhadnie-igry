@@ -17,7 +17,6 @@ import type {
   BookItem,
   DeferredTaskItem,
   DriveAutoSyncInfo,
-  EveningReviewSummary,
   EventLogEntry,
   FinanceWeeklyFunnelState,
   FlowPipelineTarget,
@@ -77,6 +76,7 @@ import {
   buildCoachRecommendation,
 } from './utils/advisors';
 import {
+  compareLocalVsDriveTimestamps,
   deepMergePlayerStates,
   downloadDriveFileText,
   DRIVE_AUTH_EVENT,
@@ -122,21 +122,25 @@ import {
 import { soundEngine } from './utils/sound';
 import { sanitizePhotoForStorage } from './utils/imageCompress';
 import {
-  cleanupLegacyLocalStorageStateKeys,
   flushPendingIdbWrite,
   isLikelyEmptyDefaultState,
   markHydrationComplete,
   readAllLocalRecoverySnapshots,
-  readLegacyLocalStorageSnapshot,
   requestPersistentStorage,
   resetHydrationLockForBoot,
-  saveCorruptRecoveryRawToIdb,
   saveQuarantineRecordToIdb,
   selectLiveBootSnapshots,
-  writeDevLastGoodState,
+  setActiveStorageNamespace,
   writePlayerStateToIdb,
-  type LegacyLocalStorageSnapshot,
 } from './utils/stateStorage';
+import {
+  fetchPlayerStateFromSupabase,
+  resolveSupabaseEnv,
+  setSupabaseEnvOverride,
+  upsertPlayerStateToSupabase,
+  type SupabaseProfileId,
+  type SupabaseSyncInfo,
+} from './utils/supabaseSync';
 import {
   appendQuarantineRecords,
   PLAYER_STATE_SCHEMA_VERSION,
@@ -243,17 +247,13 @@ function upsertGoalArtifactList(
 }
 
 /**
- * Pure deep field-level hydration for IndexedDB and JSON/Drive backups.
- * Never reads or mutates localStorage directly; optional legacySnapshot is used
- * strictly during one-time migration from legacy localStorage into IndexedDB.
- * Never injects hardcoded demo food entries.
+ * Pure deep field-level hydration for local cache and cloud (Supabase / Drive / JSON) snapshots.
+ * Never reads or mutates localStorage directly and never injects hardcoded demo food entries.
  */
 function mergeWithBaseState(
   parsed: Partial<PlayerState>,
-  resetDailyIfNewDay: boolean,
-  options?: { legacySnapshot?: LegacyLocalStorageSnapshot }
+  resetDailyIfNewDay: boolean
 ): PlayerState {
-  const legacy = options?.legacySnapshot;
   const base = createInitialState();
   const todayKey = getTodayIso();
 
@@ -341,41 +341,16 @@ function mergeWithBaseState(
       return ev;
     }
   );
-  const combinedInputPillars: Record<string, Record<string, boolean>> = {
-    ...(legacy?.pillarsByDate ?? {}),
-  };
-  if (parsed.dailyPillarsByDate && typeof parsed.dailyPillarsByDate === 'object') {
-    for (const [dk, map] of Object.entries(parsed.dailyPillarsByDate)) {
-      if (!map || typeof map !== 'object') continue;
-      const existing = combinedInputPillars[dk] ?? {};
-      const next: Record<string, boolean> = { ...existing };
-      for (const [pid, done] of Object.entries(map)) {
-        next[pid] = Boolean(next[pid] || done);
-      }
-      combinedInputPillars[dk] = next;
-    }
-  }
+  const pillarsByDate = reconcilePillarsFromChronicle(rawEventLog, parsed.dailyPillarsByDate);
+  const finalEventLog: EventLogEntry[] = [...rawEventLog];
 
-  const { pillarsByDate, restoredDec1Entry } = reconcilePillarsFromChronicle(
-    rawEventLog,
-    combinedInputPillars,
-    todayKey,
-    { includeLocalStorage: false }
-  );
-
-  const finalEventLog: EventLogEntry[] = restoredDec1Entry
-    ? appendEventToLog(rawEventLog, restoredDec1Entry)
-    : [...rawEventLog];
-
-  // Reconcile per-day sleep hours & bedtime/wakeTime logs (pure: uses parsed + optional legacy migration snapshot)
+  // Reconcile per-day sleep hours & bedtime/wakeTime logs
   const mergedSleepByDate: Record<string, number> = {
-    ...(legacy?.sleepByDate ?? {}),
     ...(parsed.sleepByDate ?? {}),
   };
   const mergedSleepLogByDate: Record<string, SleepLogEntry> = {};
-  const addSleepLogSource = (src?: Record<string, SleepLogEntry>) => {
-    if (!src || typeof src !== 'object') return;
-    for (const [dk, entry] of Object.entries(src)) {
+  if (parsed.sleepLogByDate && typeof parsed.sleepLogByDate === 'object') {
+    for (const [dk, entry] of Object.entries(parsed.sleepLogByDate)) {
       if (
         entry &&
         typeof entry === 'object' &&
@@ -398,9 +373,7 @@ function mergeWithBaseState(
         }
       }
     }
-  };
-  addSleepLogSource(legacy?.sleepLogByDate);
-  addSleepLogSource(parsed.sleepLogByDate);
+  }
 
   const parsedOwnerSleep =
     typeof parsed.owner?.sleepHours === 'number' &&
@@ -421,22 +394,9 @@ function mergeWithBaseState(
     return resolvedDate ? { ...textOnly, isoDate: resolvedDate } : textOnly;
   };
 
-  let mergedFoodLog: FoodEntry[] = (
+  const mergedFoodLog: FoodEntry[] = (
     Array.isArray(parsed.foodLog) ? parsed.foodLog : base.foodLog
   ).map(normalizeFoodEntry);
-
-  if (legacy && legacy.foodLogMirror.length > 0) {
-    const cleanLegacyFood = legacy.foodLogMirror.map(normalizeFoodEntry);
-    if (mergedFoodLog.length === 0) {
-      mergedFoodLog = cleanLegacyFood;
-    } else {
-      const seenIds = new Set(mergedFoodLog.map((f) => f.id).filter(Boolean));
-      const extras = cleanLegacyFood.filter((f) => f.id && !seenIds.has(f.id));
-      if (extras.length > 0) {
-        mergedFoodLog = [...extras, ...mergedFoodLog];
-      }
-    }
-  }
 
   // Exact sleep resolution: user-saved value for today > parsed owner.sleepHours > base
   const resolvedSleepHours: number = (() => {
@@ -461,44 +421,25 @@ function mergeWithBaseState(
   })();
 
   const mergedMainStepByDate: Record<string, { text: string; completed: boolean; artifactUrl?: string }> = {
-    ...(legacy?.mainStepByDate ?? {}),
     ...(parsed.mainStepByDate ?? {}),
   };
 
   const mergedCustomPillarTasks: Record<string, string> = {
-    ...(legacy?.customPillarTasks ?? {}),
     ...(parsed.customPillarTasks ?? {}),
   };
 
-  const mergedEveningReviewByDate: Record<string, EveningReviewSummary> = {
-    ...(legacy?.eveningReviewByDate ?? {}),
-    ...(parsed.eveningReviewByDate ?? {}),
-  };
+  const mergedEveningReviewByDate =
+    parsed.eveningReviewByDate && typeof parsed.eveningReviewByDate === 'object'
+      ? { ...parsed.eveningReviewByDate }
+      : undefined;
 
-  let mergedFinanceWeeklyFunnel: FinanceWeeklyFunnelState | undefined = parsed.financeWeeklyFunnel;
-  if (legacy?.financeWeeklyFunnel) {
-    const lf = legacy.financeWeeklyFunnel;
-    if (
-      !mergedFinanceWeeklyFunnel ||
-      lf.weekStart > mergedFinanceWeeklyFunnel.weekStart ||
-      (lf.weekStart === mergedFinanceWeeklyFunnel.weekStart &&
-        lf.touches + lf.demos > mergedFinanceWeeklyFunnel.touches + mergedFinanceWeeklyFunnel.demos)
-    ) {
-      mergedFinanceWeeklyFunnel = lf;
-    }
-  }
+  const mergedFinanceWeeklyFunnel = parsed.financeWeeklyFunnel;
 
   const mergedMediaPermissions: MediaPermissionsState = {
-    cameraConfirmed: Boolean(
-      parsed.mediaPermissions?.cameraConfirmed || legacy?.mediaPermissions?.cameraConfirmed
-    ),
-    micConfirmed: Boolean(
-      parsed.mediaPermissions?.micConfirmed || legacy?.mediaPermissions?.micConfirmed
-    ),
-    cameraConfirmedAt:
-      parsed.mediaPermissions?.cameraConfirmedAt ?? legacy?.mediaPermissions?.cameraConfirmedAt,
-    micConfirmedAt:
-      parsed.mediaPermissions?.micConfirmedAt ?? legacy?.mediaPermissions?.micConfirmedAt,
+    cameraConfirmed: Boolean(parsed.mediaPermissions?.cameraConfirmed),
+    micConfirmed: Boolean(parsed.mediaPermissions?.micConfirmed),
+    cameraConfirmedAt: parsed.mediaPermissions?.cameraConfirmedAt,
+    micConfirmedAt: parsed.mediaPermissions?.micConfirmedAt,
   };
 
   const normalizedHabits: HabitItem[] = Array.isArray(parsed.habits)
@@ -597,7 +538,9 @@ function mergeWithBaseState(
         ? { ...parsed.quickActionTodayCounts }
         : {},
     eveningReviewByDate:
-      Object.keys(mergedEveningReviewByDate).length > 0 ? mergedEveningReviewByDate : undefined,
+      mergedEveningReviewByDate && Object.keys(mergedEveningReviewByDate).length > 0
+        ? mergedEveningReviewByDate
+        : undefined,
     financeWeeklyFunnel: mergedFinanceWeeklyFunnel,
     habits: normalizedHabits,
     habitComboClaims:
@@ -717,6 +660,18 @@ export default function App() {
     status: 'idle',
     lastSyncedAt: loadDriveSyncMeta()?.lastSyncedAt,
   }));
+  const [supabaseSyncInfo, setSupabaseSyncInfo] = useState<SupabaseSyncInfo>(() => {
+    const resolvedEnv = resolveSupabaseEnv();
+    // Ensure local IDB/localStorage namespace matches resolved profile BEFORE boot hydration reads local storage
+    setActiveStorageNamespace(resolvedEnv.profileId);
+    return {
+      profileId: resolvedEnv.profileId,
+      envSource: resolvedEnv.source,
+      envReason: resolvedEnv.reason,
+      status: 'idle',
+      initialPullDone: false,
+    };
+  });
 
   const [blockedDriveConflict, setBlockedDriveConflict] = useState<{
     file: DriveFileItem;
@@ -738,6 +693,14 @@ export default function App() {
   const driveDirtyRef = useRef(false);
   const drivePullInFlightRef = useRef(false);
   const lastDrivePullAtRef = useRef(0);
+  const supabaseProfileRef = useRef<SupabaseProfileId>(supabaseSyncInfo.profileId);
+  const supabaseInitialPullDoneRef = useRef(false);
+  const supabasePullInFlightRef = useRef(false);
+  const supabaseDirtyRef = useRef(false);
+  const suppressNextSupabasePushRef = useRef(false);
+  const supabaseDebounceTimerRef = useRef<number | null>(null);
+  const lastSupabasePullAtRef = useRef(0);
+  const lastSupabasePushedStateRef = useRef<PlayerState | null>(null);
   const latestStateRef = useRef<PlayerState>(state);
   latestStateRef.current = state;
 
@@ -790,7 +753,7 @@ export default function App() {
     [persistStateToIdb]
   );
 
-  // Primary IndexedDB + backup snapshots boot + one-time legacy localStorage migration (Hydration Lock active until finished)
+  // Fast local cache boot (IndexedDB + localStorage mirror) with Hydration Lock before Supabase pull
   useEffect(() => {
     if (idbBootStartedRef.current) return;
     idbBootStartedRef.current = true;
@@ -798,15 +761,14 @@ export default function App() {
     let cancelled = false;
 
     void (async () => {
-      const [localSnapshots, legacy] = await Promise.all([
-        readAllLocalRecoverySnapshots(),
-        Promise.resolve(readLegacyLocalStorageSnapshot()),
-      ]);
+      const activeProfile = supabaseProfileRef.current;
+      setActiveStorageNamespace(activeProfile);
+      const localSnapshots = await readAllLocalRecoverySnapshots();
       if (cancelled) return;
 
       let hydrated: PlayerState | null = null;
 
-      // Combine live head snapshots (or recovery backups if live heads are empty/missing) WITHOUT running
+      // Combine live head snapshots (or latest_good fallback if live heads are empty/missing) WITHOUT running
       // daily calendar advance per snapshot; day rollover is applied strictly once after merge.
       const bootSnapshots = selectLiveBootSnapshots(localSnapshots);
       for (const snap of bootSnapshots) {
@@ -815,26 +777,6 @@ export default function App() {
           hydrated = candidate;
         } else if (!isLikelyEmptyDefaultState(candidate)) {
           hydrated = mergeWithBaseState(deepMergePlayerStates(hydrated, candidate), false);
-        }
-      }
-
-      if (legacy.hadLegacyData) {
-        if (legacy.corruptRaw && !legacy.parsedState) {
-          await saveCorruptRecoveryRawToIdb(legacy.corruptRaw);
-          if (!hydrated) {
-            storageWriteBlockedRef.current = true;
-            setStorageWarning(
-              'Сохранённые данные при переносе из localStorage повреждены (сырая копия сохранена в IndexedDB). Автоматическая перезапись заблокирована — нажмите «Восстановить данные» или загрузите бэкап.'
-            );
-            hydrated = mergeWithBaseState({}, false, { legacySnapshot: legacy });
-          }
-        } else {
-          const legacyHydrated = mergeWithBaseState(legacy.parsedState ?? {}, false, {
-            legacySnapshot: legacy,
-          });
-          hydrated = hydrated
-            ? mergeWithBaseState(deepMergePlayerStates(hydrated, legacyHydrated), false)
-            : legacyHydrated;
         }
       }
 
@@ -860,9 +802,6 @@ export default function App() {
         if (writeRes.ok) {
           lastPersistedStateRef.current = hydrated;
           lastQueuedPersistStateRef.current = hydrated;
-          if (legacy.hadLegacyData && !legacy.corruptRaw) {
-            cleanupLegacyLocalStorageStateKeys();
-          }
           if (writeRes.backend === 'memory' && writeRes.error) {
             setStorageWarning(writeRes.error);
           }
@@ -877,6 +816,7 @@ export default function App() {
 
       if (cancelled) return;
       suppressNextAutoSyncRef.current = true;
+      suppressNextSupabasePushRef.current = true;
       latestStateRef.current = hydrated;
       markHydrationComplete();
       setState(hydrated);
@@ -907,18 +847,6 @@ export default function App() {
       window.removeEventListener('pointerdown', onFirstEngagement);
       window.removeEventListener('keydown', onFirstEngagement);
     };
-  }, [idbHydrated]);
-
-  // Dev-mode safety mirror: save latest good state every 30s to survive sudden Vite/CLI hard reloads
-  useEffect(() => {
-    if (!idbHydrated || !import.meta.env.DEV) return;
-    writeDevLastGoodState(latestStateRef.current);
-    const timer = window.setInterval(() => {
-      if (!storageWriteBlockedRef.current && isIdbHydratedRef.current) {
-        writeDevLastGoodState(latestStateRef.current);
-      }
-    }, 30_000);
-    return () => window.clearInterval(timer);
   }, [idbHydrated]);
 
   // Sync Web Audio enabled state
@@ -1168,6 +1096,255 @@ export default function App() {
     [persistStateToIdb, pushLocalToDriveNow]
   );
 
+  const pushLocalToSupabaseNow = useCallback(
+    async (
+      snapshot?: PlayerState,
+      options?: {
+        keepalive?: boolean;
+        allowEmptyReset?: boolean;
+        profileOverride?: SupabaseProfileId;
+      }
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!isIdbHydratedRef.current) {
+        return { ok: false, error: 'Ожидание загрузки локального кэша.' };
+      }
+      if (!supabaseInitialPullDoneRef.current && !options?.allowEmptyReset) {
+        return { ok: false, error: 'Ожидание первичной сверки с Supabase.' };
+      }
+
+      const targetProfile = options?.profileOverride ?? supabaseProfileRef.current;
+      const targetState = snapshot ?? latestStateRef.current;
+
+      if (!options?.keepalive) {
+        setSupabaseSyncInfo((prev) => ({
+          ...prev,
+          profileId: targetProfile,
+          status: 'syncing',
+          errorMessage: undefined,
+        }));
+      }
+
+      const res = await upsertPlayerStateToSupabase(targetProfile, targetState, {
+        keepalive: options?.keepalive,
+        allowEmptyReset: options?.allowEmptyReset,
+      });
+
+      if (res.ok) {
+        supabaseDirtyRef.current = false;
+        lastSupabasePushedStateRef.current = targetState;
+        setSupabaseSyncInfo((prev) => ({
+          ...prev,
+          profileId: targetProfile,
+          status: 'synced',
+          initialPullDone: true,
+          lastSyncedAt: res.updatedAt ?? new Date().toISOString(),
+          errorMessage: undefined,
+        }));
+        return { ok: true };
+      }
+
+      if (res.skippedEmpty) {
+        return { ok: false, error: res.error };
+      }
+
+      supabaseDirtyRef.current = true;
+      setSupabaseSyncInfo((prev) => ({
+        ...prev,
+        profileId: targetProfile,
+        status: res.offline ? 'offline' : 'error',
+        errorMessage: res.error,
+      }));
+      return { ok: false, error: res.error };
+    },
+    []
+  );
+
+  const pullAndSyncFromSupabase = useCallback(
+    async (options?: {
+      profileOverride?: SupabaseProfileId;
+      pushIfLocalNewer?: boolean;
+      replaceLocal?: boolean;
+      silent?: boolean;
+    }): Promise<{ ok: boolean; error?: string }> => {
+      if (!isIdbHydratedRef.current || supabasePullInFlightRef.current) {
+        return { ok: false };
+      }
+
+      const targetProfile = options?.profileOverride ?? supabaseProfileRef.current;
+      supabasePullInFlightRef.current = true;
+      lastSupabasePullAtRef.current = Date.now();
+
+      if (!options?.silent) {
+        setSupabaseSyncInfo((prev) => ({
+          ...prev,
+          profileId: targetProfile,
+          status: 'loading',
+          errorMessage: undefined,
+        }));
+      }
+
+      try {
+        const res = await fetchPlayerStateFromSupabase(targetProfile);
+        // Abort apply if user switched profile while fetch was in flight
+        if (supabaseProfileRef.current !== targetProfile) {
+          return { ok: false };
+        }
+
+        if (!res.ok) {
+          setSupabaseSyncInfo((prev) => ({
+            ...prev,
+            profileId: targetProfile,
+            status: res.offline ? 'offline' : 'error',
+            errorMessage: res.error,
+          }));
+          return { ok: false, error: res.error };
+        }
+
+        const localNow = latestStateRef.current;
+        const localIsEmpty = isLikelyEmptyDefaultState(localNow);
+
+        if (res.row && !isLikelyEmptyDefaultState(res.row.state)) {
+          const hydratedCloud = mergeWithBaseState(res.row.state, false);
+          let nextState: PlayerState;
+          let shouldPushBack = false;
+
+          if (options?.replaceLocal || localIsEmpty) {
+            nextState = mergeWithBaseState(hydratedCloud, true);
+            shouldPushBack =
+              nextState.lastActiveDate !== hydratedCloud.lastActiveDate ||
+              nextState.streakDays !== hydratedCloud.streakDays;
+          } else {
+            const cmp = compareLocalVsDriveTimestamps(
+              localNow.lastSavedAt,
+              res.row.updated_at,
+              hydratedCloud.lastSavedAt
+            );
+            nextState = mergeWithBaseState(deepMergePlayerStates(localNow, hydratedCloud), false);
+            shouldPushBack = Boolean(
+              options?.pushIfLocalNewer &&
+                (cmp.relation === 'local_newer' || supabaseDirtyRef.current)
+            );
+          }
+
+          storageWriteBlockedRef.current = false;
+          latestStateRef.current = nextState;
+          await persistStateToIdb(nextState, {
+            allowStarterReset: Boolean(options?.replaceLocal),
+          });
+          suppressNextAutoSyncRef.current = true;
+          suppressNextSupabasePushRef.current = true;
+          setState(nextState);
+          supabaseInitialPullDoneRef.current = true;
+
+          if (shouldPushBack) {
+            const pushRes = await pushLocalToSupabaseNow(nextState, {
+              profileOverride: targetProfile,
+            });
+            return { ok: pushRes.ok, error: pushRes.error };
+          }
+
+          supabaseDirtyRef.current = false;
+          lastSupabasePushedStateRef.current = nextState;
+          setSupabaseSyncInfo((prev) => ({
+            ...prev,
+            profileId: targetProfile,
+            status: 'synced',
+            initialPullDone: true,
+            lastSyncedAt: res.row?.updated_at ?? nextState.lastSavedAt ?? new Date().toISOString(),
+            errorMessage: undefined,
+          }));
+          return { ok: true };
+        }
+
+        // Cloud row does not exist yet for this profile -> release lock and seed from local if non-empty
+        supabaseInitialPullDoneRef.current = true;
+        if (!localIsEmpty && !options?.replaceLocal) {
+          const pushRes = await pushLocalToSupabaseNow(localNow, {
+            profileOverride: targetProfile,
+          });
+          return { ok: pushRes.ok, error: pushRes.error };
+        }
+        if (options?.replaceLocal && !localIsEmpty) {
+          const pushRes = await pushLocalToSupabaseNow(localNow, {
+            profileOverride: targetProfile,
+          });
+          return { ok: pushRes.ok, error: pushRes.error };
+        }
+
+        supabaseDirtyRef.current = false;
+        setSupabaseSyncInfo((prev) => ({
+          ...prev,
+          profileId: targetProfile,
+          status: 'synced',
+          initialPullDone: true,
+          errorMessage: undefined,
+        }));
+        return { ok: true };
+      } finally {
+        supabasePullInFlightRef.current = false;
+      }
+    },
+    [persistStateToIdb, pushLocalToSupabaseNow]
+  );
+
+  const handleSwitchSupabaseProfile = useCallback(
+    async (mode: SupabaseProfileId | 'auto') => {
+      soundEngine.playClick();
+      if (supabaseDebounceTimerRef.current !== null) {
+        window.clearTimeout(supabaseDebounceTimerRef.current);
+        supabaseDebounceTimerRef.current = null;
+      }
+
+      setSupabaseEnvOverride(mode === 'auto' ? null : mode);
+      const nextEnv = resolveSupabaseEnv();
+      const targetProfile = nextEnv.profileId;
+
+      supabaseProfileRef.current = targetProfile;
+      supabaseInitialPullDoneRef.current = false;
+      supabaseDirtyRef.current = false;
+      lastSupabasePushedStateRef.current = null;
+      setActiveStorageNamespace(targetProfile);
+
+      setSupabaseSyncInfo({
+        profileId: targetProfile,
+        envSource: nextEnv.source,
+        envReason: nextEnv.reason,
+        status: 'loading',
+        initialPullDone: false,
+      });
+
+      // Immediately switch local view to target profile's isolated local cache (never leaking dev into prod)
+      const localSnaps = await readAllLocalRecoverySnapshots();
+      const liveSnaps = selectLiveBootSnapshots(localSnaps);
+      let localTarget: PlayerState | null = null;
+      for (const snap of liveSnaps) {
+        const candidate = mergeWithBaseState(snap.state, false);
+        localTarget = localTarget
+          ? mergeWithBaseState(deepMergePlayerStates(localTarget, candidate), false)
+          : candidate;
+      }
+      const nextLocalState = mergeWithBaseState(localTarget ?? {}, true);
+      latestStateRef.current = nextLocalState;
+      suppressNextAutoSyncRef.current = true;
+      suppressNextSupabasePushRef.current = true;
+      setState(nextLocalState);
+
+      await pullAndSyncFromSupabase({
+        profileOverride: targetProfile,
+        replaceLocal: true,
+        pushIfLocalNewer: false,
+        silent: false,
+      });
+    },
+    [pullAndSyncFromSupabase]
+  );
+
+  // Automatic initial pull from Supabase right after local cache hydrates
+  useEffect(() => {
+    if (!idbHydrated) return;
+    void pullAndSyncFromSupabase({ pushIfLocalNewer: true, silent: false });
+  }, [idbHydrated, pullAndSyncFromSupabase]);
+
   // Automatic initial pull+merge whenever IndexedDB is ready AND Drive token becomes available
   useEffect(() => {
     if (!idbHydrated) return;
@@ -1205,6 +1382,16 @@ export default function App() {
       if (!storageWriteBlockedRef.current && isIdbHydratedRef.current) {
         flushPendingIdbWrite(latestStateRef.current);
       }
+      if (supabaseDebounceTimerRef.current !== null) {
+        window.clearTimeout(supabaseDebounceTimerRef.current);
+        supabaseDebounceTimerRef.current = null;
+      }
+      if (
+        supabaseInitialPullDoneRef.current &&
+        (supabaseDirtyRef.current || lastSupabasePushedStateRef.current !== latestStateRef.current)
+      ) {
+        void pushLocalToSupabaseNow(latestStateRef.current, { keepalive: true });
+      }
       if (
         driveDirtyRef.current &&
         isDriveAutoSyncConfirmed() &&
@@ -1225,6 +1412,13 @@ export default function App() {
       }
 
       if (document.visibilityState === 'visible') {
+        const supaElapsed = Date.now() - lastSupabasePullAtRef.current;
+        if (!supabaseInitialPullDoneRef.current || supaElapsed >= 15_000) {
+          void pullAndSyncFromSupabase({
+            pushIfLocalNewer: supabaseDirtyRef.current,
+            silent: true,
+          });
+        }
         const elapsed = Date.now() - lastDrivePullAtRef.current;
         if (elapsed >= 20_000) {
           void pullAndMergeFromDrive({ pushIfChanged: driveDirtyRef.current, silent: true });
@@ -1241,6 +1435,13 @@ export default function App() {
     };
 
     const handleFocus = () => {
+      const supaElapsed = Date.now() - lastSupabasePullAtRef.current;
+      if (!supabaseInitialPullDoneRef.current || supaElapsed >= 20_000) {
+        void pullAndSyncFromSupabase({
+          pushIfLocalNewer: supabaseDirtyRef.current,
+          silent: true,
+        });
+      }
       const elapsed = Date.now() - lastDrivePullAtRef.current;
       if (elapsed >= 25_000) {
         void pullAndMergeFromDrive({ pushIfChanged: driveDirtyRef.current, silent: true });
@@ -1248,6 +1449,7 @@ export default function App() {
     };
 
     const handleOnline = () => {
+      void pullAndSyncFromSupabase({ pushIfLocalNewer: true, silent: true });
       void pullAndMergeFromDrive({ pushIfChanged: true, silent: true });
     };
 
@@ -1263,7 +1465,13 @@ export default function App() {
       window.removeEventListener('focus', handleFocus);
       window.removeEventListener('online', handleOnline);
     };
-  }, [idbHydrated, pullAndMergeFromDrive, pushLocalToDriveNow]);
+  }, [
+    idbHydrated,
+    pullAndMergeFromDrive,
+    pullAndSyncFromSupabase,
+    pushLocalToDriveNow,
+    pushLocalToSupabaseNow,
+  ]);
 
   // Clean up any pending retry timer on unmount
   useEffect(() => {
@@ -1324,7 +1532,7 @@ export default function App() {
     [pullAndMergeFromDrive, pushLocalToDriveNow]
   );
 
-  // Autosave to IndexedDB + fast debounced (1.2s) auto-sync to Google Drive once Hydration Lock is cleared
+  // Autosave to IndexedDB + fast debounced (1.2s) auto-sync to Supabase & Google Drive once Hydration Lock is cleared
   useEffect(() => {
     if (!idbHydrated || storageWriteBlockedRef.current) {
       return;
@@ -1334,26 +1542,42 @@ export default function App() {
       void persistStateToIdb(state);
     }
 
+    // 1. Supabase cloud autosave (primary cloud source of truth)
+    if (suppressNextSupabasePushRef.current) {
+      suppressNextSupabasePushRef.current = false;
+    } else {
+      supabaseDirtyRef.current = true;
+      if (supabaseInitialPullDoneRef.current) {
+        if (supabaseDebounceTimerRef.current !== null) {
+          window.clearTimeout(supabaseDebounceTimerRef.current);
+        }
+        supabaseDebounceTimerRef.current = window.setTimeout(() => {
+          supabaseDebounceTimerRef.current = null;
+          void pushLocalToSupabaseNow(latestStateRef.current);
+        }, 1200);
+      }
+    }
+
+    // 2. Optional Google Drive mirror autosave
     if (suppressNextAutoSyncRef.current) {
       suppressNextAutoSyncRef.current = false;
-      return;
+    } else {
+      driveDirtyRef.current = true;
+      if (driveAutoSyncInfo.confirmedInSession && driveAutoSyncInfo.initialSyncComplete) {
+        if (autoSyncTimerRef.current !== null) {
+          window.clearTimeout(autoSyncTimerRef.current);
+        }
+        autoSyncTimerRef.current = window.setTimeout(() => {
+          autoSyncTimerRef.current = null;
+          void pushLocalToDriveNow(latestStateRef.current);
+        }, 1200);
+      }
     }
-
-    driveDirtyRef.current = true;
-
-    if (!driveAutoSyncInfo.confirmedInSession || !driveAutoSyncInfo.initialSyncComplete) {
-      return;
-    }
-
-    if (autoSyncTimerRef.current !== null) {
-      window.clearTimeout(autoSyncTimerRef.current);
-    }
-    autoSyncTimerRef.current = window.setTimeout(() => {
-      autoSyncTimerRef.current = null;
-      void pushLocalToDriveNow(latestStateRef.current);
-    }, 1200);
 
     return () => {
+      if (supabaseDebounceTimerRef.current !== null) {
+        window.clearTimeout(supabaseDebounceTimerRef.current);
+      }
       if (autoSyncTimerRef.current !== null) {
         window.clearTimeout(autoSyncTimerRef.current);
       }
@@ -1365,6 +1589,7 @@ export default function App() {
     driveAutoSyncInfo.initialSyncComplete,
     persistStateToIdb,
     pushLocalToDriveNow,
+    pushLocalToSupabaseNow,
   ]);
 
   const spawnParticle = useCallback(
@@ -4967,11 +5192,8 @@ export default function App() {
       const sourcesUsed: string[] = [];
       let merged = latestStateRef.current;
 
-      // 1. Read & merge all local recovery snapshots (IndexedDB primary, latest good, prev backup, emergency mirror)
-      const [localSnaps, legacy] = await Promise.all([
-        readAllLocalRecoverySnapshots(),
-        Promise.resolve(readLegacyLocalStorageSnapshot()),
-      ]);
+      // 1. Read & merge local cache snapshots (IndexedDB primary, latest good, localStorage mirror)
+      const localSnaps = await readAllLocalRecoverySnapshots();
 
       for (const snap of localSnaps) {
         const hydratedSnap = mergeWithBaseState(snap.state, false);
@@ -4981,14 +5203,14 @@ export default function App() {
         }
       }
 
-      if (legacy.hadLegacyData && !legacy.corruptRaw) {
-        const hydratedLegacy = mergeWithBaseState(legacy.parsedState ?? {}, false, {
-          legacySnapshot: legacy,
-        });
-        if (!isLikelyEmptyDefaultState(hydratedLegacy)) {
-          merged = mergeWithBaseState(deepMergePlayerStates(merged, hydratedLegacy), false);
-          sourcesUsed.push('legacy localStorage');
-        }
+      // 1b. Pull & merge latest snapshot from Supabase (active prod/dev profile)
+      const supaProfile = supabaseProfileRef.current;
+      const supaRes = await fetchPlayerStateFromSupabase(supaProfile);
+      if (supaRes.ok && supaRes.row && !isLikelyEmptyDefaultState(supaRes.row.state)) {
+        const hydratedSupa = mergeWithBaseState(supaRes.row.state, false);
+        merged = mergeWithBaseState(deepMergePlayerStates(merged, hydratedSupa), false);
+        sourcesUsed.push(`Supabase (${supaProfile})`);
+        supabaseInitialPullDoneRef.current = true;
       }
 
       // 2. If Google Drive token is active, also pull & merge the latest canonical cloud file
@@ -5286,6 +5508,9 @@ export default function App() {
     storageWriteBlockedRef.current = false;
     latestStateRef.current = fresh;
     void persistStateToIdb(fresh, { allowStarterReset: true });
+    if (supabaseInitialPullDoneRef.current) {
+      void pushLocalToSupabaseNow(fresh, { allowEmptyReset: true });
+    }
     setState(fresh);
   };
 
@@ -5333,6 +5558,11 @@ export default function App() {
         onClose={() => setShowDataSettingsModal(false)}
         state={state}
         driveAutoSyncInfo={driveAutoSyncInfo}
+        supabaseSyncInfo={supabaseSyncInfo}
+        onSwitchSupabaseProfile={handleSwitchSupabaseProfile}
+        onSyncSupabaseNow={() =>
+          void pullAndSyncFromSupabase({ pushIfLocalNewer: true, silent: false })
+        }
         isRestoringData={isRestoringData}
         restoreNotice={restoreNotice}
         onConfirmSessionAutoSync={handleConfirmSessionAutoSync}
@@ -5467,6 +5697,7 @@ export default function App() {
         activeDrawerTab={activeDrawerTab}
         activeDrawerGroup={activeDrawerGroup}
         driveAutoSyncInfo={driveAutoSyncInfo}
+        supabaseSyncInfo={supabaseSyncInfo}
         isRestoringData={isRestoringData}
         storageWarning={storageWarning}
         hudImpulse={hudImpulse}

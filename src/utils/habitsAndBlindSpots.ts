@@ -3,7 +3,6 @@ import type {
   DeferredTaskItem,
   HabitBranch,
   HabitItem,
-  MediaPermissionsState,
   PlayerState,
   Quest,
   ResourceDeltas,
@@ -1300,41 +1299,7 @@ export function analyzeBlindSpotsAndMissed(
   };
 }
 
-// ---------- App-Level Camera & Microphone Permission Memory ----------
-
-export const MEDIA_PERMISSIONS_STORAGE_KEY = 'rpg_os_media_permissions';
-
-export const DEFAULT_MEDIA_PERMISSIONS: MediaPermissionsState = {
-  cameraConfirmed: false,
-  micConfirmed: false,
-};
-
-export function loadMediaPermissions(): MediaPermissionsState {
-  try {
-    const raw = localStorage.getItem(MEDIA_PERMISSIONS_STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_MEDIA_PERMISSIONS };
-    const parsed = JSON.parse(raw) as Partial<MediaPermissionsState>;
-    if (!parsed || typeof parsed !== 'object') return { ...DEFAULT_MEDIA_PERMISSIONS };
-    return {
-      cameraConfirmed: Boolean(parsed.cameraConfirmed),
-      micConfirmed: Boolean(parsed.micConfirmed),
-      cameraConfirmedAt:
-        typeof parsed.cameraConfirmedAt === 'string' ? parsed.cameraConfirmedAt : undefined,
-      micConfirmedAt:
-        typeof parsed.micConfirmedAt === 'string' ? parsed.micConfirmedAt : undefined,
-    };
-  } catch {
-    return { ...DEFAULT_MEDIA_PERMISSIONS };
-  }
-}
-
-export function saveMediaPermissions(perms: MediaPermissionsState): void {
-  try {
-    localStorage.setItem(MEDIA_PERMISSIONS_STORAGE_KEY, JSON.stringify(perms));
-  } catch {
-    // Ignore storage quota/privacy mode failures
-  }
-}
+// ---------- Camera & Microphone Error Formatting ----------
 
 export function formatMediaPermissionError(kind: 'camera' | 'mic', err?: unknown): string {
   const name =

@@ -28,6 +28,7 @@ import {
   readQuarantineRecordsFromIdb,
   requestPersistentStorage,
 } from '../utils/stateStorage';
+import type { SupabaseProfileId, SupabaseSyncInfo } from '../utils/supabaseSync';
 import { PLAYER_STATE_SCHEMA_VERSION } from '../utils/storageGuard';
 import { soundEngine } from '../utils/sound';
 import { GoogleDrivePanel } from './GoogleDrivePanel';
@@ -37,6 +38,9 @@ interface DataSettingsModalProps {
   onClose: () => void;
   state: PlayerState;
   driveAutoSyncInfo: DriveAutoSyncInfo;
+  supabaseSyncInfo?: SupabaseSyncInfo;
+  onSwitchSupabaseProfile?: (mode: SupabaseProfileId | 'auto') => Promise<void> | void;
+  onSyncSupabaseNow?: () => void;
   isRestoringData: boolean;
   restoreNotice: { kind: 'ok' | 'info' | 'err'; text: string } | null;
   onConfirmSessionAutoSync: (enabled: boolean, options?: { syncNow?: boolean }) => void;
@@ -58,6 +62,9 @@ export const DataSettingsModal: React.FC<DataSettingsModalProps> = ({
   onClose,
   state,
   driveAutoSyncInfo,
+  supabaseSyncInfo,
+  onSwitchSupabaseProfile,
+  onSyncSupabaseNow,
   isRestoringData,
   restoreNotice,
   onConfirmSessionAutoSync,
@@ -282,7 +289,7 @@ export const DataSettingsModal: React.FC<DataSettingsModalProps> = ({
               <span>Данные, синхронизация и бэкапы</span>
             </h3>
             <p className="text-xs text-[#CFE2D7]/75 mt-0.5">
-              Единый центр управления: IndexedDB + дневные снапшоты + Google Drive + экспорт/импорт JSON
+              Единый центр управления: Supabase (облако prod/dev) + IndexedDB + Google Drive + экспорт/импорт JSON
             </p>
           </div>
           <button
@@ -294,6 +301,142 @@ export const DataSettingsModal: React.FC<DataSettingsModalProps> = ({
             <X className="w-4 h-4" />
           </button>
         </div>
+
+        {/* Supabase Cloud Autosave & Environment Switcher (prod vs dev) */}
+        {supabaseSyncInfo && (
+          <div
+            className={`rounded-xl border p-3.5 space-y-2.5 ${
+              supabaseSyncInfo.profileId === 'dev'
+                ? 'bg-amber-950/25 border-amber-500/50'
+                : 'bg-[#0B2017]/90 border-emerald-500/40'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-semibold">
+                <Database
+                  className={`w-4 h-4 shrink-0 ${
+                    supabaseSyncInfo.profileId === 'dev' ? 'text-amber-300' : 'text-emerald-300'
+                  }`}
+                />
+                <span
+                  className={
+                    supabaseSyncInfo.profileId === 'dev' ? 'text-amber-200' : 'text-emerald-200'
+                  }
+                >
+                  Облачное автосохранение · Supabase
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border ${
+                    supabaseSyncInfo.profileId === 'dev'
+                      ? 'bg-amber-500/20 border-amber-400/70 text-amber-200'
+                      : 'bg-emerald-500/20 border-emerald-400/70 text-emerald-200'
+                  }`}
+                >
+                  id = {supabaseSyncInfo.profileId}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 text-[11px] font-mono">
+                <span
+                  className={
+                    supabaseSyncInfo.status === 'synced'
+                      ? 'text-emerald-300'
+                      : supabaseSyncInfo.status === 'error'
+                        ? 'text-rose-300'
+                        : 'text-amber-300'
+                  }
+                >
+                  {supabaseSyncInfo.status === 'synced'
+                    ? 'Синхронизировано'
+                    : supabaseSyncInfo.status === 'loading'
+                      ? 'Загрузка...'
+                      : supabaseSyncInfo.status === 'syncing'
+                        ? 'Сохранение...'
+                        : supabaseSyncInfo.status === 'offline'
+                          ? 'Офлайн (локальный буфер)'
+                          : supabaseSyncInfo.status === 'error'
+                            ? 'Ошибка сети'
+                            : 'Ожидание'}
+                </span>
+                {onSyncSupabaseNow && (
+                  <button
+                    type="button"
+                    onClick={() => onSyncSupabaseNow()}
+                    className="btn-3d-navy min-h-[28px] px-2 rounded text-[10px] text-[#E6B566] flex items-center gap-1"
+                    title="Принудительно сверить локальный кэш с Supabase"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>Сверить</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#CFE2D7]/80">
+              <span>
+                Режим: <strong className="text-[#F4EFE6]">{supabaseSyncInfo.envReason}</strong>
+                {supabaseSyncInfo.lastSyncedAt
+                  ? ` · Синхр: ${new Date(supabaseSyncInfo.lastSyncedAt).toLocaleString('ru-RU', {
+                      day: '2-digit',
+                      month: '2-digit',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}`
+                  : ''}
+              </span>
+              {onSwitchSupabaseProfile && (
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => void onSwitchSupabaseProfile('prod')}
+                    className={`min-h-[28px] px-2.5 rounded text-[10px] font-bold border transition-colors ${
+                      supabaseSyncInfo.profileId === 'prod' &&
+                      supabaseSyncInfo.envSource === 'override'
+                        ? 'bg-emerald-500/25 border-emerald-400 text-emerald-100'
+                        : 'bg-[#143528] border-[#5C4018] text-[#CFE2D7] hover:border-emerald-400/70'
+                    }`}
+                  >
+                    PROD
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void onSwitchSupabaseProfile('dev')}
+                    className={`min-h-[28px] px-2.5 rounded text-[10px] font-bold border transition-colors ${
+                      supabaseSyncInfo.profileId === 'dev' &&
+                      supabaseSyncInfo.envSource === 'override'
+                        ? 'bg-amber-500/25 border-amber-400 text-amber-100'
+                        : 'bg-[#143528] border-[#5C4018] text-[#CFE2D7] hover:border-amber-400/70'
+                    }`}
+                  >
+                    DEV
+                  </button>
+                  {supabaseSyncInfo.envSource === 'override' && (
+                    <button
+                      type="button"
+                      onClick={() => void onSwitchSupabaseProfile('auto')}
+                      className="min-h-[28px] px-2 rounded text-[10px] bg-[#143528] border border-[#5C4018] text-[#CFE2D7]/80 hover:text-white"
+                      title="Вернуться к автоопределению prod/dev"
+                    >
+                      Авто
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {supabaseSyncInfo.errorMessage && (
+              <div className="text-[11px] text-amber-200 bg-amber-950/45 border border-amber-500/35 rounded-md px-2.5 py-1.5">
+                {supabaseSyncInfo.errorMessage}
+              </div>
+            )}
+
+            <p className="text-[10.5px] text-[#CFE2D7]/65 leading-snug">
+              Локальные кэши и облачные строки <code className="text-[#E6B566]">prod</code> и{' '}
+              <code className="text-amber-300">dev</code> полностью изолированы. Переключение подтягивает выбранный профиль из Supabase без перезаписи соседнего. Также работают флаги{' '}
+              <code className="text-[#CFE2D7]">?env=dev</code> / <code className="text-[#CFE2D7]">#dev</code> и{' '}
+              <code className="text-[#CFE2D7]">?env=prod</code>.
+            </p>
+          </div>
+        )}
 
         {/* Storage & Unified EventLog Health Summary */}
         <div className="rounded-xl bg-[#0B2017]/85 border border-[#5C4018] p-3.5 space-y-3">

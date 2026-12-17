@@ -1,19 +1,4 @@
-import type {
-  EveningReviewSummary,
-  FinanceWeeklyFunnelState,
-  FoodEntry,
-  MediaPermissionsState,
-  PlayerState,
-  QuarantineRecord,
-  SleepLogEntry,
-} from '../types/rpg';
-import { STORAGE_KEY } from '../data/initialState';
-import {
-  DAILY_PILLARS,
-  PILLARS_CUSTOM_TASKS_KEY,
-  type MainStepState,
-} from './pillarsCalendar';
-import { MEDIA_PERMISSIONS_STORAGE_KEY } from './habitsAndBlindSpots';
+import type { PlayerState, QuarantineRecord } from '../types/rpg';
 import {
   appendQuarantineRecords,
   clearQuarantineLocalMirror,
@@ -29,26 +14,16 @@ const IDB_VERSION = 2;
 const IDB_STORE = 'kv';
 const IDB_PLAYER_STATE_KEY = 'player_state';
 const IDB_LATEST_GOOD_BACKUP_KEY = 'player_state_latest_good';
-const IDB_BACKUP_STATE_KEY = 'player_state_prev_backup';
-const IDB_DAILY_BACKUP_PREFIX = 'player_state_daily_';
-const IDB_MAX_DAILY_BACKUPS = 7;
-const IDB_DAILY_REFRESH_EVERY_N_WRITES = 10;
 const IDB_SCHEMA_META_KEY = 'schema_meta';
-const IDB_RECOVERY_RAW_KEY = 'recovery_raw';
 const IDB_QUARANTINE_KEY = 'quarantine_records_v1';
 const IDB_AVATAR_GLB_BLOB_KEY = 'avatar_3d_glb_blob_v1';
 
 const EMERGENCY_MIRROR_KEY = 'greedy_games_rpg_os_emergency_mirror_v1';
 const EMERGENCY_MIRROR_MAX_CHARS = 1_200_000;
-const DEV_LAST_GOOD_STATE_KEY = 'dev_last_good_state';
 
-const LEGACY_FOOD_LOG_MIRROR_KEY = 'rpg_os_food_log_v1';
-const LEGACY_RECOVERY_KEY = `${STORAGE_KEY}_recovery`;
-const LEGACY_FINANCE_FUNNEL_KEY = 'rpg_os_finance_funnel_weekly';
-
+let activeStorageNamespace: 'prod' | 'dev' = 'prod';
 let cachedDbPromise: Promise<IDBDatabase | null> | null = null;
 let memoryFallbackState: PlayerState | null = null;
-let lastBackupSchemaVersion: number | null = null;
 let activeWritePromise: Promise<StateWriteResult> | null = null;
 let queuedWriteTask: {
   state: PlayerState;
@@ -60,27 +35,32 @@ let queuedWaiters: Array<(res: StateWriteResult) => void> = [];
 let hydrationComplete = false;
 let deferredPreHydrationState: PlayerState | null = null;
 let persistentStorageGranted: boolean | null = null;
-let lastDailyBackupDateKey: string | null = null;
-let successfulWritesSinceDailyBackup = 0;
 
-function getLocalTodayKeyForBackup(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+function getPrimaryStateKey(): string {
+  return activeStorageNamespace === 'dev' ? `dev__${IDB_PLAYER_STATE_KEY}` : IDB_PLAYER_STATE_KEY;
 }
 
-function isDevRuntime(): boolean {
-  try {
-    return Boolean(import.meta.env?.DEV);
-  } catch {
-    return false;
-  }
+function getLatestGoodStateKey(): string {
+  return activeStorageNamespace === 'dev'
+    ? `dev__${IDB_LATEST_GOOD_BACKUP_KEY}`
+    : IDB_LATEST_GOOD_BACKUP_KEY;
 }
 
-export function isHydrationComplete(): boolean {
-  return hydrationComplete;
+function getEmergencyMirrorKey(): string {
+  return activeStorageNamespace === 'dev'
+    ? 'greedy_games_rpg_os_emergency_mirror_dev_v1'
+    : EMERGENCY_MIRROR_KEY;
+}
+
+export function getActiveStorageNamespace(): 'prod' | 'dev' {
+  return activeStorageNamespace;
+}
+
+export function setActiveStorageNamespace(ns: 'prod' | 'dev'): void {
+  if (activeStorageNamespace === ns) return;
+  activeStorageNamespace = ns;
+  memoryFallbackState = null;
+  queuedWriteTask = null;
 }
 
 export function resetHydrationLockForBoot(): void {
@@ -202,13 +182,7 @@ export interface StateWriteResult {
 }
 
 export interface LocalRecoverySnapshot {
-  source:
-    | 'idb_primary'
-    | 'idb_latest_good'
-    | 'idb_prev_backup'
-    | 'idb_daily_backup'
-    | 'emergency_mirror'
-    | 'dev_last_good';
+  source: 'idb_primary' | 'idb_latest_good' | 'emergency_mirror';
   label: string;
   state: PlayerState;
 }
@@ -271,7 +245,7 @@ export function isLikelyEmptyDefaultState(st: Partial<PlayerState> | null | unde
 }
 
 /**
- * Strips heavy base64 images ONLY for the compact emergency fallback mirror in localStorage.
+ * Strips heavy base64 images ONLY for the compact synchronous mirror in localStorage.
  * Main IndexedDB storage keeps full data untouched (no 5 MB limit).
  */
 function buildCompactEmergencyMirror(state: PlayerState): PlayerState {
@@ -334,63 +308,23 @@ function serializeCompactMirrorJson(state: PlayerState): string | null {
   return trimmedJson.length <= EMERGENCY_MIRROR_MAX_CHARS ? trimmedJson : null;
 }
 
-export function writeEmergencyMirrorSync(state: PlayerState): void {
-  writeEmergencyMirrorSafely(state);
-}
-
 function writeEmergencyMirrorSafely(state: PlayerState): void {
   if (typeof localStorage === 'undefined') return;
   try {
     const json = serializeCompactMirrorJson(state);
     if (json) {
-      localStorage.setItem(EMERGENCY_MIRROR_KEY, json);
+      localStorage.setItem(getEmergencyMirrorKey(), json);
     }
   } catch {
     // Emergency mirror is strictly best-effort; never interrupt IndexedDB saves
   }
 }
 
-export function writeDevLastGoodState(state: PlayerState): boolean {
-  if (!isDevRuntime() || typeof localStorage === 'undefined') return false;
-  if (isLikelyEmptyDefaultState(state)) return false;
-  try {
-    const json = serializeCompactMirrorJson(state);
-    if (!json) return false;
-    localStorage.setItem(DEV_LAST_GOOD_STATE_KEY, json);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export function readDevLastGoodState(): PlayerState | null {
-  if (!isDevRuntime() || typeof localStorage === 'undefined') return null;
-  try {
-    const raw = localStorage.getItem(DEV_LAST_GOOD_STATE_KEY);
-    const inspection = inspectSerializedStatePayload(raw);
-    if (inspection.kind === 'valid_state' && isValidPlayerStateObject(inspection.parsed)) {
-      return inspection.parsed;
-    }
-    if (inspection.kind === 'corrupted_json' || inspection.kind === 'incompatible_schema') {
-      saveQuarantineToLocalMirror(
-        createQuarantineRecord({
-          source: DEV_LAST_GOOD_STATE_KEY,
-          category: inspection.kind === 'corrupted_json' ? 'corrupted_storage' : 'incompatible_schema',
-          reason: inspection.reason ?? 'Повреждённый dev-бэкап в localStorage',
-          rawPayload: inspection.rawPayload ?? String(raw ?? ''),
-        })
-      );
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
 export function readEmergencyMirrorSnapshot(): PlayerState | null {
   if (typeof localStorage === 'undefined') return null;
+  const mirrorKey = getEmergencyMirrorKey();
   try {
-    const raw = localStorage.getItem(EMERGENCY_MIRROR_KEY);
+    const raw = localStorage.getItem(mirrorKey);
     const inspection = inspectSerializedStatePayload(raw);
     if (inspection.kind === 'valid_state' && isValidPlayerStateObject(inspection.parsed)) {
       return inspection.parsed;
@@ -398,9 +332,9 @@ export function readEmergencyMirrorSnapshot(): PlayerState | null {
     if (inspection.kind === 'corrupted_json' || inspection.kind === 'incompatible_schema') {
       saveQuarantineToLocalMirror(
         createQuarantineRecord({
-          source: EMERGENCY_MIRROR_KEY,
+          source: mirrorKey,
           category: inspection.kind === 'corrupted_json' ? 'corrupted_storage' : 'incompatible_schema',
-          reason: inspection.reason ?? 'Повреждённое аварийное зеркало в localStorage',
+          reason: inspection.reason ?? 'Повреждённое локальное зеркало в localStorage',
           rawPayload: inspection.rawPayload ?? String(raw ?? ''),
         })
       );
@@ -439,57 +373,6 @@ function readKeyFromDb(db: IDBDatabase, key: string): Promise<unknown> {
   return readKeyFromDbDetailed(db, key).then((res) => res.value);
 }
 
-function listDailyBackupKeysFromDb(db: IDBDatabase): Promise<string[]> {
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(IDB_STORE, 'readonly');
-      const store = tx.objectStore(IDB_STORE);
-      const req = store.getAllKeys();
-      req.onsuccess = () => {
-        const keys = Array.isArray(req.result)
-          ? req.result
-              .filter(
-                (k): k is string =>
-                  typeof k === 'string' &&
-                  k.startsWith(IDB_DAILY_BACKUP_PREFIX) &&
-                  /^\d{4}-\d{2}-\d{2}$/.test(k.slice(IDB_DAILY_BACKUP_PREFIX.length))
-              )
-              .sort()
-              .reverse()
-          : [];
-        resolve(keys);
-      };
-      req.onerror = () => {
-        resetCachedDbConnection(db);
-        resolve([]);
-      };
-      tx.onabort = () => {
-        resetCachedDbConnection(db);
-        resolve([]);
-      };
-    } catch {
-      resetCachedDbConnection(db);
-      resolve([]);
-    }
-  });
-}
-
-function pruneOldDailyBackups(db: IDBDatabase): void {
-  void listDailyBackupKeysFromDb(db).then((keys) => {
-    if (keys.length <= IDB_MAX_DAILY_BACKUPS) return;
-    const staleKeys = keys.slice(IDB_MAX_DAILY_BACKUPS);
-    try {
-      const tx = db.transaction(IDB_STORE, 'readwrite');
-      const store = tx.objectStore(IDB_STORE);
-      for (const staleKey of staleKeys) {
-        store.delete(staleKey);
-      }
-    } catch {
-      // Non-critical housekeeping
-    }
-  });
-}
-
 function getSnapshotSavedAtMs(state: PlayerState): number {
   if (typeof state.lastSavedAt !== 'string' || !state.lastSavedAt) return 0;
   const ms = Date.parse(state.lastSavedAt);
@@ -500,34 +383,29 @@ const SNAPSHOT_SOURCE_RANK: Record<LocalRecoverySnapshot['source'], number> = {
   idb_primary: 0,
   emergency_mirror: 1,
   idb_latest_good: 2,
-  dev_last_good: 3,
-  idb_daily_backup: 4,
-  idb_prev_backup: 5,
 };
 
 export async function readAllLocalRecoverySnapshots(): Promise<LocalRecoverySnapshot[]> {
   const snapshots: LocalRecoverySnapshot[] = [];
+  const primaryKey = getPrimaryStateKey();
+  const latestGoodKey = getLatestGoodStateKey();
   let db = await openAppDatabase();
   if (db) {
-    let primaryRes = await readKeyFromDbDetailed(db, IDB_PLAYER_STATE_KEY);
+    let primaryRes = await readKeyFromDbDetailed(db, primaryKey);
     if (!primaryRes.ok) {
       // Retry once after resetting stale/closed Safari IDB handle
       resetCachedDbConnection(db);
       db = await openAppDatabase();
       if (db) {
-        primaryRes = await readKeyFromDbDetailed(db, IDB_PLAYER_STATE_KEY);
+        primaryRes = await readKeyFromDbDetailed(db, primaryKey);
       }
     }
     if (db) {
-      const [latestGood, prevBackup, dailyKeys] = await Promise.all([
-        readKeyFromDb(db, IDB_LATEST_GOOD_BACKUP_KEY),
-        readKeyFromDb(db, IDB_BACKUP_STATE_KEY),
-        listDailyBackupKeysFromDb(db),
-      ]);
+      const latestGood = await readKeyFromDb(db, latestGoodKey);
       if (isValidPlayerStateObject(primaryRes.value)) {
         snapshots.push({
           source: 'idb_primary',
-          label: 'IndexedDB (основная база)',
+          label: 'IndexedDB (локальный кэш)',
           state: primaryRes.value,
         });
       }
@@ -538,27 +416,6 @@ export async function readAllLocalRecoverySnapshots(): Promise<LocalRecoverySnap
           state: latestGood,
         });
       }
-      if (isValidPlayerStateObject(prevBackup)) {
-        snapshots.push({
-          source: 'idb_prev_backup',
-          label: 'IndexedDB (архив до обновления)',
-          state: prevBackup,
-        });
-      }
-      const recentDailyKeys = dailyKeys.slice(0, 2);
-      if (recentDailyKeys.length > 0) {
-        const dailyValues = await Promise.all(recentDailyKeys.map((k) => readKeyFromDb(db!, k)));
-        dailyValues.forEach((val, idx) => {
-          if (isValidPlayerStateObject(val)) {
-            const dk = recentDailyKeys[idx].slice(IDB_DAILY_BACKUP_PREFIX.length);
-            snapshots.push({
-              source: 'idb_daily_backup',
-              label: `IndexedDB (дневной бэкап ${dk})`,
-              state: val,
-            });
-          }
-        });
-      }
     }
   }
 
@@ -566,17 +423,8 @@ export async function readAllLocalRecoverySnapshots(): Promise<LocalRecoverySnap
   if (mirror) {
     snapshots.push({
       source: 'emergency_mirror',
-      label: 'Аварийное текстовое зеркало',
+      label: 'Локальное зеркало (localStorage)',
       state: mirror,
-    });
-  }
-
-  const devGood = readDevLastGoodState();
-  if (devGood) {
-    snapshots.push({
-      source: 'dev_last_good',
-      label: 'Dev-бэкап (localStorage)',
-      state: devGood,
     });
   }
 
@@ -595,14 +443,13 @@ export async function readAllLocalRecoverySnapshots(): Promise<LocalRecoverySnap
 const LIVE_HEAD_SNAPSHOT_SOURCES = new Set<LocalRecoverySnapshot['source']>([
   'idb_primary',
   'emergency_mirror',
-  'dev_last_good',
 ]);
 
 /**
  * Picks snapshots to hydrate on normal boot:
  * - Prefers non-empty live head snapshots (IndexedDB primary + synchronous localStorage mirror)
- *   so stale daily/archive backups do not resurrect unchecked habits or older dates on every boot.
- * - Falls back to non-empty recovery backups (latest_good / daily / prev) if live heads are missing/empty.
+ *   so stale recovery backups do not resurrect unchecked habits or older dates on every boot.
+ * - Falls back to non-empty recovery backups (latest_good) if live heads are missing/empty.
  */
 export function selectLiveBootSnapshots(
   snapshots: LocalRecoverySnapshot[]
@@ -621,28 +468,12 @@ export function selectLiveBootSnapshots(
   return snapshots.slice(0, 1);
 }
 
-export async function readPlayerStateFromIdb(): Promise<PlayerState | null> {
-  const snapshots = await readAllLocalRecoverySnapshots();
-  if (snapshots.length === 0) {
-    return memoryFallbackState;
-  }
-
-  // Prefer the first non-empty snapshot so an accidental empty primary never shadows real user data
-  const bestNonEmpty = snapshots.find((s) => !isLikelyEmptyDefaultState(s.state));
-  const chosen = bestNonEmpty ?? snapshots[0];
-  lastBackupSchemaVersion = typeof chosen.state.version === 'number' ? chosen.state.version : 1;
-  memoryFallbackState = chosen.state;
-  return chosen.state;
-}
-
 function runSingleIdbWriteAttempt(
   db: IDBDatabase,
   state: PlayerState,
   allowStarterReset: boolean,
   nextIsEmptyStarter: boolean,
-  nextVersion: number,
-  todayKey: string,
-  shouldWriteDailyBackup: boolean
+  nextVersion: number
 ): Promise<{ result: StateWriteResult; retryable: boolean }> {
   return new Promise<{ result: StateWriteResult; retryable: boolean }>((resolve) => {
     let blockedStarter = false;
@@ -654,9 +485,11 @@ function runSingleIdbWriteAttempt(
     };
 
     try {
+      const primaryKey = getPrimaryStateKey();
+      const latestGoodKey = getLatestGoodStateKey();
       const tx = db.transaction(IDB_STORE, 'readwrite');
       const store = tx.objectStore(IDB_STORE);
-      const getReq = store.get(IDB_PLAYER_STATE_KEY);
+      const getReq = store.get(primaryKey);
 
       getReq.onsuccess = () => {
         const existing = getReq.result;
@@ -674,23 +507,13 @@ function runSingleIdbWriteAttempt(
           return;
         }
 
-        const shouldRotateBackup =
-          existingValid !== null &&
-          (lastBackupSchemaVersion === null || lastBackupSchemaVersion !== nextVersion);
-
-        if (shouldRotateBackup && existingValid) {
-          store.put(existingValid, IDB_BACKUP_STATE_KEY);
-        }
         const versionedState: PlayerState = {
           ...state,
           schemaVersion: PLAYER_STATE_SCHEMA_VERSION,
         };
-        store.put(versionedState, IDB_PLAYER_STATE_KEY);
+        store.put(versionedState, primaryKey);
         if (!nextIsEmptyStarter || allowStarterReset) {
-          store.put(versionedState, IDB_LATEST_GOOD_BACKUP_KEY);
-        }
-        if (shouldWriteDailyBackup) {
-          store.put(versionedState, `${IDB_DAILY_BACKUP_PREFIX}${todayKey}`);
+          store.put(versionedState, latestGoodKey);
         }
         store.put(
           {
@@ -715,17 +538,6 @@ function runSingleIdbWriteAttempt(
             },
           });
           return;
-        }
-        lastBackupSchemaVersion = nextVersion;
-        if (shouldWriteDailyBackup) {
-          const isNewDay = lastDailyBackupDateKey !== todayKey;
-          lastDailyBackupDateKey = todayKey;
-          successfulWritesSinceDailyBackup = 0;
-          if (isNewDay) {
-            pruneOldDailyBackups(db);
-          }
-        } else if (!nextIsEmptyStarter) {
-          successfulWritesSinceDailyBackup += 1;
         }
         finish({ retryable: false, result: { ok: true, backend: 'indexeddb' } });
       };
@@ -773,13 +585,10 @@ async function performSingleIdbWrite(
   memoryFallbackState = state;
   const nextIsEmptyStarter = isLikelyEmptyDefaultState(state);
 
-  // Write compact synchronous localStorage mirrors immediately so abrupt tab reload/close
+  // Write compact synchronous localStorage mirror immediately so abrupt tab reload/close
   // can never lose data even if the async IndexedDB transaction is interrupted.
   if (!nextIsEmptyStarter || allowStarterReset) {
     writeEmergencyMirrorSafely(state);
-    if (!nextIsEmptyStarter) {
-      writeDevLastGoodState(state);
-    }
   }
 
   let db = await openAppDatabase();
@@ -788,25 +597,18 @@ async function performSingleIdbWrite(
       ok: true,
       backend: 'memory',
       error:
-        'IndexedDB недоступна в текущем режиме браузера — прогресс удерживается в памяти вкладки и синхронизируется с Google Drive.',
+        'IndexedDB недоступна в текущем режиме браузера — прогресс удерживается в памяти вкладки и синхронизируется с облаком.',
     };
   }
 
   const nextVersion = typeof state.version === 'number' ? state.version : 1;
-  const todayKey = getLocalTodayKeyForBackup();
-  const shouldWriteDailyBackup =
-    !nextIsEmptyStarter &&
-    (lastDailyBackupDateKey !== todayKey ||
-      successfulWritesSinceDailyBackup >= IDB_DAILY_REFRESH_EVERY_N_WRITES);
 
   const firstAttempt = await runSingleIdbWriteAttempt(
     db,
     state,
     allowStarterReset,
     nextIsEmptyStarter,
-    nextVersion,
-    todayKey,
-    shouldWriteDailyBackup
+    nextVersion
   );
   if (!firstAttempt.retryable) {
     return firstAttempt.result;
@@ -823,9 +625,7 @@ async function performSingleIdbWrite(
     state,
     allowStarterReset,
     nextIsEmptyStarter,
-    nextVersion,
-    todayKey,
-    shouldWriteDailyBackup
+    nextVersion
   );
   return retryAttempt.result;
 }
@@ -861,9 +661,6 @@ export function writePlayerStateToIdb(
   const nextIsEmptyStarter = isLikelyEmptyDefaultState(state);
   if (!nextIsEmptyStarter || allowStarterReset) {
     writeEmergencyMirrorSafely(state);
-    if (!nextIsEmptyStarter) {
-      writeDevLastGoodState(state);
-    }
   }
 
   if (!activeWritePromise) {
@@ -900,7 +697,7 @@ export function writePlayerStateToIdb(
 }
 
 /**
- * Best-effort immediate write kick on beforeunload / pagehide / visibilitychange(hidden).
+ * Best-effort immediate local cache flush on beforeunload / pagehide / visibilitychange(hidden).
  */
 export function flushPendingIdbWrite(latestState?: PlayerState): void {
   if (!hydrationComplete) return;
@@ -908,48 +705,8 @@ export function flushPendingIdbWrite(latestState?: PlayerState): void {
   if (!target) return;
   if (!isLikelyEmptyDefaultState(target)) {
     writeEmergencyMirrorSafely(target);
-    writeDevLastGoodState(target);
   }
   void writePlayerStateToIdb(target);
-}
-
-export async function saveCorruptRecoveryRawToIdb(raw: string): Promise<void> {
-  saveQuarantineToLocalMirror(
-    createQuarantineRecord({
-      source: 'legacy_recovery_raw',
-      category: 'corrupted_storage',
-      reason: 'Повреждённый JSON в хранилище сохранён в карантин без перезаписи.',
-      rawPayload: raw,
-    })
-  );
-  const db = await openAppDatabase();
-  if (!db) return;
-  await new Promise<void>((resolve) => {
-    try {
-      const tx = db.transaction(IDB_STORE, 'readwrite');
-      const store = tx.objectStore(IDB_STORE);
-      store.put(raw, IDB_RECOVERY_RAW_KEY);
-      const getReq = store.get(IDB_QUARANTINE_KEY);
-      getReq.onsuccess = () => {
-        const existing = Array.isArray(getReq.result) ? (getReq.result as QuarantineRecord[]) : [];
-        const next = appendQuarantineRecords(
-          existing,
-          createQuarantineRecord({
-            source: 'idb_recovery_raw',
-            category: 'corrupted_storage',
-            reason: 'Повреждённый JSON переведён в карантин.',
-            rawPayload: raw,
-          })
-        );
-        store.put(next, IDB_QUARANTINE_KEY);
-      };
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-      tx.onabort = () => resolve();
-    } catch {
-      resolve();
-    }
-  });
 }
 
 export async function saveQuarantineRecordToIdb(
@@ -1013,7 +770,7 @@ export interface StoredAvatarGlbRecord {
 
 /**
  * Stores the binary .glb model separately from player_state JSON so large meshes
- * survive reloads in IndexedDB without bloating localStorage or JSON Drive sync.
+ * survive reloads in IndexedDB without bloating localStorage or cloud sync.
  */
 export async function saveAvatarGlbToIdb(
   buffer: ArrayBuffer,
@@ -1071,300 +828,4 @@ export async function clearAvatarGlbFromIdb(): Promise<void> {
       resolve();
     }
   });
-}
-
-// ---------- One-Time Legacy localStorage Migration & Cleanup ----------
-
-export interface LegacyLocalStorageSnapshot {
-  hadLegacyData: boolean;
-  parsedState: Partial<PlayerState> | null;
-  corruptRaw?: string;
-  pillarsByDate: Record<string, Record<string, boolean>>;
-  sleepByDate: Record<string, number>;
-  sleepLogByDate: Record<string, SleepLogEntry>;
-  mainStepByDate: Record<string, MainStepState>;
-  customPillarTasks: Record<string, string>;
-  eveningReviewByDate: Record<string, EveningReviewSummary>;
-  financeWeeklyFunnel?: FinanceWeeklyFunnelState;
-  foodLogMirror: FoodEntry[];
-  mediaPermissions?: MediaPermissionsState;
-}
-
-function safeReadLocalStorageItem(key: string): string | null {
-  try {
-    return typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
-  } catch {
-    return null;
-  }
-}
-
-export function readLegacyLocalStorageSnapshot(): LegacyLocalStorageSnapshot {
-  const snapshot: LegacyLocalStorageSnapshot = {
-    hadLegacyData: false,
-    parsedState: null,
-    pillarsByDate: {},
-    sleepByDate: {},
-    sleepLogByDate: {},
-    mainStepByDate: {},
-    customPillarTasks: {},
-    eveningReviewByDate: {},
-    foodLogMirror: [],
-  };
-
-  if (typeof localStorage === 'undefined') {
-    return snapshot;
-  }
-
-  // 1. Main legacy state key
-  const mainRaw = safeReadLocalStorageItem(STORAGE_KEY);
-  if (mainRaw && mainRaw.trim().length > 0) {
-    snapshot.hadLegacyData = true;
-    try {
-      const parsed = JSON.parse(mainRaw) as Partial<PlayerState>;
-      if (parsed && typeof parsed === 'object') {
-        snapshot.parsedState = parsed;
-      } else {
-        snapshot.corruptRaw = mainRaw;
-      }
-    } catch {
-      snapshot.corruptRaw = mainRaw;
-    }
-  }
-
-  // 2. Scan legacy per-day / split keys
-  try {
-    const keys: string[] = [];
-    for (let i = 0; i < localStorage.length; i += 1) {
-      const k = localStorage.key(i);
-      if (k) keys.push(k);
-    }
-
-    for (const key of keys) {
-      if (key === LEGACY_FOOD_LOG_MIRROR_KEY) {
-        const raw = safeReadLocalStorageItem(key);
-        if (!raw) continue;
-        try {
-          const parsed = JSON.parse(raw) as unknown;
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            snapshot.hadLegacyData = true;
-            snapshot.foodLogMirror = parsed.filter((f): f is FoodEntry =>
-              Boolean(f && typeof f === 'object' && typeof (f as FoodEntry).name === 'string')
-            );
-          }
-        } catch {
-          // Ignore malformed legacy entry
-        }
-        continue;
-      }
-
-      if (key === PILLARS_CUSTOM_TASKS_KEY) {
-        const raw = safeReadLocalStorageItem(key);
-        if (!raw) continue;
-        try {
-          const parsed = JSON.parse(raw) as Record<string, unknown>;
-          if (parsed && typeof parsed === 'object') {
-            for (const p of DAILY_PILLARS) {
-              const v = parsed[p.id];
-              if (typeof v === 'string' && v.trim()) {
-                snapshot.customPillarTasks[p.id] = v.trim();
-                snapshot.hadLegacyData = true;
-              }
-            }
-          }
-        } catch {
-          // Ignore
-        }
-        continue;
-      }
-
-      if (key === LEGACY_FINANCE_FUNNEL_KEY) {
-        const raw = safeReadLocalStorageItem(key);
-        if (!raw) continue;
-        try {
-          const parsed = JSON.parse(raw) as Partial<FinanceWeeklyFunnelState>;
-          if (parsed && typeof parsed.weekStart === 'string') {
-            snapshot.hadLegacyData = true;
-            snapshot.financeWeeklyFunnel = {
-              weekStart: parsed.weekStart,
-              touches: typeof parsed.touches === 'number' ? Math.max(0, parsed.touches) : 0,
-              demos: typeof parsed.demos === 'number' ? Math.max(0, parsed.demos) : 0,
-              entries: Array.isArray(parsed.entries) ? parsed.entries.slice(0, 12) : [],
-            };
-          }
-        } catch {
-          // Ignore
-        }
-        continue;
-      }
-
-      if (key === MEDIA_PERMISSIONS_STORAGE_KEY) {
-        const raw = safeReadLocalStorageItem(key);
-        if (!raw) continue;
-        try {
-          const parsed = JSON.parse(raw) as Partial<MediaPermissionsState>;
-          if (parsed && typeof parsed === 'object') {
-            snapshot.hadLegacyData = true;
-            snapshot.mediaPermissions = {
-              cameraConfirmed: Boolean(parsed.cameraConfirmed),
-              micConfirmed: Boolean(parsed.micConfirmed),
-              cameraConfirmedAt:
-                typeof parsed.cameraConfirmedAt === 'string' ? parsed.cameraConfirmedAt : undefined,
-              micConfirmedAt:
-                typeof parsed.micConfirmedAt === 'string' ? parsed.micConfirmedAt : undefined,
-            };
-          }
-        } catch {
-          // Ignore
-        }
-        continue;
-      }
-
-      if (key.startsWith('rpg_os_pillars_') && key !== PILLARS_CUSTOM_TASKS_KEY) {
-        const dk = key.slice('rpg_os_pillars_'.length);
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(dk)) continue;
-        const raw = safeReadLocalStorageItem(key);
-        if (!raw) continue;
-        try {
-          const parsed = JSON.parse(raw) as Record<string, unknown>;
-          if (parsed && typeof parsed === 'object') {
-            const map: Record<string, boolean> = {};
-            for (const p of DAILY_PILLARS) {
-              if (parsed[p.id]) map[p.id] = true;
-            }
-            if (Object.keys(map).length > 0) {
-              snapshot.pillarsByDate[dk] = map;
-              snapshot.hadLegacyData = true;
-            }
-          }
-        } catch {
-          // Ignore
-        }
-        continue;
-      }
-
-      if (key.startsWith('rpg_os_sleep_log_')) {
-        const dk = key.slice('rpg_os_sleep_log_'.length);
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(dk)) continue;
-        const raw = safeReadLocalStorageItem(key);
-        if (!raw) continue;
-        try {
-          const parsed = JSON.parse(raw) as Partial<SleepLogEntry>;
-          if (
-            parsed &&
-            typeof parsed.bedtime === 'string' &&
-            typeof parsed.wakeTime === 'string' &&
-            typeof parsed.hours === 'number' &&
-            parsed.hours > 0
-          ) {
-            snapshot.sleepLogByDate[dk] = {
-              bedtime: parsed.bedtime,
-              wakeTime: parsed.wakeTime,
-              hours: Number(parsed.hours.toFixed(1)),
-            };
-            snapshot.sleepByDate[dk] = Number(parsed.hours.toFixed(1));
-            snapshot.hadLegacyData = true;
-          }
-        } catch {
-          // Ignore
-        }
-        continue;
-      }
-
-      if (key.startsWith('rpg_os_sleep_')) {
-        const dk = key.slice('rpg_os_sleep_'.length);
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(dk)) continue;
-        const raw = safeReadLocalStorageItem(key);
-        const num = raw ? Number(raw) : NaN;
-        if (Number.isFinite(num) && num > 0 && num <= 16) {
-          snapshot.sleepByDate[dk] = Number(num.toFixed(1));
-          snapshot.hadLegacyData = true;
-        }
-        continue;
-      }
-
-      if (key.startsWith('rpg_os_main_step_')) {
-        const dk = key.slice('rpg_os_main_step_'.length);
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(dk)) continue;
-        const raw = safeReadLocalStorageItem(key);
-        if (!raw) continue;
-        try {
-          const parsed = JSON.parse(raw) as Partial<MainStepState>;
-          if (parsed && typeof parsed.text === 'string' && parsed.text.trim()) {
-            snapshot.mainStepByDate[dk] = {
-              text: parsed.text.trim(),
-              completed: Boolean(parsed.completed),
-              ...(typeof parsed.artifactUrl === 'string' && parsed.artifactUrl.trim()
-                ? { artifactUrl: parsed.artifactUrl.trim() }
-                : {}),
-            };
-            snapshot.hadLegacyData = true;
-          }
-        } catch {
-          // Ignore
-        }
-        continue;
-      }
-
-      if (key.startsWith('rpg_os_evening_review_')) {
-        const dk = key.slice('rpg_os_evening_review_'.length);
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(dk)) continue;
-        const raw = safeReadLocalStorageItem(key);
-        if (!raw) continue;
-        try {
-          const parsed = JSON.parse(raw) as Partial<EveningReviewSummary>;
-          if (parsed && typeof parsed.moved === 'string' && typeof parsed.tomorrowStep === 'string') {
-            snapshot.eveningReviewByDate[dk] = {
-              moved: parsed.moved,
-              trigger: typeof parsed.trigger === 'string' ? parsed.trigger : '',
-              tomorrowStep: parsed.tomorrowStep,
-              tomorrowDateKey:
-                typeof parsed.tomorrowDateKey === 'string' ? parsed.tomorrowDateKey : '',
-            };
-            snapshot.hadLegacyData = true;
-          }
-        } catch {
-          // Ignore
-        }
-      }
-    }
-  } catch {
-    // Ignore restricted storage iteration
-  }
-
-  return snapshot;
-}
-
-/**
- * Removes migrated user-data keys from localStorage once safely persisted in IndexedDB,
- * freeing the 5 MB localStorage quota completely. Small UI/Drive metadata keys remain intact.
- */
-export function cleanupLegacyLocalStorageStateKeys(): void {
-  if (typeof localStorage === 'undefined') return;
-  try {
-    const keysToRemove: string[] = [];
-    for (let i = 0; i < localStorage.length; i += 1) {
-      const k = localStorage.key(i);
-      if (!k) continue;
-      const isUserStateKey =
-        k === STORAGE_KEY ||
-        k === LEGACY_RECOVERY_KEY ||
-        k === LEGACY_FOOD_LOG_MIRROR_KEY ||
-        k === PILLARS_CUSTOM_TASKS_KEY ||
-        k === LEGACY_FINANCE_FUNNEL_KEY ||
-        k === MEDIA_PERMISSIONS_STORAGE_KEY ||
-        /^rpg_os_pillars_\d{4}-\d{2}-\d{2}$/.test(k) ||
-        /^rpg_os_sleep_\d{4}-\d{2}-\d{2}$/.test(k) ||
-        /^rpg_os_sleep_log_\d{4}-\d{2}-\d{2}$/.test(k) ||
-        /^rpg_os_main_step_\d{4}-\d{2}-\d{2}$/.test(k) ||
-        /^rpg_os_evening_review_\d{4}-\d{2}-\d{2}$/.test(k);
-      if (isUserStateKey) {
-        keysToRemove.push(k);
-      }
-    }
-    for (const key of keysToRemove) {
-      localStorage.removeItem(key);
-    }
-  } catch {
-    // Ignore restricted storage cleanup errors
-  }
 }

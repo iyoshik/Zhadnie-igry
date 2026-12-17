@@ -45,8 +45,14 @@ import {
   readAllLocalRecoverySnapshots,
   resetHydrationLockForBoot,
   selectLiveBootSnapshots,
+  setActiveStorageNamespace,
   writePlayerStateToIdb,
 } from '../src/utils/stateStorage.ts';
+import {
+  fetchPlayerStateFromSupabase,
+  resolveSupabaseEnv,
+  upsertPlayerStateToSupabase,
+} from '../src/utils/supabaseSync.ts';
 import {
   buildCauseLog,
   evaluateActiveStatusEffects,
@@ -483,7 +489,6 @@ await runStep(
       makeYesterdaySnap('idb_primary', 'primary', `${yesterdayKey}T22:10:00.000Z`),
       makeYesterdaySnap('emergency_mirror', 'mirror', `${yesterdayKey}T22:10:00.000Z`),
       makeYesterdaySnap('idb_latest_good', 'latest_good', `${yesterdayKey}T22:05:00.000Z`),
-      makeYesterdaySnap('idb_daily_backup', 'daily', `${yesterdayKey}T20:00:00.000Z`),
     ];
 
     // Boot 1: consolidate live snapshots first (resetDaily=false), then advance day ONCE
@@ -550,13 +555,13 @@ await runStep(
     const boot2Snapshots = [
       { source: 'idb_primary', label: 'primary', state: afterMorningHabit },
       { source: 'emergency_mirror', label: 'mirror', state: afterMorningHabit },
-      makeYesterdaySnap('idb_daily_backup', 'stale_daily', `${yesterdayKey}T20:00:00.000Z`),
+      makeYesterdaySnap('idb_latest_good', 'stale_latest_good', `${yesterdayKey}T20:00:00.000Z`),
     ];
     const liveBoot2 = selectLiveBootSnapshots(boot2Snapshots);
     assert.equal(
-      liveBoot2.every((s) => s.source !== 'idb_daily_backup'),
+      liveBoot2.every((s) => s.source !== 'idb_latest_good'),
       true,
-      'Stale daily backup must not be mixed into live heads on normal boot'
+      'Stale recovery backup must not be mixed into live heads on normal boot'
     );
     let hydrated2 = liveBoot2[0].state;
     for (let i = 1; i < liveBoot2.length; i += 1) {
@@ -657,4 +662,180 @@ await runStep(
   }
 );
 
-console.log('=== ВСЕ 10 ПРОВЕРОК ПРОЙДЕНЫ УСПЕШНО ===');
+// 11. Supabase prod vs dev environment resolution & isolated local cache namespaces
+await runStep(
+  '11. Разделение окружений Supabase (prod vs dev) и изоляция локальных кэшей',
+  async () => {
+    assert.equal(
+      resolveSupabaseEnv({ hostname: 'zhadnie-igry.app', isViteDev: false, storedOverride: null }).profileId,
+      'prod'
+    );
+    assert.equal(
+      resolveSupabaseEnv({ hostname: 'zhadnie-igry.app', search: '?env=dev', isViteDev: false }).profileId,
+      'dev'
+    );
+    assert.equal(
+      resolveSupabaseEnv({ hostname: 'zhadnie-igry.app', hash: '#dev', isViteDev: false }).profileId,
+      'dev'
+    );
+    assert.equal(
+      resolveSupabaseEnv({ hostname: 'localhost', isViteDev: true, storedOverride: null }).profileId,
+      'dev'
+    );
+    assert.equal(
+      resolveSupabaseEnv({ hostname: 'ais-dev-abc123.run.app', isViteDev: false, storedOverride: null }).profileId,
+      'dev'
+    );
+    assert.equal(
+      resolveSupabaseEnv({ hostname: 'preview.scf.usercontent.goog', isViteDev: false, storedOverride: null }).profileId,
+      'dev'
+    );
+    assert.equal(
+      resolveSupabaseEnv({ hostname: 'localhost', search: '?env=prod', isViteDev: true }).profileId,
+      'prod'
+    );
+    assert.equal(
+      resolveSupabaseEnv({ hostname: 'zhadnie-igry.app', isViteDev: false, storedOverride: 'dev' }).profileId,
+      'dev'
+    );
+
+    // Local storage namespace isolation: writing to dev must NEVER touch prod keys
+    const mock = installMockBrowserStorage();
+    const todayKey = getLocalDateKey();
+
+    setActiveStorageNamespace('prod');
+    resetHydrationLockForBoot();
+    markHydrationComplete();
+    const prodState = createInitialState();
+    prodState.totalXp = 999;
+    prodState.streakDays = 7;
+    prodState.sleepByDate = { [todayKey]: 8.0 };
+    await writePlayerStateToIdb(prodState);
+
+    setActiveStorageNamespace('dev');
+    resetHydrationLockForBoot();
+    markHydrationComplete();
+    const devState = createInitialState();
+    devState.totalXp = 250;
+    devState.streakDays = 1;
+    devState.sleepByDate = { [todayKey]: 5.5 };
+    await writePlayerStateToIdb(devState);
+
+    assert.equal(mock.idbStore.get('player_state')?.totalXp, 999, 'prod IDB state must stay isolated');
+    assert.equal(mock.idbStore.get('dev__player_state')?.totalXp, 250, 'dev IDB state must use dev__ prefix');
+    assert.ok(mock.lsMap.has('greedy_games_rpg_os_emergency_mirror_v1'));
+    assert.ok(mock.lsMap.has('greedy_games_rpg_os_emergency_mirror_dev_v1'));
+
+    // Reset namespace back to prod cleanly
+    setActiveStorageNamespace('prod');
+  }
+);
+
+// 12. Supabase PostgREST upsert/fetch, empty guard, keepalive pagehide flush & non-destructive cloud merge
+await runStep(
+  '12. Облачное автосохранение Supabase (upsert/fetch, keepalive на pagehide, защита от пустого стейта, merge без потерь)',
+  async () => {
+    const todayKey = getLocalDateKey();
+    const cloudRows = new Map();
+    const calls = [];
+
+    const mockFetch = async (url, init = {}) => {
+      calls.push({ url: String(url), method: init.method || 'GET', init });
+      if ((init.method || 'GET') === 'POST') {
+        const parsed = JSON.parse(String(init.body || '{}'));
+        cloudRows.set(parsed.id, {
+          id: parsed.id,
+          state: parsed.state,
+          updated_at: parsed.updated_at,
+        });
+        return { ok: true, status: 201, json: async () => [] };
+      }
+      const match = String(url).match(/id=eq\.([^&]+)/);
+      const id = match ? decodeURIComponent(match[1]) : '';
+      const row = cloudRows.get(id);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => (row ? [row] : []),
+      };
+    };
+
+    // 1) Empty starter state must NEVER overwrite cloud
+    const emptyStarter = createInitialState();
+    const blockedRes = await upsertPlayerStateToSupabase('prod', emptyStarter, {
+      fetchImpl: mockFetch,
+    });
+    assert.equal(blockedRes.ok, false);
+    assert.equal(blockedRes.skippedEmpty, true);
+    assert.equal(calls.length, 0, 'Empty state must not send a POST to Supabase');
+
+    // 2) Save real state with keepalive (pagehide) -> strips heavy base64 photo, writes to id='prod'
+    const richProd = createInitialState();
+    richProd.totalXp = 480;
+    richProd.streakDays = 5;
+    richProd.owner.sleepHours = 7.8;
+    richProd.sleepByDate = { [todayKey]: 7.8 };
+    richProd.sleepLogByDate = {
+      [todayKey]: { bedtime: '23:00', wakeTime: '06:48', hours: 7.8, recordedAt: new Date().toISOString() },
+    };
+    richProd.sleepManuallySetAt = new Date().toISOString();
+    richProd.habits = richProd.habits.map((h) =>
+      h.id === 'hab_morning_body'
+        ? { ...h, completedDates: [todayKey], totalCompletedAllTime: 1, bestStreak: 1 }
+        : h
+    );
+    richProd.foodLog = [
+      {
+        id: `fd_${Date.now()}_supa`,
+        name: 'Гречка + куриное филе',
+        grams: 380,
+        calories: 560,
+        protein: 48,
+        fat: 9,
+        carbs: 68,
+        timestamp: '13:15',
+        isoDate: todayKey,
+        photoDataUrl: 'data:image/jpeg;base64,' + 'A'.repeat(20_000),
+      },
+    ];
+    richProd.lastSavedAt = new Date().toISOString();
+
+    const saveRes = await upsertPlayerStateToSupabase('prod', richProd, {
+      keepalive: true,
+      fetchImpl: mockFetch,
+    });
+    assert.equal(saveRes.ok, true);
+    assert.equal(saveRes.usedKeepalive, true, 'Compact payload must use keepalive: true on pagehide');
+    assert.equal(calls[0].init.keepalive, true);
+    assert.equal(cloudRows.has('prod'), true);
+    assert.equal(cloudRows.has('dev'), false, 'Saving prod must never touch dev row');
+    assert.equal(
+      cloudRows.get('prod').state.foodLog[0].photoDataUrl,
+      undefined,
+      'Base64 food photo must be stripped before cloud upsert'
+    );
+
+    // 3) Pull from Supabase into another device / cold browser and merge non-destructively
+    const pullRes = await fetchPlayerStateFromSupabase('prod', { fetchImpl: mockFetch });
+    assert.equal(pullRes.ok, true);
+    assert.ok(pullRes.row, 'Must fetch saved prod row');
+    assert.equal(calls[1].init.cache, 'no-store');
+
+    const olderLocal = createInitialState();
+    olderLocal.totalXp = 120;
+    olderLocal.streakDays = 2;
+    olderLocal.lastSavedAt = new Date(Date.now() - 3_600_000).toISOString();
+
+    const merged = deepMergePlayerStates(olderLocal, pullRes.row.state);
+    assert.equal(merged.totalXp, 480);
+    assert.equal(merged.streakDays, 5);
+    assert.equal(merged.owner.sleepHours, 7.8);
+    assert.equal(merged.foodLog.length, 1);
+    assert.equal(
+      merged.habits.find((h) => h.id === 'hab_morning_body')?.completedDates.includes(todayKey),
+      true
+    );
+  }
+);
+
+console.log('=== ВСЕ 12 ПРОВЕРОК ПРОЙДЕНЫ УСПЕШНО ===');

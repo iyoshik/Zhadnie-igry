@@ -37,6 +37,7 @@ import {
 import { getLocalDateKey, resolveFoodEntryDateKey } from '../utils/pillarsCalendar';
 import { evaluateActiveStatusEffects } from '../utils/statusEffects';
 import { readAvatarGlbFromIdb } from '../utils/stateStorage';
+import type { SupabaseSyncInfo } from '../utils/supabaseSync';
 import { soundEngine } from '../utils/sound';
 import type { Avatar3DLoadStatus } from './Avatar3DCanvas';
 import { BottomCarouselNav } from './BottomCarouselNav';
@@ -134,6 +135,7 @@ interface StitchHudShellProps {
   activeDrawerTab: DrawerTabId | null;
   activeDrawerGroup: DrawerGroupId;
   driveAutoSyncInfo: DriveAutoSyncInfo;
+  supabaseSyncInfo?: SupabaseSyncInfo;
   isRestoringData: boolean;
   storageWarning: string | null;
   hudImpulse?: HudImpulseEvent | null;
@@ -181,6 +183,7 @@ export const StitchHudShell: React.FC<StitchHudShellProps> = ({
   activeDrawerTab,
   activeDrawerGroup,
   driveAutoSyncInfo,
+  supabaseSyncInfo,
   isRestoringData,
   storageWarning,
   hudImpulse,
@@ -347,18 +350,31 @@ export const StitchHudShell: React.FC<StitchHudShellProps> = ({
   const roomBackdropJpg = resolvePublicAsset('emerald-room-backdrop.jpg');
   const coinLogoSrc = resolvePublicAsset('logo-zhif-coin.png');
 
+  const isDevProfile = supabaseSyncInfo?.profileId === 'dev';
+
   const syncLabel = (() => {
-    if (isRestoringData) return 'Восст...';
-    if (driveAutoSyncInfo.status === 'syncing') return 'Синхр...';
-    if (driveAutoSyncInfo.status === 'checking') return 'Сверка...';
-    if (driveAutoSyncInfo.status === 'needs_reauth') return 'Drive';
-    if (driveAutoSyncInfo.status === 'error') return 'Drive!';
+    const envPrefix = isDevProfile ? 'DEV·' : '';
+    if (isRestoringData) return `${envPrefix}Восст...`;
+    if (supabaseSyncInfo) {
+      if (supabaseSyncInfo.status === 'loading') return `${envPrefix}Загр...`;
+      if (supabaseSyncInfo.status === 'syncing') return `${envPrefix}Синхр...`;
+      if (supabaseSyncInfo.status === 'offline') return `${envPrefix}Офлайн`;
+      if (supabaseSyncInfo.status === 'error') return `${envPrefix}Cloud!`;
+      if (supabaseSyncInfo.status === 'synced') {
+        const qCount = state.quarantine?.length ?? 0;
+        return qCount > 0 ? `${envPrefix}Cloud ✓·К${qCount}` : `${envPrefix}Cloud ✓`;
+      }
+    }
+    if (driveAutoSyncInfo.status === 'syncing') return `${envPrefix}Синхр...`;
+    if (driveAutoSyncInfo.status === 'checking') return `${envPrefix}Сверка...`;
+    if (driveAutoSyncInfo.status === 'needs_reauth') return `${envPrefix}Drive`;
+    if (driveAutoSyncInfo.status === 'error') return `${envPrefix}Drive!`;
     const tag =
       driveAutoSyncInfo.confirmedInSession && driveAutoSyncInfo.initialSyncComplete
         ? 'Drive ✓'
         : 'IDB ✓';
     const qCount = state.quarantine?.length ?? 0;
-    return qCount > 0 ? `${tag}·К${qCount}` : tag;
+    return qCount > 0 ? `${envPrefix}${tag}·К${qCount}` : `${envPrefix}${tag}`;
   })();
 
   const topDebuff = statusEffects.debuffs[0] ?? null;
@@ -493,15 +509,25 @@ export const StitchHudShell: React.FC<StitchHudShellProps> = ({
                         soundEngine.playClick();
                         onOpenDataSettings();
                       }}
-                      className="h-6.5 sm:h-7 px-1.5 sm:px-2 rounded-full bg-[#0B2017]/95 border border-[#C88A3B]/65 hover:border-[#E6B566] text-[11px] font-semibold text-[#CFE2D7] tabular-nums flex items-center gap-1 whitespace-nowrap transition-colors"
-                      title={`Защита данных, бэкап JSON, Google Drive, Telegram-мост и Карантин (${syncLabel})`}
+                      className={`h-6.5 sm:h-7 px-1.5 sm:px-2 rounded-full bg-[#0B2017]/95 border text-[11px] font-semibold tabular-nums flex items-center gap-1 whitespace-nowrap transition-colors ${
+                        isDevProfile
+                          ? 'border-amber-400/85 text-amber-200 hover:border-amber-300'
+                          : 'border-[#C88A3B]/65 text-[#CFE2D7] hover:border-[#E6B566]'
+                      }`}
+                      title={`Облачное автосохранение Supabase (${supabaseSyncInfo?.profileId ?? 'prod'} · ${supabaseSyncInfo?.envReason ?? 'авто'}), IndexedDB, Google Drive и бэкапы (${syncLabel})`}
                       aria-label={`Данные и синхронизация: ${syncLabel}`}
                     >
                       <Cloud
                         className={`w-3.5 h-3.5 shrink-0 ${
-                          storageWarning ? 'text-[#FBBF24]' : 'text-[#34D399]'
+                          isDevProfile ||
+                          storageWarning ||
+                          supabaseSyncInfo?.status === 'offline' ||
+                          supabaseSyncInfo?.status === 'error'
+                            ? 'text-[#FBBF24]'
+                            : 'text-[#34D399]'
                         }`}
                       />
+                      {isDevProfile && <span className="sm:hidden text-[10px] font-bold">DEV</span>}
                       <span className="hidden sm:inline">{syncLabel}</span>
                     </button>
                     <button
