@@ -9,6 +9,7 @@ import type {
 } from '../types/rpg';
 import { DEFAULT_AVATAR_3D_SETTINGS } from '../utils/avatarMorphs';
 import { createDefaultStarterHabits } from '../utils/habitsAndBlindSpots';
+import { getLocalDateKey } from '../utils/pillarsCalendar';
 import { PLAYER_STATE_SCHEMA_VERSION } from '../utils/storageGuard';
 
 export const STORAGE_KEY = 'greedy_games_rpg_os_v1';
@@ -523,7 +524,8 @@ const POINT_A_ISO = '2026-11-24T00:00:00.000Z';
 const POINT_A_DATE = '2026-11-24';
 
 export function createInitialState(): PlayerState {
-  const habits = createDefaultStarterHabits(POINT_A_DATE);
+  const todayKey = getLocalDateKey();
+  const habits = createDefaultStarterHabits(todayKey);
 
   return {
     version: 1,
@@ -637,7 +639,7 @@ export function createInitialState(): PlayerState {
       sales_finance: 0,
       youtube: 0,
     },
-    lastActiveDate: POINT_A_DATE,
+    lastActiveDate: todayKey,
     benchmarks: {
       pullups: 0,
       pullupsGoal: 5,

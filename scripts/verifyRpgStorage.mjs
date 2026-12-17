@@ -23,10 +23,30 @@ import {
   getLevelInfo,
 } from '../src/utils/engine.ts';
 import {
+  appendEventToLog,
+  canAdvanceToCalendarDay,
+  createEventId,
+} from '../src/utils/eventLedger.ts';
+import {
   applyFieldInboxRecords,
   parseFieldBridgeInput,
 } from '../src/utils/fieldBridge.ts';
-import { evaluateSynergyCombos } from '../src/utils/habitsAndBlindSpots.ts';
+import { deepMergePlayerStates } from '../src/utils/googleDrive.ts';
+import {
+  computeHabitCycleMetrics,
+  evaluateSynergyCombos,
+  shiftDateKey,
+} from '../src/utils/habitsAndBlindSpots.ts';
+import { getLocalDateKey } from '../src/utils/pillarsCalendar.ts';
+import {
+  flushPendingIdbWrite,
+  isLikelyEmptyDefaultState,
+  markHydrationComplete,
+  readAllLocalRecoverySnapshots,
+  resetHydrationLockForBoot,
+  selectLiveBootSnapshots,
+  writePlayerStateToIdb,
+} from '../src/utils/stateStorage.ts';
 import {
   buildCauseLog,
   evaluateActiveStatusEffects,
@@ -38,9 +58,9 @@ import {
   validateAndMigrateBackupJson,
 } from '../src/utils/storageGuard.ts';
 
-function runStep(name, fn) {
+async function runStep(name, fn) {
   try {
-    fn();
+    await fn();
     console.log(`✓ ${name}`);
   } catch (err) {
     console.error(`✕ ${name}:`, err instanceof Error ? err.message : err);
@@ -278,4 +298,363 @@ runStep('7. Несгораемая сохранность всех домено�
   );
 });
 
-console.log('=== ВСЕ 7 ПРОВЕРОК ПРОЙДЕНЫ УСПЕШНО ===');
+// Helper: lightweight mock IndexedDB + localStorage simulating iOS Safari WebKit connection drops
+function installMockBrowserStorage(options = {}) {
+  const lsMap = new Map();
+  const idbStore = new Map();
+  let openCount = 0;
+  let remainingInvalidStateThrows = options.throwInvalidStateTimes ?? 0;
+  let remainingTxAborts = options.abortTxTimes ?? 0;
+  let failAllTransactions = Boolean(options.failAllTransactions);
+
+  const localStorageMock = {
+    get length() {
+      return lsMap.size;
+    },
+    key(i) {
+      return Array.from(lsMap.keys())[i] ?? null;
+    },
+    getItem(k) {
+      return lsMap.has(k) ? lsMap.get(k) : null;
+    },
+    setItem(k, v) {
+      lsMap.set(String(k), String(v));
+    },
+    removeItem(k) {
+      lsMap.delete(String(k));
+    },
+    clear() {
+      lsMap.clear();
+    },
+  };
+
+  const indexedDBMock = {
+    open() {
+      openCount += 1;
+      const req = {
+        result: null,
+        onupgradeneeded: null,
+        onsuccess: null,
+        onerror: null,
+        onblocked: null,
+      };
+      const db = {
+        objectStoreNames: { contains: () => true },
+        createObjectStore() {},
+        close() {},
+        onclose: null,
+        onversionchange: null,
+        transaction(_storeName, mode) {
+          if (failAllTransactions) {
+            throw new DOMException('Connection to Indexed Database server lost', 'InvalidStateError');
+          }
+          if (mode === 'readwrite' && remainingInvalidStateThrows > 0) {
+            remainingInvalidStateThrows -= 1;
+            throw new DOMException('Connection to Indexed Database server lost', 'InvalidStateError');
+          }
+          const tx = {
+            oncomplete: null,
+            onerror: null,
+            onabort: null,
+            objectStore() {
+              return {
+                get(key) {
+                  const getReq = { result: idbStore.get(key), onsuccess: null, onerror: null };
+                  queueMicrotask(() => {
+                    if (mode === 'readwrite' && remainingTxAborts > 0) {
+                      remainingTxAborts -= 1;
+                      tx.onabort?.();
+                      return;
+                    }
+                    getReq.onsuccess?.();
+                    if (mode === 'readwrite') {
+                      queueMicrotask(() => tx.oncomplete?.());
+                    }
+                  });
+                  return getReq;
+                },
+                put(val, key) {
+                  idbStore.set(key, structuredClone(val));
+                },
+                delete(key) {
+                  idbStore.delete(key);
+                },
+                getAllKeys() {
+                  const keysReq = {
+                    result: Array.from(idbStore.keys()),
+                    onsuccess: null,
+                    onerror: null,
+                  };
+                  queueMicrotask(() => keysReq.onsuccess?.());
+                  return keysReq;
+                },
+              };
+            },
+          };
+          return tx;
+        },
+      };
+      req.result = db;
+      queueMicrotask(() => req.onsuccess?.());
+      return req;
+    },
+  };
+
+  globalThis.localStorage = localStorageMock;
+  globalThis.window = { indexedDB: indexedDBMock };
+
+  return {
+    lsMap,
+    idbStore,
+    getOpenCount: () => openCount,
+    setFailAllTransactions(v) {
+      failAllTransactions = Boolean(v);
+    },
+  };
+}
+
+// 8. IDB reconnect after InvalidStateError & AbortError (iOS Safari tab backgrounding)
+await runStep(
+  '8. Переподключение IndexedDB после InvalidStateError и AbortError + корректный isLikelyEmptyDefaultState',
+  async () => {
+    const todayKey = getLocalDateKey();
+
+    // Early morning sleep-only or single-habit states must NOT be classified as empty starter
+    const sleepOnly = createInitialState();
+    sleepOnly.sleepByDate = { [todayKey]: 7.5 };
+    assert.equal(isLikelyEmptyDefaultState(sleepOnly), false, 'sleepByDate must mark state non-empty');
+
+    const oneHabitOnly = createInitialState();
+    oneHabitOnly.totalXp = 15;
+    oneHabitOnly.habits = oneHabitOnly.habits.map((h) =>
+      h.id === 'hab_morning_body'
+        ? { ...h, completedDates: [todayKey], totalCompletedAllTime: 1, bestStreak: 1 }
+        : h
+    );
+    assert.equal(isLikelyEmptyDefaultState(oneHabitOnly), false, 'Single habit check-in must mark state non-empty');
+
+    // Scenario A: stale Safari IDB handle throws InvalidStateError -> resets & retries cleanly
+    const mockA = installMockBrowserStorage({ throwInvalidStateTimes: 1 });
+    markHydrationComplete();
+    const resA = await writePlayerStateToIdb(oneHabitOnly);
+    assert.equal(resA.ok, true, 'Write must succeed after InvalidStateError retry');
+    assert.equal(resA.backend, 'indexeddb');
+    assert.equal(mockA.getOpenCount(), 2, 'IDB must reopen after InvalidStateError');
+    assert.ok(mockA.idbStore.has('player_state'), 'player_state must be written to IDB');
+    assert.ok(
+      mockA.lsMap.has('greedy_games_rpg_os_emergency_mirror_v1'),
+      'Synchronous localStorage mirror must be written'
+    );
+
+    // Scenario B: tx.onabort (AbortError) -> resets & retries cleanly
+    const mockB = installMockBrowserStorage({ abortTxTimes: 1 });
+    resetHydrationLockForBoot();
+    markHydrationComplete();
+    const resB = await writePlayerStateToIdb(sleepOnly);
+    assert.equal(resB.ok, true, 'Write must succeed after AbortError retry');
+    assert.equal(resB.backend, 'indexeddb');
+    assert.equal(mockB.getOpenCount(), 2, 'IDB must reopen after AbortError');
+    assert.ok(mockB.idbStore.has('player_state'), 'player_state must persist after AbortError retry');
+  }
+);
+
+// 9. Multi-snapshot boot (yesterday -> today): streak +1 strictly once, no duplicate day_advance, morning habits preserved
+await runStep(
+  '9. Многократный бут с несколькими снимками за вчера/сегодня (серия +1 ровно 1 раз, утренние привычки не сбрасываются)',
+  async () => {
+    const todayKey = getLocalDateKey();
+    const yesterdayKey = shiftDateKey(todayKey, -1);
+
+    const makeYesterdaySnap = (source, label, savedIso) => {
+      const st = createInitialState();
+      st.lastActiveDate = yesterdayKey;
+      st.streakDays = 4;
+      st.totalXp = 320;
+      st.lastSavedAt = savedIso;
+      st.habits = st.habits.map((h) =>
+        h.id === 'hab_morning_body'
+          ? { ...h, completedDates: [yesterdayKey], totalCompletedAllTime: 1, bestStreak: 1 }
+          : h
+      );
+      return { source, label, state: st };
+    };
+
+    const allYesterdaySnapshots = [
+      makeYesterdaySnap('idb_primary', 'primary', `${yesterdayKey}T22:10:00.000Z`),
+      makeYesterdaySnap('emergency_mirror', 'mirror', `${yesterdayKey}T22:10:00.000Z`),
+      makeYesterdaySnap('idb_latest_good', 'latest_good', `${yesterdayKey}T22:05:00.000Z`),
+      makeYesterdaySnap('idb_daily_backup', 'daily', `${yesterdayKey}T20:00:00.000Z`),
+    ];
+
+    // Boot 1: consolidate live snapshots first (resetDaily=false), then advance day ONCE
+    const liveBoot1 = selectLiveBootSnapshots(allYesterdaySnapshots);
+    let hydrated1 = liveBoot1[0].state;
+    for (let i = 1; i < liveBoot1.length; i += 1) {
+      hydrated1 = deepMergePlayerStates(hydrated1, liveBoot1[i].state);
+    }
+    const check1 = canAdvanceToCalendarDay(hydrated1.lastActiveDate, todayKey, hydrated1.eventLog);
+    assert.equal(check1.allowed, true);
+    assert.equal(check1.isConsecutiveDay, true);
+    hydrated1 = {
+      ...hydrated1,
+      lastActiveDate: todayKey,
+      streakDays: hydrated1.streakDays + 1,
+      eventLog: appendEventToLog(hydrated1.eventLog, {
+        id: createEventId('ev_day'),
+        timestamp: '08:00',
+        isoDate: todayKey,
+        actionKey: `day_advance:${todayKey}`,
+        title: `Новый календарный день (${todayKey}) · Серия 5`,
+        detail: 'Переход дня',
+        type: 'system',
+      }),
+      lastSavedAt: new Date().toISOString(),
+    };
+    assert.equal(hydrated1.streakDays, 5, 'Streak must increment 4 -> 5 strictly once');
+
+    // Also verify deepMergePlayerStates deduplicates two different day_advance IDs for the same date
+    const twinToday = {
+      ...hydrated1,
+      eventLog: appendEventToLog(hydrated1.eventLog, {
+        id: createEventId('ev_day'),
+        timestamp: '08:01',
+        isoDate: todayKey,
+        actionKey: `day_advance:${todayKey}`,
+        title: `Дубль перехода (${todayKey})`,
+        detail: 'Дубль',
+        type: 'system',
+      }),
+    };
+    const dedupMerged = deepMergePlayerStates(hydrated1, twinToday);
+    const dayAdvCount = dedupMerged.eventLog.filter(
+      (ev) => ev.actionKey === `day_advance:${todayKey}` && !ev.isReversal
+    ).length;
+    assert.equal(dayAdvCount, 1, 'day_advance for the same date must be deduplicated to 1');
+
+    // User checks morning habit today, then reboots with stale yesterday daily_backup still in IDB
+    const afterMorningHabit = {
+      ...dedupMerged,
+      habits: dedupMerged.habits.map((h) =>
+        h.id === 'hab_morning_body'
+          ? {
+              ...h,
+              completedDates: [yesterdayKey, todayKey],
+              totalCompletedAllTime: 2,
+              bestStreak: 2,
+            }
+          : h
+      ),
+      lastSavedAt: new Date(Date.now() + 2000).toISOString(),
+    };
+
+    const boot2Snapshots = [
+      { source: 'idb_primary', label: 'primary', state: afterMorningHabit },
+      { source: 'emergency_mirror', label: 'mirror', state: afterMorningHabit },
+      makeYesterdaySnap('idb_daily_backup', 'stale_daily', `${yesterdayKey}T20:00:00.000Z`),
+    ];
+    const liveBoot2 = selectLiveBootSnapshots(boot2Snapshots);
+    assert.equal(
+      liveBoot2.every((s) => s.source !== 'idb_daily_backup'),
+      true,
+      'Stale daily backup must not be mixed into live heads on normal boot'
+    );
+    let hydrated2 = liveBoot2[0].state;
+    for (let i = 1; i < liveBoot2.length; i += 1) {
+      hydrated2 = deepMergePlayerStates(hydrated2, liveBoot2[i].state);
+    }
+    const check2 = canAdvanceToCalendarDay(hydrated2.lastActiveDate, todayKey, hydrated2.eventLog);
+    assert.equal(check2.allowed, false, 'Second boot on same day must NOT advance day again');
+    assert.equal(hydrated2.streakDays, 5, 'Streak must remain 5 without duplicate increment');
+
+    const morningHabit = hydrated2.habits.find((h) => h.id === 'hab_morning_body');
+    const metrics = computeHabitCycleMetrics(morningHabit, todayKey);
+    assert.equal(metrics.completedToday, true, 'Morning habit must stay completed today');
+    assert.equal(metrics.currentStreak, 2, 'Morning habit consecutive streak must be 2');
+    assert.equal(morningHabit.totalCompletedAllTime, 2, 'Total check-ins must stay exact (2)');
+  }
+);
+
+// 10. Full chain: morning habit -> sleep -> food -> pagehide (with suspended IDB) -> cold start
+await runStep(
+  '10. Цепочка: утренняя привычка → сон → еда → pagehide (при оборванной IDB) → холодный старт',
+  async () => {
+    const todayKey = getLocalDateKey();
+    const mock = installMockBrowserStorage();
+    resetHydrationLockForBoot();
+    markHydrationComplete();
+
+    // 1) Mark morning habit
+    const s1 = createInitialState();
+    s1.streakDays = 3;
+    s1.lastActiveDate = todayKey;
+    s1.totalXp = 15;
+    s1.habits = s1.habits.map((h) =>
+      h.id === 'hab_morning_body'
+        ? { ...h, completedDates: [todayKey], totalCompletedAllTime: 1, bestStreak: 1 }
+        : h
+    );
+    s1.lastSavedAt = new Date(Date.now() + 1000).toISOString();
+    await writePlayerStateToIdb(s1);
+
+    // 2) Log sleep (7.6h) on top of morning habit
+    const s2 = {
+      ...s1,
+      owner: { ...s1.owner, sleepHours: 7.6, sleepWindow: '23:10 → 06:46' },
+      sleepByDate: { [todayKey]: 7.6 },
+      sleepLogByDate: {
+        [todayKey]: { bedtime: '23:10', wakeTime: '06:46', hours: 7.6, recordedAt: new Date().toISOString() },
+      },
+      sleepManuallySetAt: new Date(Date.now() + 2000).toISOString(),
+      lastSavedAt: new Date(Date.now() + 2000).toISOString(),
+    };
+    await writePlayerStateToIdb(s2);
+
+    // 3) Simulate iOS Safari killing IDB connection right before food save + pagehide
+    mock.setFailAllTransactions(true);
+    const s3 = {
+      ...s2,
+      foodLog: [
+        {
+          id: `fd_${Date.now()}_oats`,
+          name: 'Овсянка + 3 яйца',
+          grams: 340,
+          calories: 520,
+          protein: 28,
+          fat: 21,
+          carbs: 54,
+          timestamp: '08:30',
+          isoDate: todayKey,
+          recordedAt: new Date(Date.now() + 3000).toISOString(),
+        },
+      ],
+      lastSavedAt: new Date(Date.now() + 3000).toISOString(),
+    };
+    // Food write + pagehide flush happen while Safari IDB is suspended
+    void writePlayerStateToIdb(s3);
+    flushPendingIdbWrite(s3);
+
+    // 4) Cold start in a new Safari session (IDB comes back online, tab RAM is gone)
+    mock.setFailAllTransactions(false);
+    resetHydrationLockForBoot();
+    const snaps = await readAllLocalRecoverySnapshots();
+    const liveSnaps = selectLiveBootSnapshots(snaps);
+    assert.ok(liveSnaps.length >= 1, 'Cold start must recover snapshots from IDB + localStorage mirror');
+
+    let recovered = liveSnaps[0].state;
+    for (let i = 1; i < liveSnaps.length; i += 1) {
+      recovered = deepMergePlayerStates(recovered, liveSnaps[i].state);
+    }
+
+    const habitAfterBoot = recovered.habits.find((h) => h.id === 'hab_morning_body');
+    assert.ok(habitAfterBoot?.completedDates.includes(todayKey), 'Morning habit must survive cold start');
+    assert.equal(habitAfterBoot?.totalCompletedAllTime, 1, 'Habit total count must not duplicate');
+    assert.equal(recovered.streakDays, 3, 'Streak must remain 3 without duplication');
+    assert.equal(recovered.owner.sleepHours, 7.6, 'Sleep hours must survive cold start');
+    assert.equal(recovered.sleepLogByDate?.[todayKey]?.hours, 7.6, 'Sleep log entry must survive cold start');
+    assert.equal(recovered.foodLog.length, 1, 'Food entry saved right before pagehide must survive cold start');
+    assert.equal(recovered.foodLog[0].calories, 520);
+    assert.equal(recovered.foodLog[0].protein, 28);
+  }
+);
+
+console.log('=== ВСЕ 10 ПРОВЕРОК ПРОЙДЕНЫ УСПЕШНО ===');

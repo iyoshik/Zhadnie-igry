@@ -273,9 +273,35 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
   const [cameraPermissionError, setCameraPermissionError] = useState<string | null>(null);
   const [sleepManualUnlock, setSleepManualUnlock] = useState(false);
   const [weightPhotoError, setWeightPhotoError] = useState<string | null>(null);
-  const todayDateKey = getLocalDateKey();
+  const [todayDateKey, setTodayDateKey] = useState<string>(() => getLocalDateKey());
+  const prevTodayRef = useRef<string>(todayDateKey);
   const [selectedFoodDate, setSelectedFoodDate] = useState<string>(() => getLocalDateKey());
   const [sleepDateKey, setSleepDateKey] = useState<string>(() => getLocalDateKey());
+
+  // Keep today's sleep & food dates in sync across midnight / Safari background-to-foreground resume
+  useEffect(() => {
+    const syncCalendarDate = () => {
+      const nextToday = getLocalDateKey();
+      const oldToday = prevTodayRef.current;
+      if (nextToday === oldToday) return;
+      prevTodayRef.current = nextToday;
+      setTodayDateKey(nextToday);
+      setSelectedFoodDate((curr) => (curr === oldToday ? nextToday : curr));
+      setSleepDateKey((curr) => (curr === oldToday ? nextToday : curr));
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        syncCalendarDate();
+      }
+    };
+    syncCalendarDate();
+    window.addEventListener('focus', syncCalendarDate);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('focus', syncCalendarDate);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, []);
 
   const initialSleepTimes = useMemo(() => {
     const tKey = getLocalDateKey();

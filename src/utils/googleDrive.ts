@@ -777,6 +777,7 @@ function mergeFoodLogs(localList: FoodEntry[], cloudList: FoodEntry[]): FoodEntr
 
 function mergeEventLogs(localList: EventLogEntry[], cloudList: EventLogEntry[]): EventLogEntry[] {
   const byId = new Map<string, number>();
+  const seenDayAdvanceKeys = new Set<string>();
   const seenNoIdSignatures = new Set<string>();
   const result: EventLogEntry[] = [];
 
@@ -786,6 +787,12 @@ function mergeEventLogs(localList: EventLogEntry[], cloudList: EventLogEntry[]):
     const ev: EventLogEntry =
       extractedDate && !raw.isoDate ? { ...raw, isoDate: extractedDate } : raw;
     const idKey = typeof ev.id === 'string' ? ev.id.trim() : '';
+    const dayAdvanceKey =
+      typeof ev.actionKey === 'string' &&
+      ev.actionKey.startsWith('day_advance:') &&
+      !ev.isReversal
+        ? ev.actionKey
+        : null;
     if (idKey) {
       const existingIdx = byId.get(idKey);
       if (existingIdx !== undefined) {
@@ -807,9 +814,17 @@ function mergeEventLogs(localList: EventLogEntry[], cloudList: EventLogEntry[]):
         };
         continue;
       }
+      if (dayAdvanceKey) {
+        if (seenDayAdvanceKeys.has(dayAdvanceKey)) continue;
+        seenDayAdvanceKeys.add(dayAdvanceKey);
+      }
       byId.set(idKey, result.length);
       result.push(ev);
       continue;
+    }
+    if (dayAdvanceKey) {
+      if (seenDayAdvanceKeys.has(dayAdvanceKey)) continue;
+      seenDayAdvanceKeys.add(dayAdvanceKey);
     }
     const sigKey = `${ev.isoDate ?? ''}|${ev.timestamp}|${ev.title}|${ev.detail ?? ''}`;
     if (seenNoIdSignatures.has(sigKey)) continue;
@@ -956,6 +971,9 @@ function isLikelyFreshStarterState(st: Partial<PlayerState>): boolean {
   const events = Array.isArray(st.eventLog) ? st.eventLog.length : 0;
   const quickCount = Array.isArray(st.quickActionLog) ? st.quickActionLog.length : 0;
   const sleepLogs = st.sleepLogByDate ? Object.keys(st.sleepLogByDate).length : 0;
+  const sleepHoursCount = st.sleepByDate ? Object.keys(st.sleepByDate).length : 0;
+  const hasManualSleep =
+    typeof st.sleepManuallySetAt === 'string' && st.sleepManuallySetAt.trim().length > 0;
   const favs = Array.isArray(st.aiHqFavorites) ? st.aiHqFavorites.length : 0;
   const habitCheckins = Array.isArray(st.habits)
     ? st.habits.reduce((s, h) => s + (Array.isArray(h.completedDates) ? h.completedDates.length : 0), 0)
@@ -966,15 +984,32 @@ function isLikelyFreshStarterState(st: Partial<PlayerState>): boolean {
         0
       )
     : 0;
+  const completedMainSteps = st.mainStepByDate
+    ? Object.values(st.mainStepByDate).filter((m) => Boolean(m && (m.completed || m.artifactUrl)))
+        .length
+    : 0;
+  const completedQuests = Array.isArray(st.quests)
+    ? st.quests.filter((q) => Boolean(q?.completedToday || (q?.completedCount ?? 0) > 0)).length
+    : 0;
+  const workoutsCount = Array.isArray(st.workoutHistory) ? st.workoutHistory.length : 0;
+  const thoughtsCount = Array.isArray(st.thoughts) ? st.thoughts.length : 0;
+  const streakDays = typeof st.streakDays === 'number' ? st.streakDays : 0;
   return (
     xp <= 120 &&
     foods === 0 &&
     events <= 4 &&
     quickCount === 0 &&
     sleepLogs === 0 &&
+    sleepHoursCount === 0 &&
+    !hasManualSleep &&
     favs === 0 &&
     habitCheckins === 0 &&
-    completedPillars === 0
+    completedPillars === 0 &&
+    completedMainSteps === 0 &&
+    completedQuests === 0 &&
+    workoutsCount === 0 &&
+    thoughtsCount === 0 &&
+    streakDays === 0
   );
 }
 
@@ -1004,8 +1039,19 @@ export function deepMergePlayerStates(
   };
   const localActivityCount = countActivityRecords(localState);
   const cloudActivityCount = countActivityRecords(cloudState);
-  const localActiveDate = typeof localState.lastActiveDate === 'string' ? localState.lastActiveDate : '';
-  const cloudActiveDate = typeof cloudState.lastActiveDate === 'string' ? cloudState.lastActiveDate : '';
+  const todayKeyForMerge = getLocalDateKey();
+  const normalizeBoundedActiveDate = (raw?: string): string => {
+    if (typeof raw !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(raw)) return '';
+    return raw <= todayKeyForMerge ? raw : '';
+  };
+  const localActiveDate = normalizeBoundedActiveDate(localState.lastActiveDate);
+  const cloudActiveDate = normalizeBoundedActiveDate(cloudState.lastActiveDate);
+  const mergedLastActiveDate =
+    localActiveDate && cloudActiveDate
+      ? localActiveDate >= cloudActiveDate
+        ? localActiveDate
+        : cloudActiveDate
+      : localActiveDate || cloudActiveDate || todayKeyForMerge;
   const localClearlyRicher =
     localXp > cloudXp + 50 ||
     (localActivityCount > cloudActivityCount + 2 && localXp >= cloudXp) ||
@@ -1442,6 +1488,7 @@ export function deepMergePlayerStates(
     },
     workoutProgram: preferNonEmptyArray(primary.workoutProgram, secondary.workoutProgram),
     version: Math.max(localState.version ?? 1, cloudState.version ?? 1),
+    lastActiveDate: mergedLastActiveDate,
     totalXp: Math.max(localState.totalXp ?? 0, cloudState.totalXp ?? 0),
     streakDays: Math.max(localState.streakDays ?? 0, cloudState.streakDays ?? 0),
     todayWalkingMinutes: Math.max(

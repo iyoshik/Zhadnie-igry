@@ -111,6 +111,7 @@ import {
 } from './utils/adaptiveSteps';
 import {
   computeHabitCycleMetrics,
+  computeMaxStreakInDates,
   createDefaultStarterHabits,
   createHabitFromTemplate,
   evaluateSynergyCombos,
@@ -131,6 +132,7 @@ import {
   resetHydrationLockForBoot,
   saveCorruptRecoveryRawToIdb,
   saveQuarantineRecordToIdb,
+  selectLiveBootSnapshots,
   writeDevLastGoodState,
   writePlayerStateToIdb,
   type LegacyLocalStorageSnapshot,
@@ -727,6 +729,7 @@ export default function App() {
   const idbBootStartedRef = useRef(false);
   const storageWriteBlockedRef = useRef(false);
   const lastPersistedStateRef = useRef<PlayerState | null>(null);
+  const lastQueuedPersistStateRef = useRef<PlayerState | null>(null);
   const lastQuickActionSubmitRef = useRef<{ sig: string; at: number } | null>(null);
   const suppressNextAutoSyncRef = useRef(false);
   const autoSyncTimerRef = useRef<number | null>(null);
@@ -751,13 +754,19 @@ export default function App() {
       ) {
         return false;
       }
+      lastQueuedPersistStateRef.current = nextState;
       const res = await writePlayerStateToIdb(nextState, options);
       if (res.ok) {
         lastPersistedStateRef.current = nextState;
         if (res.backend === 'memory' && res.error) {
           setStorageWarning(res.error);
+        } else if (res.backend === 'indexeddb') {
+          setStorageWarning(null);
         }
         return true;
+      }
+      if (lastQueuedPersistStateRef.current === nextState) {
+        lastQueuedPersistStateRef.current = null;
       }
       if (!res.blockedStarterOverwrite && !res.blockedByHydrationLock) {
         setStorageWarning(
@@ -768,6 +777,17 @@ export default function App() {
       return false;
     },
     []
+  );
+
+  const commitImmediateState = useCallback(
+    (next: PlayerState): PlayerState => {
+      latestStateRef.current = next;
+      if (!storageWriteBlockedRef.current && isIdbHydratedRef.current) {
+        void persistStateToIdb(next);
+      }
+      return next;
+    },
+    [persistStateToIdb]
   );
 
   // Primary IndexedDB + backup snapshots boot + one-time legacy localStorage migration (Hydration Lock active until finished)
@@ -786,19 +806,15 @@ export default function App() {
 
       let hydrated: PlayerState | null = null;
 
-      // Process non-empty snapshots first so an empty primary never shadows daily/latest_good/mirror/dev backups
-      const orderedSnapshots = [
-        ...localSnapshots.filter((s) => !isLikelyEmptyDefaultState(s.state)),
-        ...localSnapshots.filter((s) => isLikelyEmptyDefaultState(s.state)),
-      ];
-
-      // Combine all non-empty local recovery snapshots (primary IDB, latest good, prev backup, daily backups, emergency mirror, dev backup)
-      for (const snap of orderedSnapshots) {
-        const candidate = mergeWithBaseState(snap.state, true);
+      // Combine live head snapshots (or recovery backups if live heads are empty/missing) WITHOUT running
+      // daily calendar advance per snapshot; day rollover is applied strictly once after merge.
+      const bootSnapshots = selectLiveBootSnapshots(localSnapshots);
+      for (const snap of bootSnapshots) {
+        const candidate = mergeWithBaseState(snap.state, false);
         if (!hydrated) {
           hydrated = candidate;
         } else if (!isLikelyEmptyDefaultState(candidate)) {
-          hydrated = mergeWithBaseState(deepMergePlayerStates(hydrated, candidate), true);
+          hydrated = mergeWithBaseState(deepMergePlayerStates(hydrated, candidate), false);
         }
       }
 
@@ -810,28 +826,32 @@ export default function App() {
             setStorageWarning(
               'Сохранённые данные при переносе из localStorage повреждены (сырая копия сохранена в IndexedDB). Автоматическая перезапись заблокирована — нажмите «Восстановить данные» или загрузите бэкап.'
             );
-            hydrated = mergeWithBaseState({}, true, { legacySnapshot: legacy });
+            hydrated = mergeWithBaseState({}, false, { legacySnapshot: legacy });
           }
         } else {
-          const legacyHydrated = mergeWithBaseState(legacy.parsedState ?? {}, true, {
+          const legacyHydrated = mergeWithBaseState(legacy.parsedState ?? {}, false, {
             legacySnapshot: legacy,
           });
           hydrated = hydrated
-            ? mergeWithBaseState(deepMergePlayerStates(hydrated, legacyHydrated), true)
+            ? mergeWithBaseState(deepMergePlayerStates(hydrated, legacyHydrated), false)
             : legacyHydrated;
         }
       }
 
       if (!hydrated) {
-        hydrated = mergeWithBaseState({}, true);
+        hydrated = mergeWithBaseState({}, false);
       }
 
+      // Apply calendar day transition strictly ONCE on the consolidated state
+      hydrated = mergeWithBaseState(hydrated, true);
+
       if (cancelled) return;
-      // If user interacted during the brief IndexedDB boot window, non-destructively merge their action on top
+      // If user interacted during the brief IndexedDB boot window, merge their today action on top
+      // AFTER day rollover so morning check-ins/sleep/food are never reset by yesterday's date change.
       if (latestStateRef.current !== bootPlaceholderStateRef.current) {
         hydrated = mergeWithBaseState(
           deepMergePlayerStates(latestStateRef.current, hydrated),
-          true
+          false
         );
       }
 
@@ -839,6 +859,7 @@ export default function App() {
         const writeRes = await writePlayerStateToIdb(hydrated, { bypassHydrationLock: true });
         if (writeRes.ok) {
           lastPersistedStateRef.current = hydrated;
+          lastQueuedPersistStateRef.current = hydrated;
           if (legacy.hadLegacyData && !legacy.corruptRaw) {
             cleanupLegacyLocalStorageStateKeys();
           }
@@ -1309,7 +1330,7 @@ export default function App() {
       return;
     }
 
-    if (lastPersistedStateRef.current !== state) {
+    if (lastPersistedStateRef.current !== state && lastQueuedPersistStateRef.current !== state) {
       void persistStateToIdb(state);
     }
 
@@ -1574,13 +1595,13 @@ export default function App() {
           beforeAfter: options?.beforeAfter,
         };
 
-        return {
+        return commitImmediateState({
           ...next,
           lastOutcomeCard: outcomeCard,
-        };
+        });
       });
     },
-    [spawnParticle]
+    [commitImmediateState, spawnParticle]
   );
 
   // Navigation & Global Toggles
@@ -1963,10 +1984,7 @@ export default function App() {
         lastSavedAt: nowIso,
       };
 
-      if (!storageWriteBlockedRef.current && isIdbHydratedRef.current) {
-        void persistStateToIdb(nextState);
-      }
-      return nextState;
+      return commitImmediateState(nextState);
     });
   };
 
@@ -3366,10 +3384,7 @@ export default function App() {
         eventLog: appendEventToLog(prev.eventLog, createdEvents),
         lastSavedAt: new Date().toISOString(),
       };
-      if (!storageWriteBlockedRef.current && isIdbHydratedRef.current) {
-        void persistStateToIdb(next);
-      }
-      return next;
+      return commitImmediateState(next);
     });
   };
 
@@ -4074,10 +4089,19 @@ export default function App() {
       if (alreadyDoneToday) {
         soundEngine.playClick();
         const nextDates = prevDates.filter((d) => d !== todayKey);
+        const nextTotalCompleted =
+          (target.cycleNumber || 1) <= 1
+            ? nextDates.length
+            : Math.max(nextDates.length, target.totalCompletedAllTime - 1);
+        const nextBestStreak =
+          (target.cycleNumber || 1) <= 1
+            ? computeMaxStreakInDates(nextDates)
+            : target.bestStreak;
         const tempAfterUndo: HabitItem = {
           ...target,
           completedDates: nextDates,
-          totalCompletedAllTime: Math.max(0, target.totalCompletedAllTime - 1),
+          totalCompletedAllTime: nextTotalCompleted,
+          bestStreak: nextBestStreak,
         };
         const metricsAfterUndo = computeHabitCycleMetrics(tempAfterUndo, todayKey);
         const retainedAwardedWeeks = (target.streakBonusWeeksAwarded ?? []).filter(
@@ -4110,13 +4134,13 @@ export default function App() {
 
         const adjusted = activeOriginal ? applyLedgerAdjustmentToState(prev, reversalEvent) : {};
 
-        return {
+        return commitImmediateState({
           ...prev,
           ...adjusted,
           habits: habits.map((h) => (h.id === habitId ? updatedHabit : h)),
           eventLog: appendEventToLog(prev.eventLog, reversalEvent),
           lastSavedAt: nowIso,
-        };
+        });
       }
 
       if (prevDates.length >= 21) {
@@ -4131,10 +4155,14 @@ export default function App() {
       }
 
       const nextDates = normalizeUniqueSortedDates([...prevDates, todayKey]);
+      const nextTotalCompleted =
+        (target.cycleNumber || 1) <= 1
+          ? nextDates.length
+          : Math.max(target.totalCompletedAllTime + 1, nextDates.length);
       const tempHabit: HabitItem = {
         ...target,
         completedDates: nextDates,
-        totalCompletedAllTime: target.totalCompletedAllTime + 1,
+        totalCompletedAllTime: nextTotalCompleted,
       };
       const metrics = computeHabitCycleMetrics(tempHabit, todayKey);
       const streakMilestone = metrics.milestone7Ready;
@@ -4233,7 +4261,7 @@ export default function App() {
               : undefined,
       };
 
-      return {
+      return commitImmediateState({
         ...prev,
         totalXp: nextTotalXp,
         baseStats: nextBaseStats,
@@ -4259,7 +4287,7 @@ export default function App() {
           type: 'quest',
         }),
         lastSavedAt: nowIso,
-      };
+      });
     });
   };
 
@@ -4673,7 +4701,7 @@ export default function App() {
 
       const adjusted = activeOriginal ? applyLedgerAdjustmentToState(prev, reversalEvent) : {};
 
-      return {
+      return commitImmediateState({
         ...prev,
         ...adjusted,
         dailyPillarsByDate: withUpdatedPillarMap(prev),
@@ -4683,7 +4711,7 @@ export default function App() {
         },
         eventLog: appendEventToLog(prev.eventLog, reversalEvent),
         lastSavedAt: nowIso,
-      };
+      });
     });
   };
 
@@ -5585,11 +5613,7 @@ export default function App() {
                         sleepManuallySetAt: nowIso,
                         lastSavedAt: nowIso,
                       };
-                      latestStateRef.current = next;
-                      if (!storageWriteBlockedRef.current && isIdbHydratedRef.current) {
-                        void persistStateToIdb(next);
-                      }
-                      return next;
+                      return commitImmediateState(next);
                     });
                     return {
                       ok: !storageWriteBlockedRef.current,
@@ -5615,44 +5639,44 @@ export default function App() {
                       exactHours >= 6.5 ? 'emerald' : 'boss'
                     );
                   }
-                  const prev = latestStateRef.current;
-                  const next: PlayerState = {
-                    ...prev,
-                    owner: isToday
-                      ? {
-                          ...prev.owner,
-                          sleepHours: exactHours,
-                          ...(windowLabel ? { sleepWindow: windowLabel } : {}),
-                        }
-                      : prev.owner,
-                    sleepByDate: {
-                      ...(prev.sleepByDate ?? {}),
-                      [targetDateKey]: exactHours,
-                    },
-                    sleepLogByDate: sleepEntry
-                      ? {
-                          ...(prev.sleepLogByDate ?? {}),
-                          [targetDateKey]: sleepEntry,
-                        }
-                      : prev.sleepLogByDate,
-                    sleepManuallySetAt: nowIso,
-                    eventLog: [
-                      {
-                        id: `ev_sleep_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-                        timestamp: formatNow(),
+                  const sleepEventId = createEventId('ev_sleep');
+                  const sleepEventTimestamp = formatNow();
+                  setState((prev) => {
+                    const next: PlayerState = {
+                      ...prev,
+                      owner: isToday
+                        ? {
+                            ...prev.owner,
+                            sleepHours: exactHours,
+                            ...(windowLabel ? { sleepWindow: windowLabel } : {}),
+                          }
+                        : prev.owner,
+                      sleepByDate: {
+                        ...(prev.sleepByDate ?? {}),
+                        [targetDateKey]: exactHours,
+                      },
+                      sleepLogByDate: sleepEntry
+                        ? {
+                            ...(prev.sleepLogByDate ?? {}),
+                            [targetDateKey]: sleepEntry,
+                          }
+                        : prev.sleepLogByDate,
+                      sleepManuallySetAt: nowIso,
+                      eventLog: appendEventToLog(prev.eventLog, {
+                        id: sleepEventId,
+                        timestamp: sleepEventTimestamp,
                         isoDate: targetDateKey,
+                        recordedAt: nowIso,
                         title: windowLabel
                           ? `Сон зафиксирован: ${exactHours.toFixed(1)} ч (${windowLabel})`
                           : `Сон зафиксирован: ${exactHours.toFixed(1)} ч`,
                         detail: `${sleepMeta.label} · Множитель сна ${sleepMeta.multiplier}×`,
                         type: 'stat',
-                      },
-                      ...prev.eventLog,
-                    ],
-                    lastSavedAt: nowIso,
-                  };
-                  latestStateRef.current = next;
-                  setState(next);
+                      }),
+                      lastSavedAt: nowIso,
+                    };
+                    return commitImmediateState(next);
+                  });
 
                   if (storageWriteBlockedRef.current) {
                     return {
@@ -5664,10 +5688,6 @@ export default function App() {
                       error:
                         'Запись в IndexedDB заблокирована после ошибки чтения при старте — сначала восстановите бэкап из Google Drive или JSON.',
                     };
-                  }
-
-                  if (isIdbHydratedRef.current) {
-                    void persistStateToIdb(next);
                   }
 
                   return {
@@ -5701,10 +5721,7 @@ export default function App() {
                       foodLog: nextFoodLog,
                       lastSavedAt: new Date().toISOString(),
                     };
-                    if (!storageWriteBlockedRef.current && isIdbHydratedRef.current) {
-                      void persistStateToIdb(next);
-                    }
-                    return next;
+                    return commitImmediateState(next);
                   });
                 }}
                 onClearTodayFood={(dateKey) => {
@@ -5721,10 +5738,7 @@ export default function App() {
                       foodLog: nextFoodLog,
                       lastSavedAt: new Date().toISOString(),
                     };
-                    if (!storageWriteBlockedRef.current && isIdbHydratedRef.current) {
-                      void persistStateToIdb(next);
-                    }
-                    return next;
+                    return commitImmediateState(next);
                   });
                 }}
                 onPlayScanSound={() => soundEngine.playScan()}
