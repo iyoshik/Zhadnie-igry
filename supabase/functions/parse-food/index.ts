@@ -26,11 +26,18 @@ interface ParseFoodRequest {
   mimeType?: unknown;
 }
 
-const DEFAULT_GEMINI_MODELS = [
+const FALLBACK_GEMINI_MODELS = [
+  'gemini-flash-latest',
   'gemini-2.5-flash',
-  'gemini-1.5-flash-latest',
-  'gemini-1.5-flash',
+  'gemini-2.5-flash-lite',
 ] as const;
+
+const MODEL_DISCOVERY_CACHE_TTL_MS = 10 * 60 * 1000;
+const MODEL_DISCOVERY_TIMEOUT_MS = 10_000;
+const EXCLUDED_MODEL_RE =
+  /(embedding|aqa|imagen|veo|tts|audio|robotics|computer-use|deep-research|lyria|live|image-generation|bison|gecko|learnlm)/i;
+
+let cachedDiscoveredModels: { models: string[]; fetchedAt: number } | null = null;
 
 const ALLOWED_IMAGE_MIME_TYPES = new Set([
   'image/jpeg',
@@ -142,30 +149,167 @@ function jsonResponse(
   });
 }
 
-function getConfiguredModels(): string[] {
+function normalizeModelId(raw: string): string {
+  return raw.trim().replace(/^models\//i, '').trim();
+}
+
+function getExplicitConfiguredModels(): string[] {
   const candidates: string[] = [];
-  const singleModel = (Deno.env.get('GEMINI_MODEL') ?? '').trim();
+  const singleModel = normalizeModelId(Deno.env.get('GEMINI_MODEL') ?? '');
   if (singleModel) {
     candidates.push(singleModel);
   }
   const rawList = (Deno.env.get('GEMINI_MODELS') ?? Deno.env.get('AI_MODELS') ?? '').trim();
   if (rawList) {
     for (const item of rawList.split(',')) {
-      const m = item.trim();
+      const m = normalizeModelId(item);
       if (m) candidates.push(m);
     }
   }
-  candidates.push(...DEFAULT_GEMINI_MODELS);
+  return Array.from(new Set(candidates));
+}
 
-  const unique: string[] = [];
-  const seen = new Set<string>();
-  for (const model of candidates) {
-    if (!seen.has(model)) {
-      seen.add(model);
-      unique.push(model);
+function extractGeminiErrorDetail(rawText: string): string {
+  const trimmed = rawText.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = JSON.parse(trimmed) as { error?: { message?: unknown; status?: unknown } };
+    const msg = typeof parsed?.error?.message === 'string' ? parsed.error.message.trim() : '';
+    const st = typeof parsed?.error?.status === 'string' ? parsed.error.status.trim() : '';
+    if (msg) {
+      return (st ? `${st}: ${msg}` : msg).slice(0, 220);
     }
+  } catch {
+    // plain text body
   }
-  return unique;
+  return trimmed.replace(/\s+/g, ' ').slice(0, 180);
+}
+
+function scoreDiscoveredModel(modelId: string): number {
+  const lower = modelId.toLowerCase();
+  let score = 0;
+
+  // Prefer Flash models (fast, multimodal, free-tier friendly)
+  if (lower.includes('flash')) score += 100;
+  else if (lower.includes('pro')) score += 40;
+
+  // Prefer higher generation numbers (e.g., 3.x > 2.5 > 2.0 > 1.5)
+  const verMatch = lower.match(/gemini-(\d+(?:\.\d+)?)/);
+  if (verMatch) {
+    const ver = Number(verMatch[1]);
+    if (Number.isFinite(ver)) score += Math.round(ver * 15);
+  }
+
+  // Slight preference for stable over preview/exp, and standard flash over lite
+  if (lower.includes('latest')) score += 8;
+  if (lower.includes('lite')) score -= 4;
+  if (lower.includes('preview') || lower.includes('exp')) score -= 6;
+  if (lower.includes('thinking')) score -= 12;
+
+  return score;
+}
+
+interface ModelDiscoveryResult {
+  models: string[];
+  authError?: GeminiCallFailure;
+  errorDetail?: string;
+}
+
+async function discoverGeminiModels(
+  apiKey: string,
+  forceRefresh = false
+): Promise<ModelDiscoveryResult> {
+  if (
+    !forceRefresh &&
+    cachedDiscoveredModels &&
+    Date.now() - cachedDiscoveredModels.fetchedAt < MODEL_DISCOVERY_CACHE_TTL_MS &&
+    cachedDiscoveredModels.models.length > 0
+  ) {
+    return { models: [...cachedDiscoveredModels.models] };
+  }
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), MODEL_DISCOVERY_TIMEOUT_MS);
+
+  try {
+    const response = await fetch(
+      'https://generativelanguage.googleapis.com/v1beta/models?pageSize=100',
+      {
+        method: 'GET',
+        headers: {
+          'x-goog-api-key': apiKey,
+        },
+        signal: controller.signal,
+      }
+    );
+
+    const rawText = await response.text();
+    if (!response.ok) {
+      const lower = rawText.toLowerCase();
+      if (
+        response.status === 401 ||
+        response.status === 403 ||
+        lower.includes('api key not valid') ||
+        lower.includes('api_key_invalid')
+      ) {
+        return {
+          models: [],
+          authError: {
+            ok: false,
+            status: 401,
+            code: 'AUTH_INVALID',
+            error:
+              'Секрет GEMINI_API_KEY в Supabase отклонён Gemini API (401/403). Проверьте значение секрета в Supabase Secrets.',
+            retryable: false,
+          },
+        };
+      }
+      return {
+        models: [],
+        errorDetail: `ListModels HTTP ${response.status}: ${extractGeminiErrorDetail(rawText)}`,
+      };
+    }
+
+    const parsed = JSON.parse(rawText) as {
+      models?: Array<{
+        name?: unknown;
+        supportedGenerationMethods?: unknown;
+      }>;
+    };
+    const rawModels = Array.isArray(parsed.models) ? parsed.models : [];
+    const eligible: string[] = [];
+
+    for (const entry of rawModels) {
+      if (!entry || typeof entry !== 'object') continue;
+      const rawName = typeof entry.name === 'string' ? entry.name : '';
+      const id = normalizeModelId(rawName);
+      if (!id || !id.toLowerCase().startsWith('gemini')) continue;
+      if (EXCLUDED_MODEL_RE.test(id)) continue;
+
+      const methods = Array.isArray(entry.supportedGenerationMethods)
+        ? entry.supportedGenerationMethods.map((m) => String(m))
+        : [];
+      if (!methods.includes('generateContent')) continue;
+
+      eligible.push(id);
+    }
+
+    const ranked = Array.from(new Set(eligible))
+      .sort((a, b) => scoreDiscoveredModel(b) - scoreDiscoveredModel(a))
+      .slice(0, 8);
+
+    if (ranked.length > 0) {
+      cachedDiscoveredModels = { models: ranked, fetchedAt: Date.now() };
+    }
+    return { models: ranked };
+  } catch (err) {
+    return {
+      models: [],
+      errorDetail: err instanceof Error ? err.message : 'ListModels request failed',
+    };
+  } finally {
+    clearTimeout(timeoutId);
+  }
 }
 
 function validateImageInput(
@@ -323,14 +467,38 @@ interface GeminiCallFailure {
   code: string;
   error: string;
   retryable: boolean;
+  triedModels?: string[];
+  availableModels?: string[];
+  upstreamDetail?: string;
 }
 
 async function callGeminiCascade(params: {
   apiKey: string;
-  models: string[];
   prompt: string;
   image?: { imageBase64: string; mimeType: string };
 }): Promise<GeminiCallOutcome | GeminiCallFailure> {
+  const explicitModels = getExplicitConfiguredModels();
+  const discovery = await discoverGeminiModels(params.apiKey, explicitModels.length === 0 && !cachedDiscoveredModels);
+  if (discovery.authError) {
+    return discovery.authError;
+  }
+
+  const queue: string[] = [];
+  const seen = new Set<string>();
+  const enqueue = (list: readonly string[]) => {
+    for (const raw of list) {
+      const m = normalizeModelId(raw);
+      if (m && !seen.has(m)) {
+        seen.add(m);
+        queue.push(m);
+      }
+    }
+  };
+
+  enqueue(explicitModels);
+  enqueue(discovery.models);
+  enqueue(FALLBACK_GEMINI_MODELS);
+
   let lastFailure: GeminiCallFailure = {
     ok: false,
     status: 503,
@@ -349,7 +517,12 @@ async function callGeminiCascade(params: {
     });
   }
 
-  for (const model of params.models) {
+  const triedModels: string[] = [];
+  let refreshedOn404 = discovery.models.length > 0 && !cachedDiscoveredModels;
+
+  for (let idx = 0; idx < queue.length; idx += 1) {
+    const model = queue[idx];
+    triedModels.push(model);
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), PER_MODEL_TIMEOUT_MS);
 
@@ -378,6 +551,8 @@ async function callGeminiCascade(params: {
       const rawText = await response.text();
       if (!response.ok) {
         const lower = rawText.toLowerCase();
+        const detail = extractGeminiErrorDetail(rawText);
+
         if (
           response.status === 401 ||
           response.status === 403 ||
@@ -391,6 +566,8 @@ async function callGeminiCascade(params: {
             error:
               'Секрет GEMINI_API_KEY в Supabase отклонён Gemini API (401/403). Проверьте значение секрета в Supabase Secrets.',
             retryable: false,
+            triedModels,
+            upstreamDetail: detail || undefined,
           };
         }
 
@@ -402,6 +579,9 @@ async function callGeminiCascade(params: {
             error:
               'Достигнут временный лимит бесплатного Gemini API (429). Подождите 20–40 секунд или выберите пресет ниже.',
             retryable: true,
+            triedModels,
+            availableModels: discovery.models,
+            upstreamDetail: detail || undefined,
           };
           continue;
         }
@@ -414,17 +594,31 @@ async function callGeminiCascade(params: {
             error:
               'Модели Gemini сейчас перегружены (503). Повторите через 15–30 секунд или выберите пресет ниже.',
             retryable: true,
+            triedModels,
+            availableModels: discovery.models,
+            upstreamDetail: detail || undefined,
           };
           continue;
         }
 
         if (response.status === 404) {
+          if (!refreshedOn404) {
+            refreshedOn404 = true;
+            const fresh = await discoverGeminiModels(params.apiKey, true);
+            if (fresh.authError) return fresh.authError;
+            enqueue(fresh.models);
+          }
           lastFailure = {
             ok: false,
             status: 502,
             code: 'MODEL_UNAVAILABLE',
-            error: `Модели ${params.models.join(', ')} недоступны в Gemini API (404).`,
+            error: `Модели ${triedModels.join(', ')} недоступны в Gemini API (404)${
+              detail ? `: ${detail}` : '.'
+            }`,
             retryable: true,
+            triedModels,
+            availableModels: cachedDiscoveredModels?.models ?? discovery.models,
+            upstreamDetail: detail || discovery.errorDetail || undefined,
           };
           continue;
         }
@@ -433,8 +627,13 @@ async function callGeminiCascade(params: {
           ok: false,
           status: 502,
           code: 'PROVIDER_ERROR',
-          error: `Ошибка Gemini API (HTTP ${response.status}). Повторите запрос или выберите пресет.`,
+          error: `Ошибка Gemini API (HTTP ${response.status})${
+            detail ? `: ${detail}` : '. Повторите запрос или выберите пресет.'
+          }`,
           retryable: false,
+          triedModels,
+          availableModels: cachedDiscoveredModels?.models ?? discovery.models,
+          upstreamDetail: detail || undefined,
         };
         continue;
       }
@@ -618,7 +817,6 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
   const aiResult = await callGeminiCascade({
     apiKey,
-    models: getConfiguredModels(),
     prompt,
     image: imagePayload,
   });
@@ -629,6 +827,9 @@ Deno.serve(async (req: Request): Promise<Response> => {
         error: aiResult.error,
         code: aiResult.code,
         retryable: aiResult.retryable,
+        ...(aiResult.triedModels ? { triedModels: aiResult.triedModels } : {}),
+        ...(aiResult.availableModels ? { availableModels: aiResult.availableModels } : {}),
+        ...(aiResult.upstreamDetail ? { upstreamDetail: aiResult.upstreamDetail } : {}),
       },
       aiResult.status,
       corsHeaders
