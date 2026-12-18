@@ -1,0 +1,6 @@
+# Supabase Edge Functions configuration for Zhadnie-igry
+# Disable legacy JWT gateway check so the browser client can invoke parse-food
+# using the project's publishable key (sb_publishable_...) in the apikey header.
+
+[functions.parse-food]
+verify_jwt = false

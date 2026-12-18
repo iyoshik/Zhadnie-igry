@@ -15,7 +15,14 @@
  */
 
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { createInitialState, PROD_CLEAN_START_DATE } from '../src/data/initialState.ts';
+import {
+  extractValidNutritionEntries,
+  getParseFoodFunctionUrl,
+  requestParseFood,
+} from '../src/utils/foodParser.ts';
 import {
   BOT_TAGS_CHEATSHEET,
   buildBotHelpText,
@@ -1171,4 +1178,161 @@ await runStep(
   }
 );
 
-console.log('=== ВСЕ 15 ПРОВЕРОК ПРОЙДЕНЫ УСПЕШНО ===');
+// 16. Food recognition via Supabase Edge Function (parse-food): text & photo, CORS/secret hygiene, 0-kcal guard
+await runStep(
+  '16. Распознавание еды через Supabase Edge Function parse-food (текст + фото, 0-ккал запрет, ошибки)',
+  async () => {
+    const endpoint = getParseFoodFunctionUrl();
+    assert.ok(
+      endpoint.endsWith('/functions/v1/parse-food'),
+      `Expected Supabase Edge Function URL, got: ${endpoint}`
+    );
+
+    const calls = [];
+    const mockFetch = async (url, init) => {
+      calls.push({ url, init });
+      const body = JSON.parse(String(init.body || '{}'));
+      if (body.mode === 'text' && body.text === 'zero_junk') {
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              items: [{ name: 'Непонятная котлета', grams: 100, calories: 0, protein: 0, fat: 0, carbs: 0 }],
+            }),
+        };
+      }
+      if (body.mode === 'text' && body.text === 'missing_secret') {
+        return {
+          ok: false,
+          status: 503,
+          text: async () =>
+            JSON.stringify({
+              code: 'MISSING_GEMINI_API_KEY',
+              error: 'На сервере Supabase не настроен секрет GEMINI_API_KEY.',
+            }),
+        };
+      }
+      if (body.mode === 'text' && body.text === 'not_deployed') {
+        return {
+          ok: false,
+          status: 404,
+          text: async () => JSON.stringify({ code: 'NOT_FOUND', message: 'Requested function was not found' }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            items: [
+              {
+                name: body.mode === 'photo' ? 'Гречка с курицей (фото)' : 'Макароны с котлетами',
+                grams: 350,
+                calories: 620,
+                protein: 42,
+                fat: 18,
+                carbs: 72,
+                isEstimated: true,
+                coachNote: 'Хороший белковый приём.',
+              },
+              {
+                name: 'Сломанная запись',
+                grams: 100,
+                calories: 0,
+                protein: 0,
+                fat: 0,
+                carbs: 0,
+              },
+            ],
+            dayNote: 'Оценка через parse-food.',
+            modelUsed: 'gemini-2.5-flash',
+          }),
+      };
+    };
+
+    // Text request -> Edge Function + 0-kcal junk item filtered out
+    const textRes = await requestParseFood({
+      payload: { mode: 'text', text: 'тарелка макарон с котлетами' },
+      targetDateKey: '2026-12-18',
+      fetchImpl: mockFetch,
+    });
+    assert.equal(calls[0].url, endpoint);
+    assert.ok(calls[0].init.headers.apikey, 'Must send Supabase apikey header');
+    assert.equal(
+      JSON.stringify(calls[0].init).includes('GEMINI_API_KEY'),
+      false,
+      'Client must never send GEMINI_API_KEY'
+    );
+    assert.equal(textRes.entries.length, 1, '0-kcal junk item must be stripped');
+    assert.equal(textRes.entries[0].calories, 620);
+
+    // Photo request -> same Edge Function with imageBase64 + mimeType + caption
+    const photoRes = await requestParseFood({
+      payload: {
+        mode: 'photo',
+        imageBase64: 'AAAA'.repeat(20),
+        mimeType: 'image/jpeg',
+        caption: 'гречка и 200г филе',
+      },
+      targetDateKey: '2026-12-18',
+      fetchImpl: mockFetch,
+    });
+    assert.equal(calls[1].url, endpoint);
+    assert.equal(photoRes.entries[0].name, 'Гречка с курицей (фото)');
+
+    // All-zero food payload -> MUST reject, never create 0-kcal entry
+    await assert.rejects(
+      () =>
+        requestParseFood({
+          payload: { mode: 'text', text: 'zero_junk' },
+          targetDateKey: '2026-12-18',
+          fetchImpl: mockFetch,
+        }),
+      /0 ккал/
+    );
+
+    // Explicit water (0 kcal) is allowed while 0-kcal food is blocked
+    const mixed = extractValidNutritionEntries(
+      {
+        items: [
+          { name: 'Вода без газа', grams: 300, calories: 0, protein: 0, fat: 0, carbs: 0 },
+          { name: 'Котлета', grams: 120, calories: 0, protein: 0, fat: 0, carbs: 0 },
+        ],
+      },
+      '2026-12-18'
+    );
+    assert.equal(mixed.length, 1);
+    assert.equal(mixed[0].name, 'Вода без газа');
+
+    // Missing secret error & 404 not-deployed error report clear reason + preset hint
+    await assert.rejects(
+      () =>
+        requestParseFood({
+          payload: { mode: 'text', text: 'missing_secret' },
+          targetDateKey: '2026-12-18',
+          fetchImpl: mockFetch,
+        }),
+      /GEMINI_API_KEY.*пресет/i
+    );
+    await assert.rejects(
+      () =>
+        requestParseFood({
+          payload: { mode: 'text', text: 'not_deployed' },
+          targetDateKey: '2026-12-18',
+          fetchImpl: mockFetch,
+        }),
+      /parse-food.*404.*пресет/i
+    );
+
+    // Edge Function source checks: secret strictly via Deno.env.get, CORS allowlist present
+    const fnPath = path.resolve(process.cwd(), 'supabase/functions/parse-food/index.ts');
+    const fnSource = fs.readFileSync(fnPath, 'utf8');
+    assert.ok(fnSource.includes("Deno.env.get('GEMINI_API_KEY')"), 'Edge Function must read GEMINI_API_KEY from Deno.env');
+    assert.ok(fnSource.includes('https://iyoshik.github.io'), 'Edge Function must allow GitHub Pages origin in CORS');
+    assert.ok(fnSource.includes('localhost'), 'Edge Function must allow localhost in CORS');
+    assert.equal(/AIza[0-9A-Za-z_-]{20,}/.test(fnSource), false, 'Edge Function must never hardcode Gemini keys');
+  }
+);
+
+console.log('=== ВСЕ 16 ПРОВЕРОК ПРОЙДЕНЫ УСПЕШНО ===');

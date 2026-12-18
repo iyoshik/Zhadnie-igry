@@ -37,6 +37,10 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import {
+  formatNutritionErrorMessage,
+  requestParseFood,
+} from '../../utils/foodParser';
 import type {
   ActionProofMediaType,
   FoodEntry,
@@ -177,74 +181,6 @@ const DEFAULT_WORKOUT_DRAFT: WorkoutFormDraft = {
   feeling: 'solid',
   proofText: '',
 };
-
-const ZERO_CAL_DRINK_RE =
-  /(вод[аыу]|минералк|чай без сахара|ч[её]рный чай|зел[её]ный чай|эспрессо|американо без молока|ч[её]рный кофе)/i;
-
-function formatNutritionErrorMessage(status: number, rawMessage: string): string {
-  const trimmed = rawMessage.trim();
-  if (trimmed && !trimmed.startsWith('{') && !trimmed.startsWith('[') && !trimmed.startsWith('<')) {
-    return trimmed;
-  }
-  if (status === 503) {
-    return 'Сервер ИИ сейчас перегружен (503). Каскад резервных моделей тоже занят — повторите через 15–30 секунд или выберите пресет ниже.';
-  }
-  if (status === 429) {
-    return 'Достигнут временный лимит бесплатного API (429). Подождите 20–40 секунд и повторите запрос.';
-  }
-  if (status === 504 || status === 408) {
-    return 'Превышено время ожидания ответа от ИИ. Проверьте интернет и повторите.';
-  }
-  if (status === 401 || status === 403) {
-    return 'Ключ API отклонён сервером (401/403). Проверьте настройки API-ключа.';
-  }
-  return 'Не удалось распознать питание (временный сбой ответа). Запись с 0 ккал не создана — повторите запрос или выберите пресет.';
-}
-
-function extractValidNutritionEntries(
-  data: Record<string, unknown>,
-  targetDateKey: string
-): Omit<FoodEntry, 'id' | 'timestamp'>[] {
-  const rawList: unknown[] = Array.isArray(data.items)
-    ? data.items
-    : typeof data.name === 'string'
-      ? [data]
-      : [];
-
-  const entries: Omit<FoodEntry, 'id' | 'timestamp'>[] = [];
-  for (const raw of rawList) {
-    if (!raw || typeof raw !== 'object') continue;
-    const rec = raw as Record<string, unknown>;
-    const name = typeof rec.name === 'string' ? rec.name.trim() : '';
-    if (name.length < 2) continue;
-    const grams = Math.max(10, Math.min(3000, Math.round(Number(rec.grams) || 0)));
-    const calories = Math.max(0, Math.min(5000, Math.round(Number(rec.calories) || 0)));
-    const protein = Math.max(0, Math.min(400, Math.round(Number(rec.protein) || 0)));
-    const fat = Math.max(0, Math.min(400, Math.round(Number(rec.fat) || 0)));
-    const carbs = Math.max(0, Math.min(600, Math.round(Number(rec.carbs) || 0)));
-
-    if (calories === 0 && protein === 0 && fat === 0 && carbs === 0 && !ZERO_CAL_DRINK_RE.test(name)) {
-      continue;
-    }
-
-    entries.push({
-      name,
-      grams: grams >= 10 ? grams : 100,
-      calories,
-      protein,
-      fat,
-      carbs,
-      isEstimated: typeof rec.isEstimated === 'boolean' ? rec.isEstimated : true,
-      coachNote:
-        typeof rec.coachNote === 'string' && rec.coachNote.trim().length > 0
-          ? rec.coachNote.trim()
-          : undefined,
-      photoDataUrl: undefined,
-      isoDate: targetDateKey,
-    });
-  }
-  return entries;
-}
 
 function formatRecordedStamp(iso?: string): string | null {
   if (!iso) return null;
@@ -741,59 +677,33 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
       controller.abort();
     }, 65_000);
 
-    let requestPayload = '';
+    let imageBase64 = '';
+    let mimeType = 'image/jpeg';
     const caption = foodNoteInput.trim();
     try {
       let compressed: Awaited<ReturnType<typeof compressImageFile>> | null =
         await compressImageFile(file, 800, 0.72);
-      requestPayload = JSON.stringify({
-        imageBase64: compressed.base64,
-        mimeType: compressed.mimeType,
-        ...(caption ? { caption } : {}),
-      });
+      imageBase64 = compressed.base64;
+      mimeType = compressed.mimeType;
       // Release raw dataUrl/base64 wrapper early so large image buffers don't linger in memory
       compressed = null;
 
       setFoodScanStatus(
-        caption ? 'Анализ фото с вашей подписью (без весов)...' : 'Анализ фото (каскад моделей)...'
+        caption
+          ? 'Анализ фото с вашей подписью через Supabase Edge Function...'
+          : 'Анализ фото через Supabase Edge Function...'
       );
 
-      const response = await fetch('/api/vision/food', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: requestPayload,
+      const { entries, dayNote } = await requestParseFood({
+        payload: {
+          mode: 'photo',
+          imageBase64,
+          mimeType,
+          ...(caption ? { caption } : {}),
+        },
+        targetDateKey: activeFoodDate,
         signal: controller.signal,
       });
-
-      const rawText = await response.text();
-      let parsedBody: Record<string, unknown> = {};
-      if (rawText.trim()) {
-        try {
-          parsedBody = JSON.parse(rawText) as Record<string, unknown>;
-        } catch {
-          parsedBody = { error: rawText };
-        }
-      }
-
-      if (!response.ok) {
-        const msg =
-          typeof parsedBody.error === 'string' && parsedBody.error.trim().length > 0
-            ? parsedBody.error
-            : rawText;
-        throw new Error(formatNutritionErrorMessage(response.status, msg));
-      }
-
-      const entries = extractValidNutritionEntries(parsedBody, activeFoodDate);
-      if (entries.length === 0) {
-        throw new Error(
-          'Не удалось определить состав и калорийность блюда (запись с 0 ккал не создана). Добавьте короткую подпись к фото или запишите текстом.'
-        );
-      }
-
-      const dayNote =
-        typeof parsedBody.dayNote === 'string' && parsedBody.dayNote.trim()
-          ? parsedBody.dayNote.trim()
-          : entries[0].coachNote;
 
       commitParsedFoodEntries(entries, dayNote, 'фото очищено из памяти');
       if (caption) {
@@ -804,7 +714,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
         if (timedOut) {
           onPlayErrorSound();
           setFoodError(
-            'Превышено время ожидания ответа (65 сек). Запись с 0 ккал не создана — повторите запрос или запишите текстом.'
+            'Превышено время ожидания ответа (65 сек). Запись с 0 ккал не создана — повторите запрос или выберите пресет.'
           );
         }
         return;
@@ -814,13 +724,13 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
       const raw = err instanceof Error ? err.message : 'Ошибка анализа фото еды.';
       setFoodError(
         offline
-          ? 'Нет подключения к интернету. Запись не создана — проверьте сеть и повторите.'
+          ? 'Нет подключения к интернету. Запись не создана — проверьте сеть или выберите пресет ниже.'
           : formatNutritionErrorMessage(0, raw)
       );
     } finally {
       window.clearTimeout(timeoutId);
       // Immediately clear serialized base64 image buffer and abort handle from memory
-      requestPayload = '';
+      imageBase64 = '';
       if (foodAbortRef.current === controller) {
         foodAbortRef.current = null;
       }
@@ -843,7 +753,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
 
     foodInFlightRef.current = true;
     setIsScanningFood(true);
-    setFoodScanStatus('Оцениваем блюда и напитки по бытовым порциям (без весов)...');
+    setFoodScanStatus('Оцениваем блюда и напитки через Supabase Edge Function...');
     setFoodError(null);
     setLastScannedNote(null);
     onPlayScanSound();
@@ -858,42 +768,14 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
     }, 65_000);
 
     try {
-      const response = await fetch('/api/nutrition/parse-text', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text }),
+      const { entries, dayNote } = await requestParseFood({
+        payload: {
+          mode: 'text',
+          text,
+        },
+        targetDateKey: activeFoodDate,
         signal: controller.signal,
       });
-
-      const rawText = await response.text();
-      let parsedBody: Record<string, unknown> = {};
-      if (rawText.trim()) {
-        try {
-          parsedBody = JSON.parse(rawText) as Record<string, unknown>;
-        } catch {
-          parsedBody = { error: rawText };
-        }
-      }
-
-      if (!response.ok) {
-        const msg =
-          typeof parsedBody.error === 'string' && parsedBody.error.trim().length > 0
-            ? parsedBody.error
-            : rawText;
-        throw new Error(formatNutritionErrorMessage(response.status, msg));
-      }
-
-      const entries = extractValidNutritionEntries(parsedBody, activeFoodDate);
-      if (entries.length === 0) {
-        throw new Error(
-          'Не удалось выделить продукты и КБЖУ из текста (запись с 0 ккал не создана). Уточните названия блюд или напитков.'
-        );
-      }
-
-      const dayNote =
-        typeof parsedBody.dayNote === 'string' && parsedBody.dayNote.trim()
-          ? parsedBody.dayNote.trim()
-          : entries[0].coachNote;
 
       commitParsedFoodEntries(entries, dayNote, 'оценка по тексту без весов');
       setFoodNoteInput('');
@@ -902,7 +784,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
         if (timedOut) {
           onPlayErrorSound();
           setFoodError(
-            'Превышено время ожидания ответа (65 сек). Запись с 0 ккал не создана — повторите запрос.'
+            'Превышено время ожидания ответа (65 сек). Запись с 0 ккал не создана — повторите запрос или выберите пресет.'
           );
         }
         return;
@@ -912,7 +794,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
       const raw = err instanceof Error ? err.message : 'Ошибка оценки питания по тексту.';
       setFoodError(
         offline
-          ? 'Нет подключения к интернету. Запись не создана — проверьте сеть и повторите.'
+          ? 'Нет подключения к интернету. Запись не создана — проверьте сеть или выберите пресет ниже.'
           : formatNutritionErrorMessage(0, raw)
       );
     } finally {
