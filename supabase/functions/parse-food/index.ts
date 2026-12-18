@@ -28,8 +28,8 @@ interface ParseFoodRequest {
 
 const DEFAULT_GEMINI_MODELS = [
   'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
-  'gemini-2.0-flash',
+  'gemini-1.5-flash-latest',
+  'gemini-1.5-flash',
 ] as const;
 
 const ALLOWED_IMAGE_MIME_TYPES = new Set([
@@ -143,13 +143,29 @@ function jsonResponse(
 }
 
 function getConfiguredModels(): string[] {
-  const raw = (Deno.env.get('GEMINI_MODELS') ?? Deno.env.get('AI_MODELS') ?? '').trim();
-  if (!raw) return [...DEFAULT_GEMINI_MODELS];
-  const parsed = raw
-    .split(',')
-    .map((m) => m.trim())
-    .filter((m) => m.length > 0);
-  return parsed.length > 0 ? parsed : [...DEFAULT_GEMINI_MODELS];
+  const candidates: string[] = [];
+  const singleModel = (Deno.env.get('GEMINI_MODEL') ?? '').trim();
+  if (singleModel) {
+    candidates.push(singleModel);
+  }
+  const rawList = (Deno.env.get('GEMINI_MODELS') ?? Deno.env.get('AI_MODELS') ?? '').trim();
+  if (rawList) {
+    for (const item of rawList.split(',')) {
+      const m = item.trim();
+      if (m) candidates.push(m);
+    }
+  }
+  candidates.push(...DEFAULT_GEMINI_MODELS);
+
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  for (const model of candidates) {
+    if (!seen.has(model)) {
+      seen.add(model);
+      unique.push(model);
+    }
+  }
+  return unique;
 }
 
 function validateImageInput(
@@ -407,7 +423,7 @@ async function callGeminiCascade(params: {
             ok: false,
             status: 502,
             code: 'MODEL_UNAVAILABLE',
-            error: `Модель ${model} недоступна в Gemini API (404).`,
+            error: `Модели ${params.models.join(', ')} недоступны в Gemini API (404).`,
             retryable: true,
           };
           continue;

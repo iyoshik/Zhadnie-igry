@@ -1325,10 +1325,15 @@ await runStep(
       /parse-food.*404.*пресет/i
     );
 
-    // Edge Function source checks: secret strictly via Deno.env.get, CORS allowlist present
+    // Edge Function source checks: secret strictly via Deno.env.get, CORS allowlist present, model fallback without gemini-2.0-flash
     const fnPath = path.resolve(process.cwd(), 'supabase/functions/parse-food/index.ts');
     const fnSource = fs.readFileSync(fnPath, 'utf8');
     assert.ok(fnSource.includes("Deno.env.get('GEMINI_API_KEY')"), 'Edge Function must read GEMINI_API_KEY from Deno.env');
+    assert.ok(fnSource.includes("Deno.env.get('GEMINI_MODEL')"), 'Edge Function must support GEMINI_MODEL override');
+    assert.ok(fnSource.includes("'gemini-2.5-flash'"), 'Edge Function must include gemini-2.5-flash');
+    assert.ok(fnSource.includes("'gemini-1.5-flash-latest'"), 'Edge Function must include gemini-1.5-flash-latest');
+    assert.ok(fnSource.includes("'gemini-1.5-flash'"), 'Edge Function must include gemini-1.5-flash');
+    assert.equal(fnSource.includes('gemini-2.0-flash'), false, 'Edge Function must not reference gemini-2.0-flash');
     assert.ok(fnSource.includes('https://iyoshik.github.io'), 'Edge Function must allow GitHub Pages origin in CORS');
     assert.ok(fnSource.includes('localhost'), 'Edge Function must allow localhost in CORS');
     assert.equal(/AIza[0-9A-Za-z_-]{20,}/.test(fnSource), false, 'Edge Function must never hardcode Gemini keys');
