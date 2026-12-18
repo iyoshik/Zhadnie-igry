@@ -26,18 +26,16 @@ interface ParseFoodRequest {
   mimeType?: unknown;
 }
 
-const FALLBACK_GEMINI_MODELS = [
-  'gemini-flash-latest',
-  'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
-] as const;
-
 const MODEL_DISCOVERY_CACHE_TTL_MS = 10 * 60 * 1000;
 const MODEL_DISCOVERY_TIMEOUT_MS = 10_000;
 const EXCLUDED_MODEL_RE =
   /(embedding|aqa|imagen|veo|tts|audio|robotics|computer-use|deep-research|lyria|live|image-generation|bison|gecko|learnlm)/i;
 
-let cachedDiscoveredModels: { models: string[]; fetchedAt: number } | null = null;
+let cachedDiscoveredModels: {
+  models: string[];
+  allGenerateContentModels: string[];
+  fetchedAt: number;
+} | null = null;
 
 const ALLOWED_IMAGE_MIME_TYPES = new Set([
   'image/jpeg',
@@ -211,6 +209,7 @@ function scoreDiscoveredModel(modelId: string): number {
 
 interface ModelDiscoveryResult {
   models: string[];
+  allGenerateContentModels: string[];
   authError?: GeminiCallFailure;
   errorDetail?: string;
 }
@@ -225,7 +224,10 @@ async function discoverGeminiModels(
     Date.now() - cachedDiscoveredModels.fetchedAt < MODEL_DISCOVERY_CACHE_TTL_MS &&
     cachedDiscoveredModels.models.length > 0
   ) {
-    return { models: [...cachedDiscoveredModels.models] };
+    return {
+      models: [...cachedDiscoveredModels.models],
+      allGenerateContentModels: [...cachedDiscoveredModels.allGenerateContentModels],
+    };
   }
 
   const controller = new AbortController();
@@ -233,12 +235,9 @@ async function discoverGeminiModels(
 
   try {
     const response = await fetch(
-      'https://generativelanguage.googleapis.com/v1beta/models?pageSize=100',
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}&pageSize=100`,
       {
         method: 'GET',
-        headers: {
-          'x-goog-api-key': apiKey,
-        },
         signal: controller.signal,
       }
     );
@@ -246,6 +245,7 @@ async function discoverGeminiModels(
     const rawText = await response.text();
     if (!response.ok) {
       const lower = rawText.toLowerCase();
+      const detail = extractGeminiErrorDetail(rawText);
       if (
         response.status === 401 ||
         response.status === 403 ||
@@ -254,19 +254,23 @@ async function discoverGeminiModels(
       ) {
         return {
           models: [],
+          allGenerateContentModels: [],
           authError: {
             ok: false,
             status: 401,
             code: 'AUTH_INVALID',
-            error:
-              'Секрет GEMINI_API_KEY в Supabase отклонён Gemini API (401/403). Проверьте значение секрета в Supabase Secrets.',
+            error: `Секрет GEMINI_API_KEY в Supabase отклонён Gemini API (${response.status})${
+              detail ? `: ${detail}` : '.'
+            }`,
             retryable: false,
+            upstreamDetail: detail || undefined,
           },
         };
       }
       return {
         models: [],
-        errorDetail: `ListModels HTTP ${response.status}: ${extractGeminiErrorDetail(rawText)}`,
+        allGenerateContentModels: [],
+        errorDetail: `ListModels HTTP ${response.status}${detail ? `: ${detail}` : ''}`,
       };
     }
 
@@ -277,34 +281,44 @@ async function discoverGeminiModels(
       }>;
     };
     const rawModels = Array.isArray(parsed.models) ? parsed.models : [];
-    const eligible: string[] = [];
+    const allGenerateContent: string[] = [];
+    const preferred: string[] = [];
 
     for (const entry of rawModels) {
       if (!entry || typeof entry !== 'object') continue;
       const rawName = typeof entry.name === 'string' ? entry.name : '';
       const id = normalizeModelId(rawName);
-      if (!id || !id.toLowerCase().startsWith('gemini')) continue;
-      if (EXCLUDED_MODEL_RE.test(id)) continue;
+      if (!id) continue;
 
       const methods = Array.isArray(entry.supportedGenerationMethods)
         ? entry.supportedGenerationMethods.map((m) => String(m))
         : [];
       if (!methods.includes('generateContent')) continue;
 
-      eligible.push(id);
+      allGenerateContent.push(id);
+      if (!EXCLUDED_MODEL_RE.test(id)) {
+        preferred.push(id);
+      }
     }
 
-    const ranked = Array.from(new Set(eligible))
+    const uniqueAll = Array.from(new Set(allGenerateContent));
+    const pool = preferred.length > 0 ? preferred : uniqueAll;
+    const ranked = Array.from(new Set(pool))
       .sort((a, b) => scoreDiscoveredModel(b) - scoreDiscoveredModel(a))
       .slice(0, 8);
 
     if (ranked.length > 0) {
-      cachedDiscoveredModels = { models: ranked, fetchedAt: Date.now() };
+      cachedDiscoveredModels = {
+        models: ranked,
+        allGenerateContentModels: uniqueAll,
+        fetchedAt: Date.now(),
+      };
     }
-    return { models: ranked };
+    return { models: ranked, allGenerateContentModels: uniqueAll };
   } catch (err) {
     return {
       models: [],
+      allGenerateContentModels: [],
       errorDetail: err instanceof Error ? err.message : 'ListModels request failed',
     };
   } finally {
@@ -478,10 +492,9 @@ async function callGeminiCascade(params: {
   image?: { imageBase64: string; mimeType: string };
 }): Promise<GeminiCallOutcome | GeminiCallFailure> {
   const explicitModels = getExplicitConfiguredModels();
-  const discovery = await discoverGeminiModels(params.apiKey, explicitModels.length === 0 && !cachedDiscoveredModels);
-  if (discovery.authError) {
-    return discovery.authError;
-  }
+  let availableModels: string[] = [];
+  let discoveryErrorDetail: string | undefined;
+  let didLiveDiscovery = false;
 
   const queue: string[] = [];
   const seen = new Set<string>();
@@ -495,9 +508,32 @@ async function callGeminiCascade(params: {
     }
   };
 
-  enqueue(explicitModels);
-  enqueue(discovery.models);
-  enqueue(FALLBACK_GEMINI_MODELS);
+  if (explicitModels.length > 0) {
+    enqueue(explicitModels);
+  } else {
+    didLiveDiscovery = true;
+    const discovery = await discoverGeminiModels(params.apiKey, false);
+    if (discovery.authError) {
+      return discovery.authError;
+    }
+    availableModels = discovery.allGenerateContentModels;
+    discoveryErrorDetail = discovery.errorDetail;
+    enqueue(discovery.models);
+  }
+
+  if (queue.length === 0) {
+    return {
+      ok: false,
+      status: 502,
+      code: 'NO_AVAILABLE_MODELS',
+      error: discoveryErrorDetail
+        ? `Не удалось получить список доступных моделей Gemini (${discoveryErrorDetail}). Проверьте GEMINI_API_KEY или выберите пресет.`
+        : 'Gemini API не вернул ни одной модели с поддержкой generateContent для текущего GEMINI_API_KEY. Проверьте ключ/проект или выберите пресет.',
+      retryable: false,
+      availableModels,
+      upstreamDetail: discoveryErrorDetail,
+    };
+  }
 
   let lastFailure: GeminiCallFailure = {
     ok: false,
@@ -518,7 +554,6 @@ async function callGeminiCascade(params: {
   }
 
   const triedModels: string[] = [];
-  let refreshedOn404 = discovery.models.length > 0 && !cachedDiscoveredModels;
 
   for (let idx = 0; idx < queue.length; idx += 1) {
     const model = queue[idx];
@@ -529,13 +564,12 @@ async function callGeminiCascade(params: {
     try {
       const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
         model
-      )}:generateContent`;
+      )}:generateContent?key=${encodeURIComponent(params.apiKey)}`;
 
       const response = await fetch(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'x-goog-api-key': params.apiKey,
         },
         body: JSON.stringify({
           contents: [{ role: 'user', parts }],
@@ -563,10 +597,12 @@ async function callGeminiCascade(params: {
             ok: false,
             status: 401,
             code: 'AUTH_INVALID',
-            error:
-              'Секрет GEMINI_API_KEY в Supabase отклонён Gemini API (401/403). Проверьте значение секрета в Supabase Secrets.',
+            error: `Секрет GEMINI_API_KEY в Supabase отклонён Gemini API (${response.status})${
+              detail ? `: ${detail}` : '.'
+            }`,
             retryable: false,
             triedModels,
+            availableModels,
             upstreamDetail: detail || undefined,
           };
         }
@@ -580,7 +616,7 @@ async function callGeminiCascade(params: {
               'Достигнут временный лимит бесплатного Gemini API (429). Подождите 20–40 секунд или выберите пресет ниже.',
             retryable: true,
             triedModels,
-            availableModels: discovery.models,
+            availableModels,
             upstreamDetail: detail || undefined,
           };
           continue;
@@ -595,44 +631,56 @@ async function callGeminiCascade(params: {
               'Модели Gemini сейчас перегружены (503). Повторите через 15–30 секунд или выберите пресет ниже.',
             retryable: true,
             triedModels,
-            availableModels: discovery.models,
+            availableModels,
             upstreamDetail: detail || undefined,
           };
           continue;
         }
 
         if (response.status === 404) {
-          if (!refreshedOn404) {
-            refreshedOn404 = true;
+          if (!didLiveDiscovery) {
+            didLiveDiscovery = true;
             const fresh = await discoverGeminiModels(params.apiKey, true);
             if (fresh.authError) return fresh.authError;
+            availableModels = fresh.allGenerateContentModels;
+            discoveryErrorDetail = fresh.errorDetail ?? discoveryErrorDetail;
             enqueue(fresh.models);
           }
+          const availableText =
+            availableModels.length > 0
+              ? ` Доступные модели (generateContent): ${availableModels.slice(0, 12).join(', ')}.`
+              : discoveryErrorDetail
+                ? ` Ошибка ListModels: ${discoveryErrorDetail}.`
+                : ' Список доступных моделей пуст.';
           lastFailure = {
             ok: false,
             status: 502,
             code: 'MODEL_UNAVAILABLE',
-            error: `Модели ${triedModels.join(', ')} недоступны в Gemini API (404)${
-              detail ? `: ${detail}` : '.'
+            error: `Модели [${triedModels.join(', ')}] вернули 404.${availableText}${
+              detail ? ` Ответ API: ${detail}` : ''
             }`,
             retryable: true,
             triedModels,
-            availableModels: cachedDiscoveredModels?.models ?? discovery.models,
-            upstreamDetail: detail || discovery.errorDetail || undefined,
+            availableModels,
+            upstreamDetail: detail || discoveryErrorDetail || undefined,
           };
           continue;
         }
 
+        const availableText =
+          availableModels.length > 0
+            ? ` Доступные модели: ${availableModels.slice(0, 12).join(', ')}.`
+            : '';
         lastFailure = {
           ok: false,
           status: 502,
           code: 'PROVIDER_ERROR',
-          error: `Ошибка Gemini API (HTTP ${response.status})${
-            detail ? `: ${detail}` : '. Повторите запрос или выберите пресет.'
-          }`,
+          error: `Ошибка Gemini API (HTTP ${response.status}, модель ${model})${
+            detail ? `: ${detail}.` : '.'
+          }${availableText}`,
           retryable: false,
           triedModels,
-          availableModels: cachedDiscoveredModels?.models ?? discovery.models,
+          availableModels,
           upstreamDetail: detail || undefined,
         };
         continue;

@@ -1325,16 +1325,17 @@ await runStep(
       /parse-food.*404.*пресет/i
     );
 
-    // Edge Function source checks: secret strictly via Deno.env.get, CORS allowlist, dynamic ListModels discovery
+    // Edge Function source checks: secret strictly via Deno.env.get, CORS allowlist, dynamic ListModels discovery without hardcoded guesses
     const fnPath = path.resolve(process.cwd(), 'supabase/functions/parse-food/index.ts');
     const fnSource = fs.readFileSync(fnPath, 'utf8');
     assert.ok(fnSource.includes("Deno.env.get('GEMINI_API_KEY')"), 'Edge Function must read GEMINI_API_KEY from Deno.env');
     assert.ok(fnSource.includes("Deno.env.get('GEMINI_MODEL')"), 'Edge Function must support GEMINI_MODEL override');
     assert.ok(
-      fnSource.includes('https://generativelanguage.googleapis.com/v1beta/models?pageSize=100'),
+      fnSource.includes('https://generativelanguage.googleapis.com/v1beta/models?key='),
       'Edge Function must dynamically discover available Gemini models via ListModels'
     );
     assert.ok(fnSource.includes("methods.includes('generateContent')"), 'Edge Function must filter models supporting generateContent');
+    assert.equal(fnSource.includes('FALLBACK_GEMINI_MODELS'), false, 'Edge Function must not guess hardcoded fallback model lists');
     assert.equal(fnSource.includes('gemini-2.0-flash'), false, 'Edge Function must not reference retired gemini-2.0-flash');
     assert.ok(fnSource.includes('https://iyoshik.github.io'), 'Edge Function must allow GitHub Pages origin in CORS');
     assert.ok(fnSource.includes('localhost'), 'Edge Function must allow localhost in CORS');
