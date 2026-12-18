@@ -831,7 +831,7 @@ export const DaySeasonTab: React.FC<DaySeasonTabProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3 min-w-0">
             <img
-              src="/logo-zhif-coin.png"
+              src={`${import.meta.env.BASE_URL}logo-zhif-coin.png`}
               alt="Усатый ЖИФ"
               className="w-8 h-8 rounded-full border border-[#C88A3B] object-cover bg-[#0B2017] shrink-0"
             />

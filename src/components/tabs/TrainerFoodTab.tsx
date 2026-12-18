@@ -13,12 +13,15 @@ import {
   Loader2,
   Minus,
   Moon,
+  Play,
   Plus,
   RefreshCw,
   Scale,
   Send,
   Sparkles,
+  Square,
   Sun,
+  Timer,
   Trash2,
   Utensils,
   X,
@@ -116,6 +119,8 @@ interface TrainerFoodTabProps {
     coords: { x: number; y: number }
   ) => void;
   onUpdateWorkoutProgram: (program: WorkoutProgramDay[]) => void;
+  onStartWorkoutSession?: (day: WorkoutProgramDay) => void;
+  onCancelWorkoutSession?: () => void;
   onConfirmWorkoutSet?: (payload: {
     dateKey: string;
     programId: string;
@@ -261,6 +266,8 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
   onDeleteWeightPhoto,
   onUpdateBenchmark,
   onUpdateWorkoutProgram,
+  onStartWorkoutSession,
+  onCancelWorkoutSession,
   onConfirmWorkoutSet,
   onLogStructuredWorkout,
   onAddFood,
@@ -395,6 +402,27 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
     kind: 'ok' | 'err';
     text: string;
   } | null>(null);
+  const [workoutTimerNowMs, setWorkoutTimerNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    if (!state.activeWorkoutSession?.startedAt) return;
+    setWorkoutTimerNowMs(Date.now());
+    const id = window.setInterval(() => {
+      setWorkoutTimerNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [state.activeWorkoutSession?.startedAt]);
+
+  const formatElapsedClock = (totalSeconds: number): string => {
+    const safe = Math.max(0, Math.floor(totalSeconds));
+    const hrs = Math.floor(safe / 3600);
+    const mins = Math.floor((safe % 3600) / 60);
+    const secs = safe % 60;
+    if (hrs > 0) {
+      return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+    }
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  };
 
   const targets = calculateNutritionTargets(
     state.owner.weightKg,
@@ -507,7 +535,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
         : [
             {
               id: 'wh_base',
-              date: '23.11',
+              date: state.owner.startDate || '2026-12-18',
               weightKg: state.owner.weightKg,
               caloriesLogged: totals.calories,
               note: 'Точка А',
@@ -1658,8 +1686,15 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
           {state.workoutProgram.map((day) => {
             const isEditing = editingDayId === day.id;
             const draft = getWorkoutDraft(day.id);
-            const parsedMin =
+            const activeSession =
+              state.activeWorkoutSession?.programId === day.id ? state.activeWorkoutSession : null;
+            const activeElapsedSec = activeSession
+              ? Math.max(0, Math.floor((workoutTimerNowMs - Date.parse(activeSession.startedAt)) / 1000))
+              : 0;
+            const activeElapsedMin = activeSession ? Math.max(1, Math.round(activeElapsedSec / 60)) : 0;
+            const parsedManualMin =
               draft.minutes.trim() === '' ? 0 : Math.max(0, Math.round(Number(draft.minutes) || 0));
+            const parsedMin = parsedManualMin > 0 ? parsedManualMin : activeElapsedMin;
             const proofCheck = validateProofText(draft.proofText);
             const actualSummaryValid = draft.actualSummary.trim().length >= 4;
 
@@ -1692,19 +1727,23 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                 : null;
 
             const missing: string[] = [];
+            if (!activeSession && parsedManualMin <= 0) {
+              missing.push('нажмите «Начать тренировку» (или укажите фактические минуты > 0)');
+            }
             if (!setProgress.allConfirmed) {
               missing.push(
-                `подтвердить все подходы (${setProgress.confirmedSets}/${setProgress.totalSets} кубиков через кружочек/видео в Telegram #set1..#setN, интервал ≥${MIN_WORKOUT_SET_INTERVAL_SECONDS}с)`
+                `подтвердить все подходы (${setProgress.confirmedSets}/${setProgress.totalSets} кубиков: кружочек/видео в Telegram #подход1..#подходN или #треня, пауза ≥${MIN_WORKOUT_SET_INTERVAL_SECONDS}с)`
               );
             }
-            if (parsedMin <= 0) missing.push('минуты (> 0)');
             if (!actualSummaryValid) missing.push('факт подходов/повторов');
             if (!proofCheck.valid) missing.push(`ощущения/факт (ещё ${proofCheck.remaining} симв.)`);
 
             return (
               <div
                 key={day.id}
-                className="rounded-xl bg-[#0B2017]/80 border border-[#5C4018] p-3.5 sm:p-4 space-y-3"
+                className={`rounded-xl bg-[#0B2017]/80 border p-3.5 sm:p-4 space-y-3 ${
+                  activeSession ? 'border-emerald-400/75' : 'border-[#5C4018]'
+                }`}
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="space-y-0.5 min-w-0">
@@ -1712,7 +1751,37 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                     <h4 className="text-sm sm:text-base font-bold text-[#F4EFE6]">{day.title}</h4>
                   </div>
 
-                  {!isEditing ? (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {!isEditing && onStartWorkoutSession && !activeSession && (
+                      <button
+                        type="button"
+                        onClick={() => onStartWorkoutSession(day)}
+                        className="btn-3d-emerald min-h-[36px] px-3 rounded-md text-[11px] font-bold flex items-center gap-1.5 whitespace-nowrap"
+                      >
+                        <Play className="w-3.5 h-3.5" />
+                        <span>Начать тренировку</span>
+                      </button>
+                    )}
+                    {!isEditing && activeSession && (
+                      <div className="flex items-center gap-1.5">
+                        <span className="min-h-[36px] px-2.5 rounded-md bg-emerald-950/75 border border-emerald-400/70 text-emerald-200 font-mono text-xs font-bold tabular-nums flex items-center gap-1.5">
+                          <Timer className="w-3.5 h-3.5 animate-pulse" />
+                          <span>{formatElapsedClock(activeElapsedSec)}</span>
+                        </span>
+                        {onCancelWorkoutSession && (
+                          <button
+                            type="button"
+                            onClick={onCancelWorkoutSession}
+                            className="min-h-[36px] px-2 rounded-md bg-[#143528] border border-[#5C4018] hover:border-rose-400 text-[11px] text-[#CFE2D7] hover:text-rose-200 flex items-center gap-1"
+                            title="Отменить текущий таймер тренировки без начисления XP"
+                          >
+                            <Square className="w-3 h-3" />
+                            <span>Стоп</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                    {!isEditing ? (
                     <button
                       type="button"
                       onClick={() => openProgramEditor(day)}
@@ -1739,14 +1808,35 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                       </button>
                     </div>
                   )}
+                  </div>
                 </div>
+
+                {activeSession && !isEditing && (
+                  <div className="rounded-lg bg-emerald-950/40 border border-emerald-500/45 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-emerald-100">
+                    <span>
+                      Тренировка идёт с{' '}
+                      <strong className="font-mono">
+                        {new Date(activeSession.startedAt).toLocaleTimeString('ru-RU', {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </strong>{' '}
+                      · Факт: <strong className="font-mono">{formatElapsedClock(activeElapsedSec)}</strong> ({activeElapsedMin} мин)
+                    </span>
+                    <span className="font-mono text-emerald-300">
+                      Шли кружочки в бот: #подход1..#подходN или #треня (в любом порядке с тегом)
+                    </span>
+                  </div>
+                )}
 
                 {/* Plan Exercise List with Strict Set Confirmation Cubes OR Inline Editor */}
                 {!isEditing ? (
                   <div className="space-y-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                       <span className="text-[#CFE2D7]/80">
-                        Подтверждение подходов (кружочек/видео в Telegram <code className="font-mono text-[#E6B566]">#set1..#setN</code>, пауза ≥ {MIN_WORKOUT_SET_INTERVAL_SECONDS}с):
+                        Подтверждение подходов (кружочек/видео в Telegram{' '}
+                        <code className="font-mono text-[#E6B566]">#подход1..#подходN</code> или{' '}
+                        <code className="font-mono text-[#E6B566]">#треня</code>, пауза ≥ {MIN_WORKOUT_SET_INTERVAL_SECONDS}с):
                       </span>
                       <span
                         className={`px-2 py-0.5 rounded font-mono font-bold tabular-nums border ${
@@ -2072,7 +2162,7 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                       inputMode="numeric"
                       value={draft.minutes}
                       onChange={(e) => updateWorkoutDraft(day.id, { minutes: e.target.value })}
-                      placeholder="Факт мин"
+                      placeholder={activeSession ? `Авто: ${activeElapsedMin} мин` : 'Факт мин'}
                       className="sm:col-span-2 min-h-[40px] rounded-lg bg-[#143528] border border-[#5C4018] px-2.5 text-xs font-mono text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#C88A3B]"
                     />
                     <input
@@ -2146,8 +2236,8 @@ export const TrainerFoodTab: React.FC<TrainerFoodTabProps> = ({
                       <CheckCircle2 className="w-4 h-4" />
                       <span>
                         {canSubmit
-                          ? `Зачесть (+${scorePreview.finalXp} XP)`
-                          : 'Зачесть тренировку'}
+                          ? `Завершить тренировку (+${scorePreview.finalXp} XP)`
+                          : 'Завершить тренировку'}
                       </span>
                     </button>
                   </div>

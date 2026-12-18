@@ -1,0 +1,32 @@
+{
+  "name": "Жадные Игры — RPG OS",
+  "short_name": "Жадные Игры",
+  "description": "Персональная RPG OS: 4 Столпа дня, тренировки с Proof-of-Action, шкала XP L2 с Воротами, КБЖУ и Босс «Чистый ноль».",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#081711",
+  "theme_color": "#081711",
+  "lang": "ru",
+  "icons": [
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./logo-zhif-coin.png",
+      "sizes": "256x256",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

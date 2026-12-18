@@ -2,8 +2,13 @@ import { api, db, fetch, InputFile } from 'sdk';
 import { and, asc, desc, eq } from 'sdk/db';
 import { botConfig, fieldEvents } from '../schema.js';
 import {
+  BOT_TAGS_CHEATSHEET,
+  buildBotHelpText,
   buildBridgeEnvelope,
   classifyTelegramMessage,
+  isStandaloneProofTagMessage,
+  mergeTagIntoVideoNoteRow,
+  VIDEO_NOTE_PAIRING_WINDOW_MS,
 } from '../lib/classifier.js';
 
 const TIER_SHORT = {
@@ -205,31 +210,15 @@ export default async function handleMessage(message) {
       : '';
     await api.sendMessage({
       chat_id: chatId,
-      text:
-        ownerNote +
-        [
-          'Полевой пульт «Жадные Игры — RPG OS» (tgcloud · field-bridge.v1)',
-          '',
-          'Отправляй прямо с iPhone SE 2020:',
-          '• Текст + цифры (T2): "Турник 4х6 повт 25 мин #турник"',
-          '• Фото + подпись (T3) — площадка, замер, скрин',
-          '• Ссылку (T4) — GitHub / Docs / демо #артефакт',
-          '• Голосовое или кружок (T5) — полевая улика',
-          '• Сон: "#сон 7.5 ч 23:10-06:40"',
-          '• Еда: "#еда Курица 220г 320 ккал Б:52 Ж:6 У:2"',
-          '• Вес: "#вес 75.8 кг утром натощак"',
-          '',
-          'Команды:',
-          '/status — сколько записей ждут импорта',
-          '/export — прислать готовый .json файл + текст (zhadnie-igry.field-bridge.v1)',
-          '/export_all — последние 20 записей (включая уже синхронизированные)',
-          '/ack [externalId] — пометить записи как принятые в Zhadnie-igry',
-          '/set_bridge <https-url> [token] — сохранить URL /api/field/inbox в SQLite',
-          '/push — отправить очередь на сохранённый /api/field/inbox',
-          '/english — разговорный тренер английского (знакомство или тренировка 10–15 мин)',
-          '/english_reset — сбросить профиль тренера английского',
-          '/english_status — статус профиля и памяти тренера',
-        ].join('\n'),
+      text: ownerNote + buildBotHelpText('tgcloud'),
+    });
+    return;
+  }
+
+  if (cmd === '/tags') {
+    await api.sendMessage({
+      chat_id: chatId,
+      text: BOT_TAGS_CHEATSHEET,
     });
     return;
   }
@@ -425,8 +414,96 @@ export default async function handleMessage(message) {
     return;
   }
 
+  const msgMs =
+    typeof message.date === 'number' && message.date > 0 ? message.date * 1000 : Date.now();
+  const standaloneTag = isStandaloneProofTagMessage(message);
+  const pendingTagKey = `pending_tag_${chatId}`;
+  const pendingVideoKey = `pending_video_${chatId}`;
+
+  // Порядок 2 (кружочек → тег): прикрепляем тег к недавнему кружочку без тега
+  if (standaloneTag) {
+    const rawPendingVideo = await getConfigValue(pendingVideoKey);
+    if (rawPendingVideo) {
+      try {
+        const pv = JSON.parse(rawPendingVideo);
+        if (pv?.externalId && msgMs - Number(pv.atMs || 0) <= VIDEO_NOTE_PAIRING_WINDOW_MS) {
+          const existingRow = await db
+            .select()
+            .from(fieldEvents)
+            .where(and(eq(fieldEvents.chatId, chatId), eq(fieldEvents.externalId, pv.externalId)))
+            .get();
+          if (existingRow) {
+            const merged = mergeTagIntoVideoNoteRow(
+              existingRow,
+              standaloneTag.rawText,
+              standaloneTag.tags
+            );
+            await db
+              .update(fieldEvents)
+              .set({
+                kind: merged.kind,
+                category: merged.category,
+                title: merged.title,
+                proofText: merged.proofText,
+                tagsJson: merged.tagsJson,
+                minutes: merged.minutes,
+                reps: merged.reps,
+                exercise: merged.exercise,
+              })
+              .where(eq(fieldEvents.id, existingRow.id))
+              .run();
+            await setConfigValue(pendingVideoKey, '');
+            await setConfigValue(pendingTagKey, '');
+            await api.sendMessage({
+              chat_id: chatId,
+              text: `Склеено с кружочком [${existingRow.externalId}] · ${standaloneTag.tags.join(' ')} · T5 (video_note)\n${merged.title}`,
+            });
+            return;
+          }
+        }
+      } catch {
+        // ignore malformed pending video JSON
+      }
+    }
+
+    // Порядок 1 (тег → кружочек): сохраняем тег на 5 минут для следующего кружочка
+    await setConfigValue(
+      pendingTagKey,
+      JSON.stringify({ rawText: standaloneTag.rawText, tags: standaloneTag.tags, atMs: msgMs })
+    );
+    await api.sendMessage({
+      chat_id: chatId,
+      text: `Тег ${standaloneTag.tags.join(' ')} принят. Отправь кружочек в течение 5 мин — я прикреплю тег автоматически.`,
+    });
+    return;
+  }
+
   // Сохранение обычной полевой записи (текст, фото, голосовое, кружок video_note, видео, ссылка)
-  const record = classifyTelegramMessage(message);
+  let record = classifyTelegramMessage(message);
+
+  if (record.mediaType === 'video_note') {
+    const rawPendingTag = await getConfigValue(pendingTagKey);
+    let paired = false;
+    if (rawPendingTag) {
+      try {
+        const pt = JSON.parse(rawPendingTag);
+        if (pt?.rawText && msgMs - Number(pt.atMs || 0) <= VIDEO_NOTE_PAIRING_WINDOW_MS) {
+          record = mergeTagIntoVideoNoteRow(record, pt.rawText, pt.tags || []);
+          await setConfigValue(pendingTagKey, '');
+          await setConfigValue(pendingVideoKey, '');
+          paired = true;
+        }
+      } catch {
+        // ignore malformed pending tag JSON
+      }
+    }
+    if (!paired && (!record.tagsJson || record.tagsJson === '[]')) {
+      await setConfigValue(
+        pendingVideoKey,
+        JSON.stringify({ externalId: record.externalId, atMs: msgMs })
+      );
+    }
+  }
 
   await db
     .insert(fieldEvents)
@@ -435,8 +512,12 @@ export default async function handleMessage(message) {
     .run();
 
   const tierCode = TIER_SHORT[record.proofTierHint] || 'T1';
+  const untaggedHint =
+    record.mediaType === 'video_note' && (!record.tagsJson || record.tagsJson === '[]')
+      ? '\nЕсли нужен тег — отправь его следующим сообщением в течение 5 мин (например: #подход1, #треня или #тело).'
+      : '';
   await api.sendMessage({
     chat_id: chatId,
-    text: `Записано [${record.externalId}] · ${record.kind} · ${tierCode} (${record.mediaType})\n${record.title}`,
+    text: `Записано [${record.externalId}] · ${record.kind} · ${tierCode} (${record.mediaType})\n${record.title}${untaggedHint}`,
   });
 }

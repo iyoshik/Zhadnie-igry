@@ -787,7 +787,7 @@ export const GoalsLoreTab: React.FC<GoalsLoreTabProps> = ({
                   setYtArtifactUrl(e.target.value);
                   setYtProofHintOpen(false);
                 }}
-                placeholder="Ссылка на YouTube/Shorts/Studio (или подтвердите в TG: #yt_video / #yt_draft)"
+                placeholder="Ссылка на YouTube/Shorts/Studio (или подтвердите в TG: #видео)"
                 className="col-span-2 sm:col-span-9 min-h-[40px] rounded-lg bg-[#143528] border border-[#C88A3B]/45 px-3 text-xs text-[#F4EFE6] placeholder:text-[#CFE2D7]/55 focus:outline-none focus:border-[#E6B566]"
                 aria-label="Ссылка-артефакт на видео или YouTube Studio"
               />
@@ -834,7 +834,7 @@ export const GoalsLoreTab: React.FC<GoalsLoreTabProps> = ({
                       parsedSubs <= 0 && parsedHours <= 0 ? 'прирост подписчиков или часов (> 0)' : null,
                       !ytProofCheck.valid ? `отчёт из Studio (ещё ${ytProofCheck.remaining} симв.)` : null,
                       !ytVerifiedProof.verified
-                        ? `ссылка на видео/артефакт или подтверждение в Telegram (${YOUTUBE_PROOF_CONTRACT.primaryHashtag} / #yt_draft)`
+                        ? `ссылка на видео/артефакт или подтверждение в Telegram (${YOUTUBE_PROOF_CONTRACT.primaryHashtag})`
                         : null,
                     ]
                       .filter(Boolean)

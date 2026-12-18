@@ -23,38 +23,38 @@ export interface TaskProofHint {
 export const PILLAR_PROOF_CONTRACTS: Record<string, TaskProofHint> = {
   body_discipline: {
     targetType: 'pillar',
-    primaryHashtag: '#столп_тело',
-    altHashtags: ['#set1', '#тело'],
+    primaryHashtag: '#тело',
+    altHashtags: ['#подход1', '#треня', '#столп_тело'],
     requiredFormat: 'кружочек / видео подхода, фото или ссылка-артефакт',
     hintText:
-      'Без подтверждения пункт не засчитывается. Отправьте кружочек/видео или фото в Telegram-бот с тегом #столп_тело (или #set1) либо прикрепите ссылку-артефакт.',
+      'Без подтверждения пункт не засчитывается. Отправь кружочек/видео или фото в Telegram-бот с тегом #тело (или #подход1 / #треня) либо прикрепи ссылку-артефакт.',
     allowedTypes: ['video_note', 'video', 'photo', 'link'],
   },
   english_it: {
     targetType: 'pillar',
-    primaryHashtag: '#столп_англ',
-    altHashtags: ['#english', '#en'],
-    requiredFormat: 'ссылка на конспект/разговор, фото тетради или кружочек/аудио',
+    primaryHashtag: '#англ',
+    altHashtags: ['#столп_англ', '#english', '#en'],
+    requiredFormat: 'ссылка на конспект/диалог, фото тетради или кружочек/аудио',
     hintText:
-      'Без подтверждения пункт не засчитывается. Отправьте кружочек/фото конспекта в Telegram-бот с тегом #столп_англ либо прикрепите ссылку-артефакт.',
+      'Без подтверждения пункт не засчитывается. Отправь кружочек/фото конспекта в Telegram-бот с тегом #англ либо прикрепи ссылку-артефакт.',
     allowedTypes: ['video_note', 'video', 'photo', 'link'],
   },
   vibe_coding: {
     targetType: 'pillar',
-    primaryHashtag: '#столп_код',
-    altHashtags: ['#код', '#commit'],
+    primaryHashtag: '#код',
+    altHashtags: ['#столп_код', '#commit'],
     requiredFormat: 'ссылка на коммит/PR/демо или скрин/видео результата',
     hintText:
-      'Без подтверждения пункт не засчитывается. Прикрепите ссылку на коммит/демо либо отправьте скрин/видео в Telegram-бот с тегом #столп_код.',
+      'Без подтверждения пункт не засчитывается. Прикрепи ссылку на коммит/демо либо отправь скрин/видео в Telegram-бот с тегом #код.',
     allowedTypes: ['link', 'photo', 'video', 'video_note'],
   },
   finance_income: {
     targetType: 'pillar',
-    primaryHashtag: '#столп_доход',
-    altHashtags: ['#продажи', '#доход'],
+    primaryHashtag: '#доход',
+    altHashtags: ['#столп_доход', '#продажи'],
     requiredFormat: 'скрин/фото переписки или ссылка на оффер/сделку',
     hintText:
-      'Без подтверждения пункт не засчитывается. Прикрепите ссылку на артефакт/оффер либо отправьте скрин/фото в Telegram-бот с тегом #столп_доход.',
+      'Без подтверждения пункт не засчитывается. Прикрепи ссылку на артефакт/оффер либо отправь скрин/фото в Telegram-бот с тегом #доход.',
     allowedTypes: ['photo', 'link', 'video', 'video_note'],
   },
 };
@@ -62,30 +62,30 @@ export const PILLAR_PROOF_CONTRACTS: Record<string, TaskProofHint> = {
 export const MAIN_STEP_PROOF_CONTRACT: TaskProofHint = {
   targetType: 'main_step',
   primaryHashtag: '#главныйшаг',
-  altHashtags: ['#main_step', '#главный_шаг'],
-  requiredFormat: 'ссылка на артефакт (коммит/видео/документ) или фото/видео в Telegram',
+  altHashtags: ['#главный_шаг', '#main_step'],
+  requiredFormat: 'ссылка на артефакт (коммит/видео/документ) или фото/кружочек в Telegram',
   hintText:
-    'Главный шаг не закрывается пустым кликом. Прикрепите ссылку-артефакт или отправьте фото/видео/ссылку в Telegram-бот с тегом #главныйшаг.',
+    'Главный шаг не закрывается пустым кликом. Прикрепи ссылку-артефакт или отправь фото/кружочек/ссылку в Telegram-бот с тегом #главныйшаг.',
   allowedTypes: ['link', 'photo', 'video', 'video_note'],
 };
 
 export const SCRIPT_DRAFT_PROOF_CONTRACT: TaskProofHint = {
   targetType: 'script_draft',
-  primaryHashtag: '#script_draft',
-  altHashtags: ['#scenario', '#сценарий'],
+  primaryHashtag: '#сценарий',
+  altHashtags: ['#script_draft', '#scenario'],
   requiredFormat: 'фото черновика сценария или ссылка на документ',
   hintText:
-    'Черновик сценария требует доказательство: отправьте фото черновика в Telegram-бот с тегом #script_draft (или #scenario) либо прикрепите ссылку на документ.',
+    'Черновик сценария требует доказательство: отправь фото черновика в Telegram-бот с тегом #сценарий либо прикрепи ссылку на документ.',
   allowedTypes: ['photo', 'link'],
 };
 
 export const YOUTUBE_PROOF_CONTRACT: TaskProofHint = {
   targetType: 'youtube',
-  primaryHashtag: '#yt_video',
-  altHashtags: ['#yt_draft', '#youtube'],
-  requiredFormat: 'ссылка на YouTube/Shorts/Studio или видео/скрин под #yt_video / #yt_draft',
+  primaryHashtag: '#видео',
+  altHashtags: ['#yt_video', '#yt_draft', '#youtube'],
+  requiredFormat: 'ссылка на YouTube/Shorts/Studio или видео/скрин с тегом #видео',
   hintText:
-    'Задачи по YouTube не засчитываются без улики: прикрепите ссылку на видео/черновик/Studio или отправьте подтверждение в Telegram-бот с тегом #yt_video / #yt_draft.',
+    'Задачи по YouTube не засчитываются без улики: прикрепи ссылку на видео/черновик/Studio или отправь подтверждение в Telegram-бот с тегом #видео.',
   allowedTypes: ['link', 'video', 'video_note', 'photo'],
 };
 
@@ -126,21 +126,21 @@ export function getProofHintForTask(params: {
   if (params.category === 'strength_workout') {
     return {
       targetType: params.targetType ?? 'quest',
-      primaryHashtag: '#set1',
-      altHashtags: ['#set2', '#set3', '#столп_тело'],
+      primaryHashtag: '#подход1',
+      altHashtags: ['#подход2', '#подход3', '#треня', '#тело'],
       requiredFormat: 'кружочек/видео подхода (интервал ≥ 45 сек) или ссылка на видео',
       hintText:
-        'Силовые не закрываются пустой галочкой: отправьте кружочек/видео в Telegram-бот с тегом #set1 / #set2 / #set3 (интервал ≥ 45 сек) или прикрепите ссылку-артефакт.',
+        'Силовые не закрываются пустой галочкой: отправь кружочек/видео в Telegram-бот с тегом #подход1 / #подход2 / #подход3 или #треня (интервал ≥ 45 сек) либо прикрепи ссылку.',
       allowedTypes: ['video_note', 'video', 'link', 'photo'],
     };
   }
   return {
     targetType: params.targetType ?? 'quest',
-    primaryHashtag: '#столп_тело',
-    altHashtags: ['#факт', '#артефакт'],
-    requiredFormat: 'ссылка-артефакт или фото/видео в Telegram с хештегом',
+    primaryHashtag: '#тело',
+    altHashtags: ['#мысль', '#артефакт'],
+    requiredFormat: 'ссылка-артефакт или фото/кружочек в Telegram с тегом',
     hintText:
-      'Для зачёта нужно подтверждение: прикрепите ссылку-артефакт или отправьте фото/кружочек в Telegram-бот с хештегом #столп_тело / #факт.',
+      'Для зачёта нужно подтверждение: прикрепи ссылку-артефакт или отправь фото/кружочек в Telegram-бот с тегом #тело / #мысль.',
     allowedTypes: ['video_note', 'video', 'photo', 'link'],
   };
 }
@@ -157,7 +157,7 @@ export function parseTargetSetCount(targetSets: string): number {
 }
 
 export function formatSetHashtag(setIndex: number): string {
-  return `#set${Math.max(1, Math.round(setIndex))}`;
+  return `#подход${Math.max(1, Math.round(setIndex))}`;
 }
 
 export interface WorkoutSetValidationResult {
@@ -206,7 +206,7 @@ export function validateWorkoutSetConfirmation(params: {
       reason:
         proofType === 'link'
           ? `Укажите корректную ссылку на видео/артефакт для подхода ${formatSetHashtag(safeSetIndex)}.`
-          : `Нужно подтверждение (кружочек/видео/фото) из Telegram-бота с тегом ${formatSetHashtag(safeSetIndex)}.`,
+          : `Нужно подтверждение (кружочек/видео/фото) из Telegram-бота с тегом ${formatSetHashtag(safeSetIndex)} или #треня.`,
     };
   }
 
@@ -317,9 +317,25 @@ export function evaluateWorkoutDayConfirmations(
   };
 }
 
+const UNICODE_TAG_RE = /#[\p{L}\p{N}_-]+/gu;
+
+function extractNormalizedTagSet(tags: string[], text: string): Set<string> {
+  const out = new Set<string>();
+  for (const t of tags) {
+    const clean = t.trim().toLowerCase();
+    if (clean) out.add(clean.startsWith('#') ? clean : `#${clean}`);
+  }
+  const matches = text.toLowerCase().match(UNICODE_TAG_RE) ?? [];
+  for (const m of matches) {
+    out.add(m);
+  }
+  return out;
+}
+
 /**
  * Finds the next unconfirmed (programDay, exercise, setIndex) for a given dateKey.
- * Used when Telegram sends a video_note/video with #setN (or active set) without explicit exerciseId.
+ * Supports Russian (#подход1..#подход10, #треня) and legacy English (#set1..#set10) tags.
+ * Prefers the currently active workout session if started.
  */
 export function resolveWorkoutSetTargetFromTags(
   state: PlayerState,
@@ -327,17 +343,42 @@ export function resolveWorkoutSetTargetFromTags(
   tags: string[],
   text: string
 ): { programId: string; exercise: WorkoutExercisePlan; setIndex: number; hashtag: string } | null {
-  const combined = `${tags.join(' ')} ${text}`.toLowerCase();
-  const explicitSetMatch = combined.match(/#set(\d{1,2})\b/i);
-  const requestedSetIndex = explicitSetMatch ? Math.max(1, Number(explicitSetMatch[1])) : null;
-  const isWorkoutTag =
-    requestedSetIndex !== null ||
-    /(#подход|#тренировка|#сет\d*|#set\b)/i.test(combined);
+  const tagSet = extractNormalizedTagSet(tags, text);
+  let requestedSetIndex: number | null = null;
+  let isWorkoutTag = false;
+
+  for (const tag of tagSet) {
+    const ruMatch = tag.match(/^#подход(\d{1,2})$/i);
+    if (ruMatch) {
+      requestedSetIndex = Math.max(1, Number(ruMatch[1]));
+      isWorkoutTag = true;
+      break;
+    }
+    const enMatch = tag.match(/^#(?:set|сет)(\d{1,2})$/i);
+    if (enMatch) {
+      requestedSetIndex = Math.max(1, Number(enMatch[1]));
+      isWorkoutTag = true;
+      break;
+    }
+    if (tag === '#треня' || tag === '#тренировка' || tag === '#подход' || tag === '#set') {
+      isWorkoutTag = true;
+    }
+  }
 
   if (!isWorkoutTag) return null;
 
+  // Prefer the active workout session's day if one is running today
+  const activeProgramId =
+    state.activeWorkoutSession?.dateKey === dateKey ? state.activeWorkoutSession.programId : null;
+  const orderedDays = activeProgramId
+    ? [
+        ...state.workoutProgram.filter((d) => d.id === activeProgramId),
+        ...state.workoutProgram.filter((d) => d.id !== activeProgramId),
+      ]
+    : state.workoutProgram;
+
   const confirmations = state.workoutSetConfirmations ?? [];
-  for (const day of state.workoutProgram) {
+  for (const day of orderedDays) {
     const prog = evaluateWorkoutDayConfirmations(day, dateKey, confirmations);
     for (const ex of day.exercises) {
       const exState = prog.byExercise[ex.id];
@@ -427,24 +468,8 @@ export function findVerifiedProofForTarget(
   return { verified: false };
 }
 
-const UNICODE_TAG_RE = /#[\p{L}\p{N}_-]+/gu;
-
-function extractNormalizedTagSet(tags: string[], text: string): Set<string> {
-  const out = new Set<string>();
-  for (const t of tags) {
-    const clean = t.trim().toLowerCase();
-    if (clean) out.add(clean.startsWith('#') ? clean : `#${clean}`);
-  }
-  const matches = text.toLowerCase().match(UNICODE_TAG_RE) ?? [];
-  for (const m of matches) {
-    out.add(m);
-  }
-  return out;
-}
-
 /**
- * Maps Telegram hashtags to a structured Proof-of-Action target so incoming field records
- * unlock the exact matching pillar, main step, script draft, or YouTube task.
+ * Maps unified Russian Telegram hashtags (plus legacy English aliases) to a Proof-of-Action target.
  */
 export function resolveTelegramProofTarget(
   tags: string[],
@@ -459,31 +484,31 @@ export function resolveTelegramProofTarget(
   if (tagSet.has('#главныйшаг') || tagSet.has('#главный_шаг') || tagSet.has('#main_step')) {
     return { targetType: 'main_step', targetId: 'main_step', hashtag: '#главныйшаг' };
   }
-  if (tagSet.has('#столп_тело')) {
-    return { targetType: 'pillar', targetId: 'body_discipline', hashtag: '#столп_тело' };
+  if (tagSet.has('#тело') || tagSet.has('#столп_тело')) {
+    return { targetType: 'pillar', targetId: 'body_discipline', hashtag: '#тело' };
   }
-  if (tagSet.has('#столп_англ')) {
-    return { targetType: 'pillar', targetId: 'english_it', hashtag: '#столп_англ' };
+  if (tagSet.has('#англ') || tagSet.has('#столп_англ')) {
+    return { targetType: 'pillar', targetId: 'english_it', hashtag: '#англ' };
   }
-  if (tagSet.has('#столп_код')) {
-    return { targetType: 'pillar', targetId: 'vibe_coding', hashtag: '#столп_код' };
+  if (tagSet.has('#код') || tagSet.has('#столп_код')) {
+    return { targetType: 'pillar', targetId: 'vibe_coding', hashtag: '#код' };
   }
-  if (tagSet.has('#столп_доход')) {
-    return { targetType: 'pillar', targetId: 'finance_income', hashtag: '#столп_доход' };
+  if (tagSet.has('#доход') || tagSet.has('#столп_доход')) {
+    return { targetType: 'pillar', targetId: 'finance_income', hashtag: '#доход' };
   }
-  if (tagSet.has('#script_draft') || tagSet.has('#scenario')) {
+  if (tagSet.has('#сценарий') || tagSet.has('#script_draft') || tagSet.has('#scenario')) {
     return {
       targetType: 'script_draft',
       targetId: 'script_draft',
-      hashtag: tagSet.has('#scenario') ? '#scenario' : '#script_draft',
+      hashtag: '#сценарий',
       requiresPhoto: true,
     };
   }
-  if (tagSet.has('#yt_video') || tagSet.has('#yt_draft')) {
+  if (tagSet.has('#видео') || tagSet.has('#yt_video') || tagSet.has('#yt_draft')) {
     return {
       targetType: 'youtube',
       targetId: 'youtube',
-      hashtag: tagSet.has('#yt_draft') ? '#yt_draft' : '#yt_video',
+      hashtag: '#видео',
     };
   }
   return null;

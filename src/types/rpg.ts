@@ -376,6 +376,13 @@ export interface ActionProofConfirmation {
   source?: 'telegram' | 'manual_artifact';
 }
 
+export interface ActiveWorkoutSession {
+  programId: string;
+  programTitle: string;
+  startedAt: string; // ISO timestamp
+  dateKey: string; // YYYY-MM-DD
+}
+
 export interface WorkoutSessionRecord {
   id: string;
   timestamp: string;
@@ -619,6 +626,7 @@ export interface PlayerState {
   weightHistory: WeightMeasurement[];
   workoutProgram: WorkoutProgramDay[];
   workoutHistory: WorkoutSessionRecord[];
+  activeWorkoutSession?: ActiveWorkoutSession | null;
   workoutSetConfirmations?: WorkoutSetConfirmation[];
   actionProofConfirmations?: ActionProofConfirmation[];
   lastOutcomeCard: ActionOutcomeCard | null;

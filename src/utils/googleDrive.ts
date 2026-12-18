@@ -1450,6 +1450,7 @@ export function deepMergePlayerStates(
       watchHours: Math.max(localState.youtube?.watchHours ?? 0, cloudState.youtube?.watchHours ?? 0),
     },
     workoutProgram: preferNonEmptyArray(primary.workoutProgram, secondary.workoutProgram),
+    activeWorkoutSession: primary.activeWorkoutSession ?? secondary.activeWorkoutSession ?? null,
     workoutSetConfirmations:
       mergedWorkoutSetConfirmations.length > 0 ? mergedWorkoutSetConfirmations : undefined,
     actionProofConfirmations:

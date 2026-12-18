@@ -589,6 +589,13 @@ function mergeWithBaseState(
         ? parsed.workoutProgram
         : base.workoutProgram,
     workoutHistory: Array.isArray(parsed.workoutHistory) ? parsed.workoutHistory : [],
+    activeWorkoutSession:
+      parsed.activeWorkoutSession &&
+      typeof parsed.activeWorkoutSession === 'object' &&
+      typeof parsed.activeWorkoutSession.programId === 'string' &&
+      typeof parsed.activeWorkoutSession.startedAt === 'string'
+        ? parsed.activeWorkoutSession
+        : null,
     workoutSetConfirmations: Array.isArray(parsed.workoutSetConfirmations)
       ? parsed.workoutSetConfirmations.slice(0, 200)
       : undefined,
@@ -3082,6 +3089,35 @@ export default function App() {
     }
   };
 
+  const handleStartWorkoutSession = (day: WorkoutProgramDay) => {
+    soundEngine.playClick();
+    const nowIso = new Date().toISOString();
+    setState((prev) =>
+      commitImmediateState({
+        ...prev,
+        activeWorkoutSession: {
+          programId: day.id,
+          programTitle: day.title,
+          startedAt: nowIso,
+          dateKey: getTodayIso(),
+        },
+        lastSavedAt: nowIso,
+      })
+    );
+  };
+
+  const handleCancelWorkoutSession = () => {
+    soundEngine.playClick();
+    const nowIso = new Date().toISOString();
+    setState((prev) =>
+      commitImmediateState({
+        ...prev,
+        activeWorkoutSession: null,
+        lastSavedAt: nowIso,
+      })
+    );
+  };
+
   const handleConfirmWorkoutSet = (payload: {
     dateKey: string;
     programId: string;
@@ -3201,6 +3237,10 @@ export default function App() {
 
           return {
             ...draft,
+            activeWorkoutSession:
+              draft.activeWorkoutSession?.programId === programDay.id
+                ? null
+                : draft.activeWorkoutSession,
             todayWalkingMinutes:
               programDay.category === 'road_3km'
                 ? draft.todayWalkingMinutes + safeMin
@@ -5534,6 +5574,8 @@ export default function App() {
                 onDeleteWeightPhoto={handleDeleteWeightPhoto}
                 onUpdateBenchmark={handleUpdateBenchmark}
                 onUpdateWorkoutProgram={handleUpdateWorkoutProgram}
+                onStartWorkoutSession={handleStartWorkoutSession}
+                onCancelWorkoutSession={handleCancelWorkoutSession}
                 onConfirmWorkoutSet={handleConfirmWorkoutSet}
                 onLogStructuredWorkout={handleLogStructuredWorkout}
                 onAddFood={handleAddFood}

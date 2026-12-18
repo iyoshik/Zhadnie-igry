@@ -4,6 +4,121 @@
  */
 
 export const FIELD_BRIDGE_SCHEMA = 'zhadnie-igry.field-bridge.v1';
+export const VIDEO_NOTE_PAIRING_WINDOW_MS = 5 * 60 * 1000;
+
+export const BOT_TAGS_CHEATSHEET = [
+  'Шпаргалка тегов «Жадные Игры»:',
+  '',
+  'Тренировка (кружочек или видео, пауза между подходами ≥ 45 сек):',
+  '• #подход1 #подход2 #подход3 — номер подхода',
+  '• #треня — следующий незакрытый подход активной тренировки',
+  '  Кружочек можно слать в любом порядке:',
+  '  1) сначала #подход1 → потом кружочек',
+  '  2) сначала кружочек → потом #подход1 (в течение 5 мин)',
+  '',
+  '4 Столпа и Главный шаг (кружочек / фото / ссылка):',
+  '• #главныйшаг — главный шаг дня',
+  '• #тело — столп «Тело · Дисциплина»',
+  '• #англ — столп «Английский · IT»',
+  '• #код — столп «Вайб-кодинг · Продукт»',
+  '• #доход — столп «Финансы · Доход»',
+  '',
+  'YouTube и контент:',
+  '• #сценарий — фото черновика сценария или ссылка на документ',
+  '• #видео — ссылка на ролик/Studio или видео/скрин монтажа',
+  '',
+  'Дневной учёт:',
+  '• #сон 7.5 ч 23:10-06:40 — запись сна',
+  '• #еда Курица 220г 320 ккал Б:52 Ж:6 У:2 — приём пищи',
+  '• #замер 75.3 кг — замер веса',
+  '• #мысль — заметка / разбор фокуса',
+].join('\n');
+
+export function buildBotHelpText(mode = 'local') {
+  const syncLine =
+    mode === 'tgcloud'
+      ? 'Команды: /tags, /status, /export, /export_all, /ack, /set_bridge, /push, /english, /english_reset, /english_status'
+      : 'Команды: /tags, /status, /english, /english_reset, /english_status · Забор в приложение: Данные → Забрать из /api/field/inbox';
+  return [
+    'Полевой пульт «Жадные Игры — RPG OS»',
+    '',
+    BOT_TAGS_CHEATSHEET,
+    '',
+    syncLine,
+  ].join('\n');
+}
+
+const PROOF_PAIRABLE_TAG_RE =
+  /^#(?:подход\d{1,2}|треня|тренировка|set\d{1,2}|сет\d{1,2}|главныйшаг|главный_шаг|main_step|тело|столп_тело|англ|столп_англ|код|столп_код|доход|столп_доход|сценарий|script_draft|scenario|видео|yt_video|yt_draft)$/i;
+
+export function extractMessageTags(rawText) {
+  return Array.from(new Set(String(rawText || '').match(TAG_RE) || [])).slice(0, 10);
+}
+
+/**
+ * Checks if a Telegram message is a standalone text tag intended to pair with a video_note
+ * (either before it: "tag -> video_note", or right after it: "video_note -> tag").
+ */
+export function isStandaloneProofTagMessage(message) {
+  if (!message) return null;
+  const media = detectMedia(message);
+  if (media.mediaType !== 'text') return null;
+  const rawText = String(message.text || '').trim();
+  if (!rawText || rawText.startsWith('/')) return null;
+  if (URL_RE.test(rawText)) return null;
+  const tags = extractMessageTags(rawText);
+  const hasPairableTag = tags.some((t) => PROOF_PAIRABLE_TAG_RE.test(t));
+  if (!hasPairableTag) return null;
+  const cleanText = rawText.replace(TAG_RE, '').replace(/\s+/g, ' ').trim();
+  // Short tag message (e.g. "#подход1" or "#подход2 6 повт") pairs cleanly with a video_note
+  if (cleanText.length > 80) return null;
+  return { rawText, tags };
+}
+
+/**
+ * Merges a text tag message into a classified video_note row (supports both orders:
+ * "tag -> video_note" and "video_note -> tag").
+ */
+export function mergeTagIntoVideoNoteRow(videoNoteRow, tagText, extraTags = []) {
+  let existingTags = [];
+  try {
+    const parsed = JSON.parse(videoNoteRow.tagsJson || '[]');
+    if (Array.isArray(parsed)) existingTags = parsed;
+  } catch {
+    existingTags = [];
+  }
+  const mergedTags = Array.from(
+    new Set([...existingTags, ...extraTags, ...extractMessageTags(tagText)])
+  ).slice(0, 10);
+  const mergedTagsLower = mergedTags.map((t) => t.toLowerCase());
+  const cleanTagText = String(tagText || '').trim();
+  const baseProof =
+    videoNoteRow.proofText && videoNoteRow.proofText !== 'Видеокружок с поля (iPhone SE)'
+      ? videoNoteRow.proofText
+      : '';
+  const combinedText = [cleanTagText, baseProof].filter(Boolean).join(' ').trim();
+  const metrics = extractMetrics(combinedText);
+  const cleanLabel = combinedText.replace(TAG_RE, '').replace(/\s+/g, ' ').trim();
+  const kind = inferKind(mergedTagsLower, combinedText.toLowerCase(), metrics, videoNoteRow.artifactUrl);
+  const category = inferCategory(`${combinedText} ${mergedTags.join(' ')}`);
+  const tagPreview = mergedTags.slice(0, 3).join(' ');
+  const title = (cleanLabel || `${tagPreview} · Видеокружок`.trim() || 'Видеокружок с поля (iPhone SE)').slice(0, 120);
+
+  return {
+    ...videoNoteRow,
+    kind,
+    category,
+    title,
+    proofText: (combinedText || tagPreview || 'Видеокружок с поля (iPhone SE)').slice(0, 1200),
+    tagsJson: JSON.stringify(mergedTags),
+    mediaType: 'video_note',
+    hasVoiceOrVideo: 1,
+    proofTierHint: 'video_voice_verified',
+    minutes: metrics.minutes ?? videoNoteRow.minutes,
+    reps: metrics.reps ?? videoNoteRow.reps,
+    exercise: metrics.exercise ?? videoNoteRow.exercise,
+  };
+}
 
 const URL_RE = /https?:\/\/[^\s<>"')]+/i;
 const VIDEO_URL_RE =
@@ -74,13 +189,13 @@ function inferKind(tagsLower, textLower, parsedMetrics, artifactUrl) {
 }
 
 function inferCategory(haystack) {
-  if (/(youtube|ютуб|усатый|жиф|shorts|шортс|ролик|монтаж|превью|сценари|#yt_video|#yt_draft|#script_draft|#scenario)/i.test(haystack)) {
+  if (/(youtube|ютуб|усатый|жиф|shorts|шортс|ролик|монтаж|превью|сценари|#видео|#сценарий|#yt_video|#yt_draft|#script_draft|#scenario)/i.test(haystack)) {
     return 'youtube';
   }
-  if (/(англи|english|#en\b|#столп_англ|слова|аудир|b1|a2)/i.test(haystack)) {
+  if (/(англи|english|#англ|#en\b|#столп_англ|слова|аудир|b1|a2)/i.test(haystack)) {
     return 'english';
   }
-  if (/(турник|подтяг|отжим|присед|брусь|гантел|тренир|силов|планк|#set\d+|#столп_тело)/i.test(haystack)) {
+  if (/(турник|подтяг|отжим|присед|брусь|гантел|тренир|силов|планк|#подход\d*|#треня|#тело|#set\d+|#столп_тело)/i.test(haystack)) {
     return 'strength_workout';
   }
   if (/(3\s*км|дорог|ходьб|прогулк|шаг|бег|кардио|маршрут)/i.test(haystack)) {
@@ -89,7 +204,7 @@ function inferCategory(haystack) {
   if (/(йог|растяж|мобильн|разминк|сон|восстанов)/i.test(haystack)) {
     return 'yoga_stretch';
   }
-  if (/(мысл|медитац|тишин|фокус|дневник|дыхан|антисрыв)/i.test(haystack)) {
+  if (/(мысл|медитац|тишин|фокус|дневник|дыхан|антисрыв|#мысль)/i.test(haystack)) {
     return 'meditation_thoughts';
   }
   return 'sales_finance';

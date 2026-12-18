@@ -15,7 +15,15 @@
  */
 
 import assert from 'node:assert/strict';
-import { createInitialState } from '../src/data/initialState.ts';
+import { createInitialState, PROD_CLEAN_START_DATE } from '../src/data/initialState.ts';
+import {
+  BOT_TAGS_CHEATSHEET,
+  buildBotHelpText,
+  classifyTelegramMessage,
+  isStandaloneProofTagMessage,
+  mergeTagIntoVideoNoteRow,
+  rowToBridgeRecord,
+} from '../tgcloud-field-bot/tgcloud/lib/classifier.js';
 import {
   calculateActionScore,
   clampTotalXpByLevelGates,
@@ -1047,4 +1055,120 @@ await runStep('14. Строгий Proof-of-Action: кубики подходов
   );
 });
 
-console.log('=== ВСЕ 14 ПРОВЕРОК ПРОЙДЕНЫ УСПЕШНО ===');
+// 15. Clean PROD start 2026-12-18, Russian tags, both video_note pairing orders & bot cheatsheet
+await runStep(
+  '15. Чистый старт PROD (2026-12-18), русские теги, оба порядка кружочков и шпаргалка бота',
+  () => {
+    // Clean PROD starter state
+    const clean = createInitialState();
+    assert.equal(PROD_CLEAN_START_DATE, '2026-12-18');
+    assert.equal(clean.owner.startDate, '2026-12-18');
+    assert.equal(clean.totalXp, 0);
+    assert.equal(clean.streakDays, 0);
+    assert.equal(clean.weightHistory[0]?.date, '2026-12-18');
+    assert.equal(clean.eventLog.length, 1);
+    assert.equal(clean.eventLog[0]?.isoDate, '2026-12-18');
+    assert.equal(
+      clean.eventLog.some((e) => String(e.timestamp).includes('24.11') || e.isoDate === '2026-11-24'),
+      false,
+      'Starter state must not contain legacy 24.11 tails'
+    );
+    assert.equal(clean.finance.debts.reduce((s, d) => s + d.remaining, 0), 1050);
+
+    // GitHub Pages prod vs AI Studio preview dev resolution
+    assert.equal(
+      resolveSupabaseEnv({ hostname: 'iyoshik.github.io', isViteDev: false, storedOverride: null }).profileId,
+      'prod'
+    );
+    assert.equal(
+      resolveSupabaseEnv({ hostname: 'ais-dev-abc.usercontent.goog', isViteDev: false, storedOverride: null }).profileId,
+      'dev'
+    );
+
+    // Order 1: tag -> video_note (#подход1 -> кружочек)
+    const tagMsg1 = { chat: { id: 1 }, message_id: 201, date: 1797580800, text: '#подход1' };
+    const vnMsg1 = { chat: { id: 1 }, message_id: 202, date: 1797580815, video_note: { file_id: 'vn_1' } };
+    const parsedTag1 = isStandaloneProofTagMessage(tagMsg1);
+    assert.ok(parsedTag1 && parsedTag1.tags.includes('#подход1'));
+    const vnRow1 = mergeTagIntoVideoNoteRow(
+      classifyTelegramMessage(vnMsg1),
+      parsedTag1.rawText,
+      parsedTag1.tags
+    );
+    const bridge1 = rowToBridgeRecord(vnRow1);
+    assert.equal(bridge1.mediaType, 'video_note');
+    assert.ok(bridge1.tags?.includes('#подход1'));
+
+    // Order 2: video_note -> tag (кружочек -> #подход2)
+    const vnMsg2 = { chat: { id: 1 }, message_id: 203, date: 1797580875, video_note: { file_id: 'vn_2' } };
+    const tagMsg2 = { chat: { id: 1 }, message_id: 204, date: 1797580885, text: '#подход2' };
+    const untaggedVnRow2 = classifyTelegramMessage(vnMsg2);
+    assert.equal(untaggedVnRow2.mediaType, 'video_note');
+    const parsedTag2 = isStandaloneProofTagMessage(tagMsg2);
+    assert.ok(parsedTag2 && parsedTag2.tags.includes('#подход2'));
+    const vnRow2 = mergeTagIntoVideoNoteRow(untaggedVnRow2, parsedTag2.rawText, parsedTag2.tags);
+    const bridge2 = rowToBridgeRecord(vnRow2);
+    assert.equal(bridge2.mediaType, 'video_note');
+    assert.ok(bridge2.tags?.includes('#подход2'));
+
+    // Apply both paired records through fieldBridge -> both sets accepted (60s >= 45s)
+    const todayKey = getLocalDateKey();
+    const { nextState: afterPaired, report: pairedReport } = applyFieldInboxRecords(clean, [
+      { ...bridge1, isoDate: todayKey },
+      { ...bridge2, isoDate: todayKey },
+      {
+        externalId: 'tg_ru_body',
+        kind: 'action',
+        title: 'Тело',
+        proofText: 'Разминка #тело',
+        tags: ['#тело'],
+        mediaType: 'video_note',
+        hasVoiceOrVideo: true,
+        isoDate: todayKey,
+      },
+      {
+        externalId: 'tg_ru_video',
+        kind: 'action',
+        title: 'Монтаж',
+        proofText: 'Выложил черновик https://youtu.be/dQw4w9WgXcQ #видео',
+        tags: ['#видео'],
+        artifactUrl: 'https://youtu.be/dQw4w9WgXcQ',
+        isoDate: todayKey,
+      },
+    ]);
+    assert.equal(pairedReport.importedCount, 4);
+    assert.equal(afterPaired.workoutSetConfirmations?.length, 2);
+    assert.equal(
+      findVerifiedProofForTarget(afterPaired, { dateKey: todayKey, targetType: 'pillar', targetId: 'body_discipline' }).verified,
+      true
+    );
+    assert.equal(
+      findVerifiedProofForTarget(afterPaired, { dateKey: todayKey, targetType: 'youtube', targetId: 'youtube' }).verified,
+      true
+    );
+
+    // Bot cheatsheet contains all required Russian tags and zero AI clichés
+    for (const tag of [
+      '#подход1',
+      '#треня',
+      '#главныйшаг',
+      '#тело',
+      '#англ',
+      '#код',
+      '#доход',
+      '#сценарий',
+      '#видео',
+      '#мысль',
+      '#еда',
+      '#сон',
+      '#замер',
+    ]) {
+      assert.ok(BOT_TAGS_CHEATSHEET.includes(tag), `Cheatsheet must include ${tag}`);
+    }
+    const helpText = buildBotHelpText('local');
+    assert.ok(helpText.includes('/tags'));
+    assert.equal(/в современном мире|давайте разберёмся/i.test(helpText), false);
+  }
+);
+
+console.log('=== ВСЕ 15 ПРОВЕРОК ПРОЙДЕНЫ УСПЕШНО ===');

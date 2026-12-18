@@ -520,12 +520,13 @@ const STARTER_QUESTS: Quest[] = [
   },
 ];
 
-const POINT_A_ISO = '2026-11-24T00:00:00.000Z';
-const POINT_A_DATE = '2026-11-24';
+export const PROD_CLEAN_START_DATE = '2026-12-18';
+const PROD_CLEAN_START_ISO = '2026-12-18T00:00:00.000Z';
 
 export function createInitialState(): PlayerState {
   const todayKey = getLocalDateKey();
-  const habits = createDefaultStarterHabits(todayKey);
+  const effectiveStartDate = todayKey >= PROD_CLEAN_START_DATE ? todayKey : PROD_CLEAN_START_DATE;
+  const habits = createDefaultStarterHabits(effectiveStartDate);
 
   return {
     version: 1,
@@ -533,7 +534,7 @@ export function createInitialState(): PlayerState {
     owner: {
       name: 'Владимир',
       age: 35,
-      startDate: POINT_A_DATE,
+      startDate: PROD_CLEAN_START_DATE,
       heightCm: 183,
       weightKg: 75.3,
       sleepHours: 7.5,
@@ -639,7 +640,7 @@ export function createInitialState(): PlayerState {
       sales_finance: 0,
       youtube: 0,
     },
-    lastActiveDate: todayKey,
+    lastActiveDate: effectiveStartDate,
     benchmarks: {
       pullups: 0,
       pullupsGoal: 5,
@@ -649,9 +650,9 @@ export function createInitialState(): PlayerState {
     weightHistory: [
       {
         id: 'w_point_a',
-        date: POINT_A_DATE,
+        date: PROD_CLEAN_START_DATE,
         weightKg: 75.3,
-        note: 'Точка А · старт сезона',
+        note: 'Точка А · чистый старт сезона',
       },
     ],
     workoutProgram: STARTER_WORKOUT_PROGRAM.map((day) => ({
@@ -762,12 +763,12 @@ export function createInitialState(): PlayerState {
     eventLog: [
       {
         id: 'ev_point_a_init',
-        timestamp: '24.11, 00:00',
-        isoDate: POINT_A_DATE,
-        recordedAt: POINT_A_ISO,
-        title: 'Точка А зафиксирована',
-        detail: 'Стартовые параметры: 75.3 кг, 0 подтягиваний, Босс «Чистый ноль» 1 050 грн (Вода 200 / Магазин 250 / Сосед 600).',
-        formula: 'Старт сезона «Жадные Игры — RPG OS» (база без искусственного XP)',
+        timestamp: '18.12, 00:00',
+        isoDate: PROD_CLEAN_START_DATE,
+        recordedAt: PROD_CLEAN_START_ISO,
+        title: 'Точка А зафиксирована (18.12.2026)',
+        detail: 'Чистый старт: 75.3 кг, 0 подтягиваний, Босс «Чистый ноль» 1 050 грн (Вода 200 / Магазин 250 / Сосед 600). Цели и 4 Столпа активны.',
+        formula: 'Чистый старт PROD «Жадные Игры — RPG OS» (0 XP, без тестовых хвостов)',
         xpDelta: 0,
         type: 'system',
       },
@@ -784,6 +785,6 @@ export function createInitialState(): PlayerState {
     habits,
     avatar3d: { ...DEFAULT_AVATAR_3D_SETTINGS },
     quarantine: [],
-    lastSavedAt: POINT_A_ISO,
+    lastSavedAt: PROD_CLEAN_START_ISO,
   };
 }

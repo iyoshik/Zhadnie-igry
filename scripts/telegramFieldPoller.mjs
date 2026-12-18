@@ -16,8 +16,13 @@ import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  BOT_TAGS_CHEATSHEET,
+  buildBotHelpText,
   classifyTelegramMessage,
+  isStandaloneProofTagMessage,
+  mergeTagIntoVideoNoteRow,
   rowToBridgeRecord,
+  VIDEO_NOTE_PAIRING_WINDOW_MS,
 } from '../tgcloud-field-bot/tgcloud/lib/classifier.js';
 import {
   extractCommand as extractEnglishCommand,
@@ -99,13 +104,25 @@ function readPollerState() {
               : null,
           totalSaved: Number.isInteger(parsed.totalSaved) ? parsed.totalSaved : 0,
           updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null,
+          pendingTag: parsed.pendingTag && typeof parsed.pendingTag === 'object' ? parsed.pendingTag : null,
+          pendingVideoNote:
+            parsed.pendingVideoNote && typeof parsed.pendingVideoNote === 'object'
+              ? parsed.pendingVideoNote
+              : null,
         };
       }
     }
   } catch {
     // start fresh on corrupt state file
   }
-  return { lastUpdateId: 0, ownerChatId: null, totalSaved: 0, updatedAt: null };
+  return {
+    lastUpdateId: 0,
+    ownerChatId: null,
+    totalSaved: 0,
+    updatedAt: null,
+    pendingTag: null,
+    pendingVideoNote: null,
+  };
 }
 
 function writePollerState(state) {
@@ -144,6 +161,31 @@ function appendInboxRecord(bridgeRecord) {
     _receivedAt: new Date().toISOString(),
   });
   fs.appendFileSync(INBOX_PATH, `${line}\n`, 'utf8');
+}
+
+function replaceInboxRecordById(externalId, bridgeRecord) {
+  if (!fs.existsSync(INBOX_PATH)) {
+    appendInboxRecord(bridgeRecord);
+    return;
+  }
+  const lines = fs.readFileSync(INBOX_PATH, 'utf8').split(/\r?\n/).filter((l) => l.trim().length > 0);
+  let replaced = false;
+  const nextLines = lines.map((line) => {
+    try {
+      const obj = JSON.parse(line);
+      if (String(obj?.externalId ?? '').trim() === externalId) {
+        replaced = true;
+        return JSON.stringify({ ...bridgeRecord, _receivedAt: new Date().toISOString() });
+      }
+    } catch {
+      // keep raw line
+    }
+    return line;
+  });
+  if (!replaced) {
+    nextLines.push(JSON.stringify({ ...bridgeRecord, _receivedAt: new Date().toISOString() }));
+  }
+  fs.writeFileSync(INBOX_PATH, `${nextLines.join('\n')}\n`, 'utf8');
 }
 
 const MAX_TELEGRAM_VOICE_BYTES = 8 * 1024 * 1024;
@@ -277,30 +319,13 @@ async function processUpdates(token, updates, state, existingIds) {
 
     if (cmd === '/start' || cmd === '/help') {
       commandsHandled += 1;
-      await safeSendMessage(
-        token,
-        chatId,
-        [
-          'Полевой пульт «Жадные Игры — RPG OS» (локальный приёмник → data/field-inbox.jsonl)',
-          '',
-          'Отправляй с iPhone SE 2020:',
-          '• Текст + цифры (T2): "Турник 4 подхода 24 повт 25 мин #турник"',
-          '• Фото + подпись (T3) — площадка, замер, скрин',
-          '• Ссылку (T4) — GitHub / Docs / демо #артефакт',
-          '• Голосовое или кружок (T5) — полевая улика',
-          '• Сон: "#сон 7.5 ч 23:10-06:40"',
-          '• Еда: "#еда Курица 220г 320 ккал Б:52 Ж:6 У:2"',
-          '• Вес: "#вес 75.8 кг утром натощак"',
-          '',
-          'Разговорный тренер английского:',
-          '• /english — начать знакомство/калибровку или тренировку (10–15 мин)',
-          '• /english_reset — сбросить профиль и пройти знакомство заново',
-          '• /english_status — текущий профиль и счётчик памяти',
-          '• Finish / Закончили — завершить тренировку, получить итог и начислить XP',
-          '',
-          'На ноутбуке выполни `npm run bot:poll` (или `npm run bot:pull`), затем в приложении открой «Данные → Забрать из /api/field/inbox».',
-        ].join('\n')
-      );
+      await safeSendMessage(token, chatId, buildBotHelpText('local'));
+      continue;
+    }
+
+    if (cmd === '/tags') {
+      commandsHandled += 1;
+      await safeSendMessage(token, chatId, BOT_TAGS_CHEATSHEET);
       continue;
     }
 
@@ -381,7 +406,68 @@ async function processUpdates(token, updates, state, existingIds) {
       }
     }
 
-    const row = classifyTelegramMessage(message);
+    const msgMs =
+      typeof message.date === 'number' && message.date > 0 ? message.date * 1000 : Date.now();
+    const standaloneTag = isStandaloneProofTagMessage(message);
+
+    // Порядок 2 (кружочек → тег): если недавно пришёл кружочек без тега — склеиваем тег с ним
+    if (
+      standaloneTag &&
+      state.pendingVideoNote &&
+      state.pendingVideoNote.chatId === chatId &&
+      msgMs - state.pendingVideoNote.atMs <= VIDEO_NOTE_PAIRING_WINDOW_MS
+    ) {
+      const mergedRow = mergeTagIntoVideoNoteRow(
+        state.pendingVideoNote.row,
+        standaloneTag.rawText,
+        standaloneTag.tags
+      );
+      const mergedBridge = rowToBridgeRecord({ ...mergedRow, source: 'telegram_bot_api' });
+      replaceInboxRecordById(mergedBridge.externalId, mergedBridge);
+      state.pendingVideoNote = null;
+      state.pendingTag = null;
+      savedCount += 1;
+      await safeSendMessage(
+        token,
+        chatId,
+        `Склеено с кружочком [${mergedBridge.externalId}] · ${standaloneTag.tags.join(' ')} · T5 (video_note)\n${mergedBridge.title}`
+      );
+      continue;
+    }
+
+    // Порядок 1 (тег → кружочек): сохраняем тег в ожидание кружочка (5 мин)
+    if (standaloneTag) {
+      state.pendingTag = {
+        chatId,
+        rawText: standaloneTag.rawText,
+        tags: standaloneTag.tags,
+        atMs: msgMs,
+      };
+      await safeSendMessage(
+        token,
+        chatId,
+        `Тег ${standaloneTag.tags.join(' ')} принят. Отправь кружочек в течение 5 мин — я прикреплю тег автоматически.`
+      );
+      continue;
+    }
+
+    let row = classifyTelegramMessage(message);
+
+    // Если пришёл кружочек и перед ним был отправлен тег — склеиваем сразу
+    if (
+      row.mediaType === 'video_note' &&
+      state.pendingTag &&
+      state.pendingTag.chatId === chatId &&
+      msgMs - state.pendingTag.atMs <= VIDEO_NOTE_PAIRING_WINDOW_MS
+    ) {
+      row = mergeTagIntoVideoNoteRow(row, state.pendingTag.rawText, state.pendingTag.tags);
+      state.pendingTag = null;
+      state.pendingVideoNote = null;
+    } else if (row.mediaType === 'video_note' && (!row.tagsJson || row.tagsJson === '[]')) {
+      // Кружочек без тега — запоминаем на 5 мин для склейки с последующим тегом
+      state.pendingVideoNote = { chatId, row, atMs: msgMs };
+    }
+
     const bridgeRecord = rowToBridgeRecord({
       ...row,
       source: 'telegram_bot_api',
@@ -398,10 +484,14 @@ async function processUpdates(token, updates, state, existingIds) {
     savedCount += 1;
 
     const tierCode = TIER_SHORT[bridgeRecord.proofTierHint] || 'T1';
+    const untaggedHint =
+      row.mediaType === 'video_note' && (!row.tagsJson || row.tagsJson === '[]')
+        ? '\nЕсли нужен тег — отправь его следующим сообщением в течение 5 мин (например: #подход1, #треня или #тело).'
+        : '';
     await safeSendMessage(
       token,
       chatId,
-      `Принято [${bridgeRecord.externalId}] · ${bridgeRecord.kind} · ${tierCode} (${bridgeRecord.mediaType})\n${bridgeRecord.title}\n→ Открой «Данные → Забрать из /api/field/inbox» в Zhadnie-igry.`
+      `Принято [${bridgeRecord.externalId}] · ${bridgeRecord.kind} · ${tierCode} (${bridgeRecord.mediaType})\n${bridgeRecord.title}${untaggedHint}`
     );
   }
 
